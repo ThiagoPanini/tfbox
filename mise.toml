@@ -6,6 +6,8 @@ lockfile_platforms = ["linux-x64"]
 # Each Terraform command loads the 800 MB AWS provider. More jobs only add
 # memory pressure: the gate is not faster with six.
 jobs = 4
+# Task labels carry the module and the example, and mise would cut them short.
+truncate = false
 
 [tool_config]
 locked = true
