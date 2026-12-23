@@ -42,7 +42,7 @@ jobs:
         run: >-
           mise run --continue-on-error --output summary
           check:lock ::: check:scripts ::: check:test-role ::: check:commits
-          ::: check:secrets origin/main..HEAD
+          ::: check:secrets origin/main..HEAD ::: test:github-settings
 
   harness:
     name: harness (terraform ${{ matrix.terraform }})
@@ -97,8 +97,9 @@ jobs:
         env:
           MODULE: ${{ matrix.module }}
 
-  # The ruleset of main requires this check by its name, and only this one. A
-  # new job goes into needs, and into ci:verdict if it may be skipped.
+  # The ruleset of main, in infra/github/settings.json, requires this check by
+  # its name, and only this one. A new job goes into needs, and into ci:verdict
+  # if it may be skipped.
   gate:
     needs: [changes, repository, harness, modules]
     if: always()
