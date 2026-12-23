@@ -31,7 +31,18 @@ O que foge disto recebe `AccessDenied`:
 
 ## Pedir uma permissão nova
 
-Se a CI falhar com `AccessDenied`, a correção é no template, nunca no teste. Para um serviço novo:
+Se a CI falhar com `AccessDenied`, a correção é no template, nunca no teste.
+
+Antes de escrever a permissão, confira as duas fontes:
+
+- **Referência de autorização**, em `https://servicereference.us-east-1.amazonaws.com/v1/<serviço>/<serviço>.json`: uma ação sem `Resources` só aceita `Resource: "*"`, e `ActionConditionKeys` lista as condições que ela aceita.
+- **Código do provider AWS**: mostra o que um recurso chama de fato, inclusive em outro serviço (a tabela DynamoDB consulta o KMS). As chamadas se dividem entre o arquivo do recurso, o `find.go` e o `tags_gen.go` do serviço:
+
+  ```bash
+  gh api 'repos/hashicorp/terraform-provider-aws/contents/internal/service/<serviço>/<recurso>.go?ref=v<versão>' -H 'Accept: application/vnd.github.raw'
+  ```
+
+Para um serviço novo:
 
 - acrescente `<serviço>:*` e o ARN com o prefixo `tfbox-test-` à declaração `TestResources`;
 - acrescente à declaração `List` a ação de listagem de que a limpeza precisa;
