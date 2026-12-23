@@ -131,6 +131,14 @@ resource "terraform_data" "this" {
 }
 TF
 
+defect provider-block standard 'main.tf: must not configure a provider'
+cat >>"$copy/main.tf" <<'TF'
+
+provider "aws" {
+  region = "ca-central-1"
+}
+TF
+
 defect untested-validation standard 'variables.tf: dead_letter_queue has 1 validation(s) and 0 expected failure(s)'
 sed -i 's/expect_failures = \[var.dead_letter_queue\]/expect_failures = [var.name]/' "$copy/tests/unit.tftest.hcl"
 

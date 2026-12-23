@@ -98,6 +98,13 @@ def check_comments():
             report(name, "must not have a file header (rule 2)")
 
 
+def check_provider_blocks():
+    # Terraform refuses for_each on a module that configures its own provider.
+    for name, text in texts.items():
+        if "/" not in name and re.search(r'^provider "', text, re.M):
+            report(name, "must not configure a provider (rule 4)")
+
+
 def check_shell():
     if str(module) in SHELL_MODULES:
         return
@@ -178,6 +185,7 @@ def check_exceptions():
 
 check_layout()
 check_comments()
+check_provider_blocks()
 check_shell()
 check_versions()
 check_unit_tests()
