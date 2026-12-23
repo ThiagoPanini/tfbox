@@ -36,3 +36,13 @@ hide = true
 lock = "tfbox-tflint-plugins"
 quiet = true
 run = "tflint --init"
+
+[tasks.setup]
+description = "Prepare a new clone or worktree: tools, providers and git hooks"
+depends = ["providers", "tflint-plugins"]
+run = [
+  # The pre-push hook checks the pushed commit in a temporary worktree, which
+  # mise only accepts when the repository, and not just this checkout, is trusted.
+  "mise trust --quiet --worktrees",
+  "lefthook install",
+]
