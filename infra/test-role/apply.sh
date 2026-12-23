@@ -110,6 +110,7 @@ main() {
     ensure_audience "$provider_arn"
   fi
 
+  # shellcheck disable=SC2310 # cfn is a single command: without set -e it still returns its status
   if ! cfn deploy \
     --stack-name "$STACK" \
     --template-file "$WORKDIR/template.yaml" \
