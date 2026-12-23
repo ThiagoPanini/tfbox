@@ -17,7 +17,7 @@
   "actions_permissions": {
     "enabled": true,
     "allowed_actions": "all",
-    "sha_pinning_required": true
+    "sha_pinning_required": false
   },
   "workflow_permissions": {
     "default_workflow_permissions": "read",

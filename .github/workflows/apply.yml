@@ -50,7 +50,7 @@ jobs:
     outputs:
       modules: ${{ steps.approved.outputs.modules }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Select the modules whose gate passed
@@ -72,7 +72,7 @@ jobs:
       name: aws-test
       deployment: false
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-apply
@@ -98,7 +98,7 @@ jobs:
       matrix:
         module: ${{ fromJSON(needs.approved.outputs.modules) }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-apply
@@ -125,7 +125,7 @@ jobs:
       name: aws-test
       deployment: false
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-apply

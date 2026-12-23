@@ -11,16 +11,16 @@ runs:
   steps:
     # The caches only spare downloads: what comes out of them is checked again
     # against the lockfile that names them.
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - uses: actions/cache@v6.1.0
       with:
         path: ~/.cache/mise/downloads-cas
         key: mise-${{ runner.os }}-${{ inputs.terraform }}-${{ hashFiles('mise.lock', 'mise.tfmin.lock') }}
-    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+    - uses: actions/cache@v6.1.0
       with:
         path: ~/.cache/tfbox/providers
         key: providers-${{ runner.os }}-${{ hashFiles('tests/providers/.terraform.lock.hcl') }}
 
-    - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+    - uses: jdx/mise-action@v5.7.0
       with:
         # Written as the release tag, with the v: it is how Renovate finds the
         # release and changes the sha256, of the binary itself, along with it.

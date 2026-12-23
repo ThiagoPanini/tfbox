@@ -26,7 +26,7 @@ jobs:
       contents: read
       pull-requests: write
     steps: &steps
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - name: Pin the terraform-docs that the releaser downloads
@@ -35,7 +35,7 @@ jobs:
           mise-tasks/ci/terraform-docs "$RUNNER_TEMP/bin" | tee -a "$GITHUB_OUTPUT"
           echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
       # The event tells it what to do: plan on an open PR, publish on a merged one.
-      - uses: techpivot/terraform-module-releaser@4dc14c78e8c187bb35678b318c06d1fe7c42ce66 # v2.4.0
+      - uses: techpivot/terraform-module-releaser@v2.4.0
         with:
           # Only the commits that touch a module decide its version.
           semver-mode: conventional-commits

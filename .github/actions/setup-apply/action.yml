@@ -6,7 +6,7 @@ runs:
   steps:
     # Other jobs write the caches, and no lockfile checks an installed tool that
     # comes out of one.
-    - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+    - uses: jdx/mise-action@v5.7.0
       with:
         # Written like this for Renovate: see ../setup/action.yml.
         version: v2026.12.15

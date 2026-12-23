@@ -4,7 +4,7 @@
     "includePaths lists every file whose versions Renovate updates. The version floors stay out of it: mise.tfmin.toml and the versions.tf of the modules and of their examples.",
     "ignorePaths is empty because config:recommended would ignore tests/, where the exact provider versions are."
   ],
-  "extends": ["config:recommended", "helpers:pinGitHubActionDigestsToSemver"],
+  "extends": ["config:recommended"],
   "enabledManagers": ["mise", "tflint-plugin", "github-actions", "terraform"],
   "includePaths": ["mise.toml", ".tflint.hcl", ".github/**", "tests/providers/**"],
   "ignorePaths": [],
@@ -12,7 +12,7 @@
   "semanticCommits": "enabled",
   "packageRules": [
     {
-      "description": "Merged as soon as the gate is green. Anything else waits for the maintainer to merge its PR: a major, and also a tag that was moved to another commit.",
+      "description": "Merged as soon as the gate is green. A major waits for the maintainer to merge its PR.",
       "matchUpdateTypes": ["minor", "patch"],
       "automerge": true
     },
