@@ -130,4 +130,49 @@ new_case "unknown base"
 in_repo update-ref -d refs/remotes/origin/main
 expect fails "no common history with origin/main" check/commits
 
+# --- ci:changes ---
+
+new_case "first push of a branch without commits"
+expect passes $'harness=false\nmodules=[]' ci/changes
+
+new_case "one module"
+commit "feat(alpha): changes a module" aws/alpha/tests/unit.tftest.hcl
+expect passes $'harness=false\nmodules=["aws/alpha"]' ci/changes
+
+new_case "documentation only"
+commit "docs: changes the documentation" docs/guide.md README.md LICENSE infra/test-role/template.yaml
+expect passes $'harness=false\nmodules=[]' ci/changes
+
+new_case "shared configuration"
+commit "chore: changes the harness" mise-tasks/check/unit
+expect passes $'harness=true\nmodules=["aws/alpha", "aws/beta"]' ci/changes
+
+new_case "path that no rule knows"
+commit "chore: adds a file" .new-tool.yml
+expect passes $'harness=true\nmodules=["aws/alpha", "aws/beta"]' ci/changes
+
+new_case "removed module"
+in_repo rm --quiet -r aws/alpha
+in_repo commit --quiet --message "feat(alpha)!: removes the module"
+expect passes $'harness=false\nmodules=[]' ci/changes
+commit "chore: changes the harness" mise-tasks/check/unit
+expect passes $'harness=true\nmodules=["aws/beta"]' ci/changes
+
+new_case "file taken from a module"
+in_repo mv aws/alpha/main.tf aws/beta/moved.tf
+commit "feat: moves a file" aws/alpha/versions.tf
+expect passes $'harness=false\nmodules=["aws/alpha", "aws/beta"]' ci/changes
+
+new_case "main ahead of the branch"
+commit "feat(alpha): changes a module" aws/alpha/main.tf
+in_repo switch --quiet --create main-ahead origin/main
+commit "feat(beta): changes another module on main" aws/beta/main.tf
+in_repo update-ref refs/remotes/origin/main main-ahead
+in_repo switch --quiet feature/work
+expect passes $'harness=false\nmodules=["aws/alpha"]' ci/changes
+
+new_case "comparison without a base"
+in_repo update-ref -d refs/remotes/origin/main
+expect fails "origin/main" ci/changes
+
 exit "$status"

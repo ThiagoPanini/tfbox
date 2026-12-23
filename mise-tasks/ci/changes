@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+# MISE description="Print what the CI has to check on this branch, compared with main"
+# USAGE arg "[base]" help="Branch to compare with; none means origin/main"
+"""Two lines, in the format of GITHUB_OUTPUT:
+
+harness=<whether something shared by the modules changed>
+modules=<the modules to check, as JSON: the changed ones, or all if the harness changed>
+
+It compares committed states, from the point where the branch left main.
+"""
+
+import json
+import os
+import re
+import subprocess
+
+MODULE = re.compile(r"(aws/[^/]+)/")
+# What no check of a module reads. Any other path outside a module counts as
+# harness, so that a new file is never left out by mistake.
+NOT_HARNESS = re.compile(r"docs/.*|infra/.*|[^/]+\.md|LICENSE")
+
+
+def git(*arguments):
+    command = ["git", *arguments]
+    output = subprocess.run(command, check=True, stdout=subprocess.PIPE, encoding="utf-8", errors="replace").stdout
+    return [path for path in output.split("\0") if path]
+
+
+base = os.environ.get("usage_base") or "origin/main"
+# Without --no-renames, a file moved out of a module would not count for it.
+paths = git("diff", "-z", "--name-only", "--no-renames", f"{base}...HEAD")
+changed = {match[1] for path in paths if (match := MODULE.match(path))}
+harness = any(not MODULE.match(path) and not NOT_HARNESS.fullmatch(path) for path in paths)
+# A module the branch removes has nothing left to check.
+existing = git("ls-tree", "-z", "-d", "--name-only", "HEAD", "aws/")
+
+print(f"harness={json.dumps(harness)}")
+print(f"modules={json.dumps([module for module in existing if harness or module in changed])}")
