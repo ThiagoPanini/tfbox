@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
 #MISE description="Run the gate for the whole repository or for the given modules"
-#MISE depends=["providers", "tflint-plugins"]
+#MISE depends=["check:lock", "providers", "tflint-plugins"]
 #MISE quiet=true
 #MISE output="interleave"
 #USAGE arg "[modules]" var=#true help="Module directories, such as aws/sqs-queue; none means the whole repository"
 set -euo pipefail
 shopt -s nullglob
 
+modules=()
 eval "modules=(${usage_modules:-})"
+tasks=()
 if [[ ${#modules[@]} -eq 0 ]]; then
   modules=(aws/*/)
+  tasks=(::: check:scripts ::: check:test-role ::: check:secrets)
 fi
 
-tasks=()
 for module in "${modules[@]}"; do
   module=${module%/}
   if ! compgen -G "$module/*.tf" >/dev/null; then
