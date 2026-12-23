@@ -11,8 +11,8 @@ unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
 export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
 
 # -upgrade ignores a lockfile left by a run with other provider versions.
-terraform -chdir="$module" init -backend=false -input=false -upgrade >/dev/null
-terraform -chdir="$module" validate
+terraform -chdir="$module" init -no-color -backend=false -input=false -upgrade >/dev/null
+terraform -chdir="$module" validate -no-color
 output=$(terraform -chdir="$module" test -no-color -filter=tests/unit.tftest.hcl) || {
   echo "$output"
   exit 1

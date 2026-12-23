@@ -7,5 +7,5 @@ set -euo pipefail
 example=${usage_example:?}
 
 # -upgrade ignores a lockfile left by a run with other provider versions.
-terraform -chdir="$example" init -backend=false -input=false -upgrade >/dev/null
-terraform -chdir="$example" validate
+terraform -chdir="$example" init -no-color -backend=false -input=false -upgrade >/dev/null
+terraform -chdir="$example" validate -no-color
