@@ -73,6 +73,11 @@ commit "chore: changes the harness" mise-tasks/check/unit
 commit "feat(alpha)!: changes a module" aws/alpha/main.tf aws/alpha/examples/basic/main.tf
 expect passes "commits to check: 2" check/commits
 
+new_case "update made by Renovate"
+commit "chore(deps): update dependency tflint to v0.66.0" mise.toml
+commit "chore(deps): update tflint plugin terraform-linters/tflint-ruleset-aws to v0.50.0" .tflint.hcl
+expect passes "commits to check: 2" check/commits
+
 new_case "message without a type"
 commit "changes the harness" mise-tasks/check/unit
 commit "chore: changes it again" mise-tasks/check/unit
@@ -233,6 +238,14 @@ if [[ -n $jobs && ${needed//,/} == "$jobs" ]]; then
   echo "ok   ci.yml: the gate job needs every other job"
 else
   echo "FAIL ci.yml: the gate job needs [$needed], and the other jobs are: $jobs" >&2
+  status=1
+fi
+
+prefix=$(sed -n 's/^  "branchPrefix": "\(.*\)",$/\1/p' renovate.json)
+if [[ -n $prefix ]] && grep -qxF "      - \"$prefix**\"" .github/workflows/ci.yml; then
+  echo "ok   ci.yml: runs on the branches of Renovate"
+else
+  echo "FAIL ci.yml: does not run on the branches of Renovate, $prefix**" >&2
   status=1
 fi
 

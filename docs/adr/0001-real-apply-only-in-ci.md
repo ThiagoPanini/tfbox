@@ -12,4 +12,4 @@ O apply real acontece somente na CI, com o papel de teste assumido por OIDC. Nã
 
 - O que só a AWS recusa aparece depois do push. Na máquina, o retorno vem do gate, que dispensa credencial.
 - Uma permissão que falte ao papel custa um passo humano: o agente corrige o template e o mantenedor o reaplica ([`docs/aws-test-role.md`](../aws-test-role.md)).
-- Só a branch de trabalho pode assumir o papel. Mudança que chega por outra branch, como a de um bot de dependências, entra sem apply real.
+- Só a branch de trabalho pode assumir o papel. As atualizações do Renovate passam pelo gate, sem apply real: uma quebra de apply causada por elas aparece na execução seguinte da branch de trabalho.

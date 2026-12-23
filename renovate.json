@@ -1,0 +1,28 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "includePaths lists every file whose versions Renovate updates. The version floors stay out of it: mise.tfmin.toml and the versions.tf of the modules and of their examples.",
+    "ignorePaths is empty because config:recommended would ignore tests/, where the exact provider versions are."
+  ],
+  "extends": ["config:recommended", "helpers:pinGitHubActionDigestsToSemver"],
+  "enabledManagers": ["mise", "tflint-plugin", "github-actions", "terraform"],
+  "includePaths": ["mise.toml", ".tflint.hcl", ".github/**", "tests/providers/**"],
+  "ignorePaths": [],
+  "branchPrefix": "renovate/",
+  "semanticCommits": "enabled",
+  "packageRules": [
+    {
+      "description": "Merged as soon as the gate is green. Anything else waits for the maintainer to merge its PR: a major, and also a tag that was moved to another commit.",
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true
+    },
+    {
+      "description": "To lock cfn-lint, mise needs uv, and Renovate only provides mise. Without the lock, check:lock keeps the PR red until someone completes it.",
+      "matchManagers": ["mise"],
+      "matchPackageNames": ["cfn-lint"],
+      "prBodyNotes": [
+        "Se o `check:lock` falhar, o Renovate não conseguiu atualizar o lock do cfn-lint. Complete este PR: nesta branch, rode `mise lock pypi:cfn-lint` e envie `mise.lock` e `.mise/locks/`."
+      ]
+    }
+  ]
+}
