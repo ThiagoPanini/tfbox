@@ -313,6 +313,38 @@ new_case "job that cannot ask for a token"
 ACTIONS_ID_TOKEN_REQUEST_TOKEN=other expect fails "error: 403" ci/session echo ran
 ACTIONS_ID_TOKEN_REQUEST_URL='' expect fails "ACTIONS_ID_TOKEN_REQUEST_URL" ci/session echo ran
 
+# --- ci:approved ---
+
+export GITHUB_REPOSITORY=owner/repo GITHUB_RUN_ID=51 MODULES='["aws/alpha", "aws/beta"]'
+
+# The jobs of the run, from arguments such as "success 1 aws/alpha (terraform current)".
+jobs() {
+  local job conclusion attempt title
+  JOBS=
+  for job in "$@"; do
+    read -r conclusion attempt title <<<"$job"
+    JOBS+="{\"conclusion\":\"$conclusion\",\"name\":\"$title\",\"run_attempt\":$attempt}"$'\n'
+  done
+  export JOBS
+}
+
+new_case "module that fails in one of the versions of Terraform"
+jobs "success 1 changes" "success 1 aws/alpha (terraform minimum)" "success 1 aws/alpha (terraform current)" \
+  "success 1 aws/beta (terraform minimum)" "failure 1 aws/beta (terraform current)"
+expect passes 'modules=["aws/alpha"]' ci/approved
+
+new_case "module that passes when its job is run again"
+jobs "success 2 aws/alpha (terraform current)" "success 1 aws/alpha (terraform minimum)" \
+  "failure 1 aws/alpha (terraform current)" "cancelled 1 aws/beta (terraform current)"
+expect passes 'modules=["aws/alpha"]' ci/approved
+
+new_case "module that no job checked"
+jobs "success 1 changes" "success 1 aws/alpha-two (terraform current)"
+expect passes 'modules=[]' ci/approved
+
+new_case "listing of jobs that fails"
+GITHUB_RUN_ID=52 expect fails "" ci/approved
+
 # --- ci:apply ---
 
 # Starts a case with a complete module and an empty account.
@@ -438,12 +470,12 @@ expect_account '{"queues": ["tfbox-test-7-a"]}'
 
 # --- workflows ---
 
-jobs=$(sed -n '/^jobs:/,$s/^  \([^ #]*\):$/\1/p' .github/workflows/ci.yml | grep -vx gate | paste -sd ' ')
+other_jobs=$(sed -n '/^jobs:/,$s/^  \([^ #]*\):$/\1/p' .github/workflows/ci.yml | grep -vx gate | paste -sd ' ')
 needed=$(sed -n '/^  gate:/,$s/^    needs: \[\(.*\)\]$/\1/p' .github/workflows/ci.yml)
-if [[ -n $jobs && ${needed//,/} == "$jobs" ]]; then
+if [[ -n $other_jobs && ${needed//,/} == "$other_jobs" ]]; then
   echo "ok   ci.yml: the gate job needs every other job"
 else
-  echo "FAIL ci.yml: the gate job needs [$needed], and the other jobs are: $jobs" >&2
+  echo "FAIL ci.yml: the gate job needs [$needed], and the other jobs are: $other_jobs" >&2
   status=1
 fi
 

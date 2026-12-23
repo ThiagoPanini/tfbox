@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# The jobs of a CI run, one JSON object per line in $JOBS.
+[[ $* == "api --paginate repos/owner/repo/actions/runs/51/jobs?filter=all&per_page=100 --jq "* ]] || exit 1
+echo "$JOBS"
