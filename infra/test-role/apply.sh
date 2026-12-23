@@ -13,6 +13,9 @@ shopt -s inherit_errexit
 
 REPO="ThiagoPanini/tfbox"
 REF="${REF:-feature/improving-modules}"
+# Where the stack is registered, not where the tests run: IAM is global and the
+# test region is set in template.yaml. A second stack elsewhere would collide with
+# the names this one holds.
 REGION="sa-east-1"
 STACK="tfbox-ci-test-role"
 OIDC_HOST="token.actions.githubusercontent.com"

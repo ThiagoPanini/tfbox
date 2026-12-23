@@ -2,11 +2,13 @@ AWSTemplateFormatVersion: "2010-09-09"
 
 # Role assumed by the tfbox CI through GitHub OIDC to apply modules for real.
 #
-# Contract with the CI: resources are prefixed `tfbox-test-`, live in sa-east-1
+# Contract with the CI: resources are prefixed `tfbox-test-`, live in ca-central-1
 # and every role created by a test carries the `tfbox-ci-test-boundary` policy.
+# The region is reserved for tests: listings and the default event bus expose
+# whatever else lives in it.
 # How to apply and reapply: docs/aws-test-role.md.
 
-Description: tfbox CI test role, confined to tfbox-test- resources in sa-east-1.
+Description: tfbox CI test role, confined to tfbox-test- resources in ca-central-1.
 
 Parameters:
   CreateOidcProvider:
@@ -47,7 +49,7 @@ Resources:
             Action:
               - logs:CreateLogStream
               - logs:PutLogEvents
-            Resource: !Sub arn:${AWS::Partition}:logs:sa-east-1:${AWS::AccountId}:log-group:/aws/lambda/tfbox-test-*
+            Resource: !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/lambda/tfbox-test-*
 
   TestRolePolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -69,14 +71,14 @@ Resources:
               - logs:*
               - events:*
             Resource:
-              - !Sub arn:${AWS::Partition}:sqs:sa-east-1:${AWS::AccountId}:tfbox-test-*
-              - !Sub arn:${AWS::Partition}:sns:sa-east-1:${AWS::AccountId}:tfbox-test-*
-              - !Sub arn:${AWS::Partition}:dynamodb:sa-east-1:${AWS::AccountId}:table/tfbox-test-*
-              - !Sub arn:${AWS::Partition}:lambda:sa-east-1:${AWS::AccountId}:function:tfbox-test-*
-              - !Sub arn:${AWS::Partition}:lambda:sa-east-1:${AWS::AccountId}:layer:tfbox-test-*
-              - !Sub arn:${AWS::Partition}:logs:sa-east-1:${AWS::AccountId}:log-group:tfbox-test-*
-              - !Sub arn:${AWS::Partition}:logs:sa-east-1:${AWS::AccountId}:log-group:/aws/lambda/tfbox-test-*
-              - !Sub arn:${AWS::Partition}:events:sa-east-1:${AWS::AccountId}:rule/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:sqs:ca-central-1:${AWS::AccountId}:tfbox-test-*
+              - !Sub arn:${AWS::Partition}:sns:ca-central-1:${AWS::AccountId}:tfbox-test-*
+              - !Sub arn:${AWS::Partition}:dynamodb:ca-central-1:${AWS::AccountId}:table/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:lambda:ca-central-1:${AWS::AccountId}:function:tfbox-test-*
+              - !Sub arn:${AWS::Partition}:lambda:ca-central-1:${AWS::AccountId}:layer:tfbox-test-*
+              - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:tfbox-test-*
+              - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/lambda/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:events:ca-central-1:${AWS::AccountId}:rule/tfbox-test-*
           - Sid: TestRolesAndPolicies
             Effect: Allow
             Action: iam:*
@@ -93,7 +95,7 @@ Resources:
           - Sid: DescribeKeys
             Effect: Allow
             Action: kms:DescribeKey
-            Resource: !Sub arn:${AWS::Partition}:kms:sa-east-1:${AWS::AccountId}:key/*
+            Resource: !Sub arn:${AWS::Partition}:kms:ca-central-1:${AWS::AccountId}:key/*
           # Listing has no resource level permission. The cleanup by prefix needs
           # it, and therefore sees metadata of the whole account.
           - Sid: List
@@ -118,7 +120,7 @@ Resources:
             Resource: "*"
             Condition:
               StringNotEquals:
-                aws:RequestedRegion: sa-east-1
+                aws:RequestedRegion: ca-central-1
           - Sid: DenyDataAccessInvocationAndNewKeys
             Effect: Deny
             Action:
@@ -161,9 +163,9 @@ Resources:
             Condition:
               ForAnyValue:ArnNotLike:
                 events:TargetArn:
-                  - !Sub arn:${AWS::Partition}:lambda:sa-east-1:${AWS::AccountId}:function:tfbox-test-*
-                  - !Sub arn:${AWS::Partition}:sqs:sa-east-1:${AWS::AccountId}:tfbox-test-*
-                  - !Sub arn:${AWS::Partition}:sns:sa-east-1:${AWS::AccountId}:tfbox-test-*
+                  - !Sub arn:${AWS::Partition}:lambda:ca-central-1:${AWS::AccountId}:function:tfbox-test-*
+                  - !Sub arn:${AWS::Partition}:sqs:ca-central-1:${AWS::AccountId}:tfbox-test-*
+                  - !Sub arn:${AWS::Partition}:sns:ca-central-1:${AWS::AccountId}:tfbox-test-*
           # The prefix confines names, and IAM also matches it against a path such
           # as role/tfbox-test-x/admin, which the cleanup by name would miss.
           - Sid: DenyPathsUnderThePrefix

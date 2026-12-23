@@ -15,7 +15,9 @@ O roteiro vem de uma branch em que agentes escrevem e roda com as suas credencia
 sha=<sha>; curl -fsSL https://raw.githubusercontent.com/ThiagoPanini/tfbox/$sha/infra/test-role/apply.sh | REF=$sha bash
 ```
 
-O roteiro cria ou atualiza a stack `tfbox-ci-test-role` em `sa-east-1`, reaproveita o provedor OIDC do GitHub se a conta já tiver um e termina mostrando o ARN do papel e o comando `gh secret set` que o grava como `AWS_TEST_ROLE_ARN` no environment `aws-test`. Rode esse comando num terminal fora da sessão do agente, para o ARN não entrar na conversa.
+O roteiro cria ou atualiza a stack `tfbox-ci-test-role`, registrada em `sa-east-1`, reaproveita o provedor OIDC do GitHub se a conta já tiver um e termina mostrando o ARN do papel e o comando `gh secret set` que o grava como `AWS_TEST_ROLE_ARN` no environment `aws-test`. Rode esse comando num terminal fora da sessão do agente, para o ARN não entrar na conversa.
+
+A região da stack não é a dos testes. A stack só tem recursos do IAM, que é global, e mudá-la de região criaria uma segunda stack com os mesmos nomes. A região em que o papel age está no template.
 
 Rodar de novo sem mudança não altera nada.
 
@@ -23,6 +25,7 @@ Rodar de novo sem mudança não altera nada.
 
 O que foge disto recebe `AccessDenied`:
 
+- A região é `ca-central-1`.
 - Todo nome começa com `tfbox-test-`, inclusive o que o módulo deriva: `<nome>-trigger`, e não `trigger-<nome>`.
 - Roles e políticas não usam `path`.
 - Toda role leva o permissions boundary `arn:aws:iam::<conta>:policy/tfbox-ci-test-boundary`.
@@ -52,7 +55,7 @@ A política tem o limite de 6144 caracteres do IAM, sem contar espaços.
 
 ## O que o papel pode e não pode
 
-- Age sobre recursos `tfbox-test-*`, só em `sa-east-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch Logs, EventBridge e IAM.
+- Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch Logs, EventBridge e IAM.
 - Não chama as APIs que leem mensagens, itens de tabela ou eventos de log, nem as que invocam função. Não cria chave KMS.
 - Toda role que ele cria leva o boundary, que ele não consegue remover. Só passa roles de teste, e só ao Lambda.
 - Não altera a si mesmo, a própria política nem o boundary.
@@ -62,7 +65,8 @@ A política tem o limite de 6144 caracteres do IAM, sem contar espaços.
 
 O IAM não fecha estes pontos. Quem controla o código que roda na branch de trabalho controla o que o papel faz.
 
-- Listagens não aceitam restrição por prefixo, e a limpeza depende delas. O papel enxerga metadados de toda a conta. Em particular, `lambda:ListFunctions` devolve **as variáveis de ambiente de todas as funções Lambda de `sa-east-1`**: não guarde segredos nelas.
-- Uma regra de teste do EventBridge pode casar com **qualquer evento do barramento padrão da conta** e entregá-lo a uma função de teste, que tem saída para a internet. O IAM não distingue regra agendada de regra por padrão de evento.
+- `ca-central-1` é reservada aos testes: **não crie nada nela**. Listagens não aceitam restrição por prefixo, e a limpeza depende delas, então o papel enxerga o que existir na região, inclusive as variáveis de ambiente das funções Lambda (`lambda:ListFunctions`).
+- O IAM é global: o papel lista todas as roles da conta, com a política de confiança de cada uma, e todas as políticas.
+- Uma regra de teste do EventBridge pode casar com **qualquer evento do barramento padrão da região de teste** e entregá-lo a uma função de teste, que tem saída para a internet. O IAM não distingue regra agendada de regra por padrão de evento. Ao trocar de região, evite `us-east-1`, `us-east-2`, `us-west-2`, `eu-north-1` e `ap-southeast-2`, que recebem eventos globais, de login no console ou cópias do AWS Health.
 - Nos próprios recursos de teste, as negações de leitura e invocação têm volta: uma política de fila libera a leitura a outro principal, e um agendamento ou uma assinatura SNS dispara a função.
 - Não crie nada à mão com o prefixo `tfbox-test-`. O papel trata esses recursos como seus, e a limpeza os apaga.
