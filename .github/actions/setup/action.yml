@@ -22,8 +22,9 @@ runs:
 
     - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
       with:
-        version: 2026.12.15
-        # Of the mise binary itself: it changes together with the version.
+        # Written as the release tag, with the v: it is how Renovate finds the
+        # release and changes the sha256, of the binary itself, along with it.
+        version: v2026.12.15
         sha256: 4c77424757584f22625ded67881298f1a7131da2284ad60aab6b765f24c96b2d
         mise_env: ${{ inputs.terraform == 'minimum' && 'tfmin' || '' }}
         # It would restore installed tools, which no lockfile can check.
