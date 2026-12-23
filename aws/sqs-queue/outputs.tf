@@ -1,28 +1,19 @@
-/* -----------------------------------------------------------------------------
-  FILE: outputs.tf
-  MODULE: aws/sqs-queue
-
-  DESCRIPTION:
-    Outputs for the SQS queue module, including queue name, ARN, URL, and DLQ
-    ARN if created.
------------------------------------------------------------------------------ */
-
-output "queue_name" {
-  description = "Name of the SQS queue."
-  value       = aws_sqs_queue.source.name
+output "name" {
+  description = "Queue name, with the .fifo suffix when the queue is FIFO."
+  value       = aws_sqs_queue.this.name
 }
 
-output "queue_arn" {
-  description = "ARN of the SQS queue."
-  value       = aws_sqs_queue.source.arn
+output "arn" {
+  description = "Queue ARN."
+  value       = aws_sqs_queue.this.arn
 }
 
-output "queue_url" {
-  description = "URL of the SQS queue."
-  value       = aws_sqs_queue.source.url
+output "url" {
+  description = "Queue URL, which the SQS API uses to identify the queue."
+  value       = aws_sqs_queue.this.url
 }
 
-output "dlq_arn" {
-  description = "ARN of the dead-letter queue, if created."
-  value       = try(aws_sqs_queue.dlq[0].arn, null)
+output "dead_letter_queue_arn" {
+  description = "Dead-letter queue ARN, or null when there is none."
+  value       = one(aws_sqs_queue.dead_letter[*].arn)
 }
