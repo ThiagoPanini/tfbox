@@ -313,6 +313,58 @@ new_case "job that cannot ask for a token"
 ACTIONS_ID_TOKEN_REQUEST_TOKEN=other expect fails "error: 403" ci/session echo ran
 ACTIONS_ID_TOKEN_REQUEST_URL='' expect fails "ACTIONS_ID_TOKEN_REQUEST_URL" ci/session echo ran
 
+# --- ci:apply ---
+
+# Starts a case with a complete module and an empty account.
+new_apply_case() {
+  new_case "$1"
+  commit "feat(alpha): completes the module" aws/alpha/tests/integration.tftest.hcl \
+    aws/alpha/examples/basic/main.tf aws/alpha/examples/complete/main.tf
+  export FAKE_RESOURCES=$work/resources
+  rm -rf "$FAKE_RESOURCES" "$FAKE_RESOURCES.created"
+  mkdir "$FAKE_RESOURCES"
+  touch "$FAKE_RESOURCES.created"
+}
+
+# Checks that the examples were applied, and what is left of them.
+expect_resources() {
+  local expected=$1 created left
+  created=$(sort "$FAKE_RESOURCES.created" | sed 's|.*/||' | paste -sd ' ')
+  left=$(ls "$FAKE_RESOURCES")
+  if [[ $created == "tfbox-test-7-alpha-basic tfbox-test-7-alpha-complete" && $left == "$expected" ]]; then
+    echo "ok   resources: $name"
+  else
+    echo "FAIL resources: $name: created [$created], left [$left], expected to leave [$expected]" >&2
+    status=1
+  fi
+}
+
+new_apply_case "module that applies"
+expect passes "[integration] Success! 3 passed" ci/apply aws/alpha
+expect_resources ""
+
+new_apply_case "example that the second plan would change"
+BREAK="plan complete" expect fails "[complete] Plan: 0 to add, 1 to change" ci/apply aws/alpha
+expect_resources ""
+
+new_apply_case "example that fails halfway"
+BREAK="apply basic" expect fails "[basic] Error: broken apply" ci/apply aws/alpha
+expect_resources ""
+
+new_apply_case "example that is not destroyed"
+BREAK="destroy basic" expect fails "[basic] Error: broken destroy" ci/apply aws/alpha
+expect_resources "tfbox-test-7-alpha-basic"
+
+new_apply_case "integration test that fails"
+BREAK="test alpha" expect fails "[integration] Error: broken test" ci/apply aws/alpha
+expect_resources ""
+
+new_apply_case "integration test that does not run"
+BREAK="find tests" expect fails "no integration test ran" ci/apply aws/alpha
+
+new_apply_case "apply outside the CI"
+GITHUB_RUN_NUMBER='' expect fails "only the CI" ci/apply aws/alpha
+
 # --- ci:sweep ---
 
 sweep=(ci/sweep --interval 0 --timeout 5)
