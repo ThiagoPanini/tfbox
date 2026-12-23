@@ -66,9 +66,30 @@ O que `aws/sqs-queue` resolve e nenhum check cobra:
 ## Testes
 
 - **Unitários** (`tests/unit.tftest.hcl`): `mock_provider "aws" {}` e `command = plan` em todo `run`. Rodam sem credencial, cobrem a lógica condicional e cada validação, e conferem o comportamento pela interface do módulo. No `plan`, ARN e URL ainda são desconhecidos: para conferi-los, use `override_during = plan`. Um `run` que planeja um exemplo só é simulado se o `versions.tf` do exemplo declara o provider.
-- **Integração** (`tests/integration.tftest.hcl`): aplica os exemplos com `command = apply` e confere os outputs, sem simular nada. Os atributos que nenhum output mostra são conferidos num `run` sem bloco `module`, que aplica o próprio módulo. Só a CI o executa. O arquivo declara a variável `name_prefix`, mas não lhe dá valor: ele venceria, em silêncio, o que a CI entrega por `TF_VAR_name_prefix`.
+- **Integração** (`tests/integration.tftest.hcl`): aplica os exemplos com `command = apply` e confere os outputs, sem simular nada. Os atributos que nenhum output mostra são conferidos num `run` sem bloco `module`, que aplica o próprio módulo. Só a CI o executa, com [as variáveis do apply real](#apply-real). `test { parallel = true }` roda ao mesmo tempo os `run` que não dependem um do outro, o que poupa minutos quando o provider espera a AWS.
 
 Nenhum outro arquivo `.tftest.hcl` é aceito, porque o gate não o executaria.
+
+## Apply real
+
+Na branch de trabalho, a CI aplica na AWS cada módulo alterado cujo gate passou nas duas versões do Terraform:
+
+1. roda o teste de integração;
+2. aplica cada exemplo, roda um segundo `plan`, que não pode propor mudança, e destrói tudo. Os dois exemplos rodam ao mesmo tempo.
+
+Ela entrega três variáveis pelo ambiente:
+
+| Variável | Valor | Quem a usa |
+| --- | --- | --- |
+| `AWS_REGION` | a região dos testes | o provider, que a lê sozinho |
+| `TF_VAR_name_prefix` | `tfbox-test-<número da execução>-<módulo>-` | todo exemplo, no nome de todo recurso, e o teste de integração |
+| `TF_VAR_permissions_boundary_arn` | o ARN do permissions boundary | só o exemplo ou teste que cria role; no exemplo, com `default = null` |
+
+- **Nem exemplo nem teste dá valor a elas.** O teste de integração declara as variáveis que usa e não as define: o valor do arquivo venceria, em silêncio, o da CI. Quem não usa uma variável não a declara, e o Terraform a ignora. Cobrado por `check:standard`.
+- **Sobram 31 caracteres para o nome** depois do prefixo, numa execução de número com cinco dígitos e contando os sufixos do módulo (`-trigger`, `-dlq.fifo`). É a folga da função, da role e da regra do EventBridge em `lambda-function`, que a AWS limita a 64. A role tem 38 em `iam-role`, e a fila tem 53 em `sqs-queue`.
+- **O segundo `plan` é o de uma máquina limpa**: tem o state, mas nada do que o `apply` gravou no diretório do módulo, no do exemplo ou no temporário (`TMPDIR`). Um módulo que constrói um artefato local passa por ele se o `plan` não depende de o artefato existir.
+
+O que o papel de teste permite está em [`aws-test-role.md`](aws-test-role.md#regras-para-exemplos-e-testes).
 
 ## Exceções
 

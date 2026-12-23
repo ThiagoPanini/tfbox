@@ -25,10 +25,10 @@ Rodar de novo sem mudança não altera nada.
 
 O que foge disto recebe `AccessDenied`:
 
-- A região é `ca-central-1`.
+- A região é `ca-central-1`, que a CI entrega em `AWS_REGION`.
 - Todo nome começa com `tfbox-test-`, inclusive o que o módulo deriva: `<nome>-trigger`, e não `trigger-<nome>`.
 - Roles e políticas não usam `path`.
-- Toda role leva o permissions boundary `arn:aws:iam::<conta>:policy/tfbox-ci-test-boundary`.
+- Toda role leva o permissions boundary `tfbox-ci-test-boundary`, cujo ARN a CI entrega em `TF_VAR_permissions_boundary_arn`.
 - A proteção de dados do SNS não grava auditoria em destino nenhum.
 - Só o EventBridge e o SNS recebem permissão para invocar uma função, e o EventBridge só tem como alvo recursos de teste.
 
@@ -49,7 +49,8 @@ Para um serviço novo:
 
 - acrescente `<serviço>:*` e o ARN com o prefixo `tfbox-test-` à declaração `TestResources`;
 - acrescente à declaração `List` a ação de listagem de que a limpeza precisa;
-- acrescente à declaração `DenyDataAccessInvocationAndNewKeys` as ações que leem dados ou executam código.
+- acrescente à declaração `DenyDataAccessInvocationAndNewKeys` as ações que leem dados ou executam código;
+- ensine a limpeza, em `mise-tasks/ci/sweep`, a listar e apagar os recursos dele, com o caso em `mise-tasks/test/ci`.
 
 A política tem o limite de 6144 caracteres do IAM, sem contar espaços.
 
@@ -60,6 +61,14 @@ A política tem o limite de 6144 caracteres do IAM, sem contar espaços.
 - Toda role que ele cria leva o boundary, que ele não consegue remover. Só passa roles de teste, e só ao Lambda.
 - Não altera a si mesmo, a própria política nem o boundary.
 - Só é assumido por este repositório, pelo environment `aws-test`, que só aceita a branch `feature/improving-modules`.
+
+## Limpar sobras
+
+Cada execução apaga as sobras das anteriores e o que ela mesma criou. Para limpar à mão, com a branch de trabalho no remoto, que é a única que recebe credenciais:
+
+```bash
+gh workflow run apply.yml --ref feature/improving-modules
+```
 
 ## Limites conhecidos
 
