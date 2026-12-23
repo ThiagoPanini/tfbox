@@ -164,9 +164,16 @@ def check_integration_tests():
         report(INTEGRATION_TESTS, "has no run block (rule 1)")
     if re.search(r"^\s*(mock_|override_)\w+", text, re.M):
         report(INTEGRATION_TESTS, "must not mock anything (rule 1)")
-    # A value set in the file silently wins over the one the CI gives in TF_VAR_name_prefix.
-    if re.search(r"^\s*name_prefix\s*=", text, re.M):
-        report(INTEGRATION_TESTS, "must not set name_prefix, which comes from the environment (rule 1)")
+    # A value set in the file silently wins over the one the CI gives in TF_VAR_<name>.
+    for variable in ("name_prefix", "permissions_boundary_arn"):
+        if re.search(rf"^\s*{variable}\s*=", text, re.M):
+            report(INTEGRATION_TESTS, f"must not set {variable}, which comes from the environment (rule 1)")
+
+
+def check_region():
+    for name, text in texts.items():
+        if name.startswith(("examples/", "tests/")) and re.search(r"^\s*region\s*=", text, re.M):
+            report(name, "must not set the region, which comes from the environment (rule 1)")
 
 
 def check_exceptions():
@@ -190,6 +197,7 @@ check_shell()
 check_versions()
 check_unit_tests()
 check_integration_tests()
+check_region()
 check_exceptions()
 
 sys.exit("\n".join(problems) or None)

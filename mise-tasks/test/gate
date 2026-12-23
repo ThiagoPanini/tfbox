@@ -163,6 +163,17 @@ sed -i '1imock_provider "aws" {}\n' "$copy/tests/integration.tftest.hcl"
 defect fixed-prefix standard 'tests/integration.tftest.hcl: must not set name_prefix'
 sed -i '1ivariables {\n  name_prefix = "fixed-"\n}\n' "$copy/tests/integration.tftest.hcl"
 
+defect fixed-boundary standard 'tests/integration.tftest.hcl: must not set permissions_boundary_arn'
+sed -i '1ivariables {\n  permissions_boundary_arn = null\n}\n' "$copy/tests/integration.tftest.hcl"
+
+defect fixed-region standard 'examples/basic/main.tf: must not set the region'
+cat >>"$copy/examples/basic/main.tf" <<'TF'
+
+provider "aws" {
+  region = "ca-central-1"
+}
+TF
+
 defect example-without-prefix standard 'examples/basic/variables.tf: must declare name_prefix'
 sed -i 's/name_prefix/prefix/' "$copy/examples/basic/"*.tf
 
