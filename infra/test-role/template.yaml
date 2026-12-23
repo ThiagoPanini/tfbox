@@ -164,6 +164,14 @@ Resources:
                   - !Sub arn:${AWS::Partition}:lambda:sa-east-1:${AWS::AccountId}:function:tfbox-test-*
                   - !Sub arn:${AWS::Partition}:sqs:sa-east-1:${AWS::AccountId}:tfbox-test-*
                   - !Sub arn:${AWS::Partition}:sns:sa-east-1:${AWS::AccountId}:tfbox-test-*
+          # The prefix confines names, and IAM also matches it against a path such
+          # as role/tfbox-test-x/admin, which the cleanup by name would miss.
+          - Sid: DenyPathsUnderThePrefix
+            Effect: Deny
+            Action: iam:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/tfbox-test-*/*
+              - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/tfbox-test-*/*
           # TagRole and UntagRole do not support the boundary condition key and
           # are confined by the prefix alone.
           - Sid: DenyRoleChangesWithoutBoundary
@@ -233,5 +241,3 @@ Resources:
 Outputs:
   RoleArn:
     Value: !GetAtt TestRole.Arn
-  BoundaryArn:
-    Value: !Ref TestRoleBoundary

@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
 # Creates or updates the tfbox CI test role from template.yaml.
-# Meant for AWS CloudShell, run by the maintainer (docs/aws-test-role.md):
+# Meant for AWS CloudShell, run by the maintainer, pinned to a commit that was
+# read first (docs/aws-test-role.md):
 #
-#   curl -fsSL https://raw.githubusercontent.com/ThiagoPanini/tfbox/feature/improving-modules/infra/test-role/apply.sh | bash
+#   sha=<sha>; curl -fsSL https://raw.githubusercontent.com/ThiagoPanini/tfbox/$sha/infra/test-role/apply.sh | REF=$sha bash
 #
-# REF=<branch or commit sha> reads the template from another revision:
-#
-#   curl -fsSL .../apply.sh | REF=main bash
+# REF names the revision the template is read from; without it, the work branch.
 set -euo pipefail
 # Without this, a failed lookup inside $(...) would be ignored and the script
 # would go on to deploy with a wrong answer.
@@ -43,37 +42,46 @@ stack_status() {
     cfn describe-stacks --stack-name "$STACK" --query 'Stacks[0].StackStatus' --output text
 }
 
+# The provider as JSON, or nothing when the account has none. JSON so that a
+# provider with an empty audience list is still told apart from a missing one.
+find_oidc_provider() {
+  find_or_nothing "NoSuchEntity" aws iam get-open-id-connect-provider \
+    --open-id-connect-provider-arn "$1" --query 'ClientIDList' --output json
+}
+
 # "true" when the template must declare the provider: either this stack already
 # owns it, or the account has none.
-decide_oidc_provider() {
-  local status="$1" provider_arn="$2" owned="" audiences
+should_create_oidc_provider() {
+  local status="$1" provider_arn="$2" owned="" found=""
 
   if [[ -n $status ]]; then
     owned=$(cfn list-stack-resources --stack-name "$STACK" --output text --query \
       "StackResourceSummaries[?LogicalResourceId=='GitHubOidcProvider' && ResourceStatus!='DELETE_COMPLETE' && ResourceStatus!='DELETE_SKIPPED'].LogicalResourceId")
   fi
-  if [[ -n $owned ]]; then
-    echo true
-    return
+  if [[ -z $owned ]]; then
+    # On its own line: inside [[ ]] a failed lookup would read as "no provider".
+    found=$(find_oidc_provider "$provider_arn")
   fi
-
-  audiences=$(find_or_nothing "NoSuchEntity" aws iam get-open-id-connect-provider \
-    --open-id-connect-provider-arn "$provider_arn" --query 'ClientIDList' --output text)
-  if [[ -z $audiences ]]; then
+  if [[ -n $owned || -z $found ]]; then
     echo true
-    return
+  else
+    echo false
   fi
+}
 
-  if [[ " $(tr -s '[:space:]' ' ' <<<"$audiences") " != *" $AUDIENCE "* ]]; then
-    echo "Adding audience $AUDIENCE to the existing GitHub OIDC provider." >&2
+# A provider created by someone else may not accept the audience the CI sends.
+ensure_audience() {
+  local provider_arn="$1" audiences
+  audiences=$(find_oidc_provider "$provider_arn")
+  if [[ $audiences != *"\"$AUDIENCE\""* ]]; then
+    echo "Adding audience $AUDIENCE to the existing GitHub OIDC provider."
     aws iam add-client-id-to-open-id-connect-provider \
-      --open-id-connect-provider-arn "$provider_arn" --client-id "$AUDIENCE" >&2
+      --open-id-connect-provider-arn "$provider_arn" --client-id "$AUDIENCE"
   fi
-  echo false
 }
 
 main() {
-  local account status create_provider role_arn
+  local account provider_arn status create_provider role_arn
 
   # Global, not local: the EXIT trap runs after main has returned.
   WORKDIR=$(mktemp -d)
@@ -93,7 +101,11 @@ main() {
     status=""
   fi
 
-  create_provider=$(decide_oidc_provider "$status" "arn:aws:iam::$account:oidc-provider/$OIDC_HOST")
+  provider_arn="arn:aws:iam::$account:oidc-provider/$OIDC_HOST"
+  create_provider=$(should_create_oidc_provider "$status" "$provider_arn")
+  if [[ $create_provider == false ]]; then
+    ensure_audience "$provider_arn"
+  fi
 
   if ! cfn deploy \
     --stack-name "$STACK" \
