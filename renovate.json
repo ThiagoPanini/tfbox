@@ -17,6 +17,12 @@
       "automerge": true
     },
     {
+      "description": "Released almost every day, and only the CI jobs that reach AWS use it.",
+      "matchManagers": ["mise"],
+      "matchDepNames": ["aws-cli"],
+      "schedule": ["* * 1 * *"]
+    },
+    {
       "description": "To lock cfn-lint, mise needs uv, and Renovate only provides mise. Without the lock, check:lock keeps the PR red until someone completes it.",
       "matchManagers": ["mise"],
       "matchPackageNames": ["cfn-lint"],

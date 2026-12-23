@@ -21,6 +21,8 @@ betterleaks = "2.0.3"
 shellcheck = "0.12.0"
 lefthook = "2.3.3"
 cocogitto = "7.0.0"
+# Only the CI calls AWS with it.
+aws-cli = "2.44.7"
 # cfn-lint is a Python package: uv installs it from a locked dependency graph.
 python = "3.14.11"
 uv = "0.14.0"
