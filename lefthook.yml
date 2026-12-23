@@ -1,0 +1,17 @@
+min_version: 2.3.3
+assert_lefthook_installed: true
+# Written into the git hooks, so that they find the pinned tools even in a
+# shell where mise is not activated.
+lefthook: mise exec -- lefthook
+
+commit-msg:
+  jobs:
+    - name: conventional-commit
+      run: cog verify --file {1}
+
+pre-push:
+  jobs:
+    # A script and not a run: lefthook skips a run when the pushed commits add up
+    # to no changed file, such as a secret added by one and removed by the next.
+    - script: gate.sh
+      use_stdin: true

@@ -1,0 +1,2 @@
+# A merge commit keeps the message git gives it.
+ignore_merge_commits = true
