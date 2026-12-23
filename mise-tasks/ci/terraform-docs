@@ -1,0 +1,36 @@
+#!/usr/bin/env python3
+# MISE description="Make the releaser use the terraform-docs that mise pins, and refuse any other file"
+# MISE hide=true
+"""Prints the pinned version, in the format of GITHUB_OUTPUT.
+
+The releaser downloads terraform-docs with the curl it finds in PATH, and runs
+it without checking it, next to a token that writes to the repository. So this
+leaves, in the given directory, a curl that only succeeds if what it downloads
+has the checksum of mise.lock. A releaser that no longer calls curl would skip
+that check in silence.
+"""
+
+import shutil
+import sys
+import tomllib
+from pathlib import Path
+
+
+def tools(file):
+    return tomllib.loads(Path(file).read_text())["tools"]
+
+
+version = tools("mise.toml")["terraform-docs"]
+[locked] = tools("mise.lock")["terraform-docs"]
+checksum = locked["platforms.linux-x64"]["checksum"].removeprefix("sha256:")
+
+curl = Path(sys.argv[1]) / "curl"
+curl.parent.mkdir()
+curl.write_text(f"""#!/bin/sh
+set -e
+{shutil.which("curl")} "$@"
+echo "{checksum}  terraform-docs.tar.gz" | sha256sum --check
+""")
+curl.chmod(0o755)
+
+print(f"version=v{version}")

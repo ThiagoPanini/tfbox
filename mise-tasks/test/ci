@@ -49,11 +49,12 @@ new_case() {
   cp -R "$work/start" "$repo"
 }
 
-# Runs a script on the current case. It must exit as expected, "passes" or
-# "fails", and print the message.
+# Runs a script on the current case, with any arguments left. It must exit as
+# expected, "passes" or "fails", and print the message.
 expect() {
   local outcome=$1 message=$2 script=$3 output actual=passes
-  output=$(cd "$repo" && "$root/mise-tasks/$script" 2>&1) || actual=fails
+  shift 3
+  output=$(cd "$repo" && "$root/mise-tasks/$script" "$@" 2>&1) || actual=fails
   if [[ $actual == "$outcome" && $output == *"$message"* ]]; then
     echo "ok   $script: $name"
   else
@@ -231,6 +232,46 @@ expect fails "modules: skipped, but it had to run" ci/verdict
 new_case "job without a rule that was skipped"
 needs '[]' false success skipped skipped skipped
 expect fails "repository: skipped, but it had to run" ci/verdict
+
+# --- ci:terraform-docs ---
+
+# A release of terraform-docs that mise pins, and the download of it that the
+# releaser makes, with the curl that the script left.
+pin_release() {
+  local checksum
+  echo "the release" >"$repo/release.tar.gz"
+  checksum=$(sha256sum <"$repo/release.tar.gz")
+  printf '[tools]\nterraform-docs = "1.2.3"\n' >"$repo/mise.toml"
+  cat >"$repo/mise.lock" <<LOCK
+[[tools.terraform-docs]]
+version = "1.2.3"
+[tools.terraform-docs."platforms.linux-x64"]
+checksum = "sha256:${checksum%% *}"
+LOCK
+}
+expect_download() {
+  local outcome=$1 actual=passes
+  (cd "$repo" && bin/curl -sSLfo ./terraform-docs.tar.gz "file://$repo/release.tar.gz") &>/dev/null || actual=fails
+  if [[ $actual == "$outcome" ]]; then
+    echo "ok   curl of ci/terraform-docs: $name"
+  else
+    echo "FAIL curl of ci/terraform-docs: $name: expected that it $outcome" >&2
+    status=1
+  fi
+}
+
+new_case "terraform-docs that mise pins"
+pin_release
+expect passes "version=v1.2.3" ci/terraform-docs bin
+expect_download passes
+
+new_case "terraform-docs changed after it was pinned"
+pin_release
+echo "something else" >"$repo/release.tar.gz"
+expect passes "version=v1.2.3" ci/terraform-docs bin
+expect_download fails
+
+# --- workflows ---
 
 jobs=$(sed -n '/^jobs:/,$s/^  \([^ #]*\):$/\1/p' .github/workflows/ci.yml | grep -vx gate | paste -sd ' ')
 needed=$(sed -n '/^  gate:/,$s/^    needs: \[\(.*\)\]$/\1/p' .github/workflows/ci.yml)
