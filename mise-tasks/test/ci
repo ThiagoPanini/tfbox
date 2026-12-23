@@ -513,6 +513,15 @@ else
   echo "ok   apply.yml: no job restores a cache"
 fi
 
+# With another group, a cleanup run by hand would delete what a real apply is using.
+group=$(sed -n '/^  apply:/,/^  gate:/s/^      group: //p' .github/workflows/ci.yml)
+if [[ -n $group ]] && grep -qF "== 'workflow_dispatch' && '$group' ||" .github/workflows/apply.yml; then
+  echo "ok   apply.yml: a cleanup run by hand waits for the real apply"
+else
+  echo "FAIL apply.yml: a cleanup run by hand must be in the concurrency group of the real apply, $group" >&2
+  status=1
+fi
+
 prefix=$(sed -n 's/^  "branchPrefix": "\(.*\)",$/\1/p' renovate.json)
 if [[ -n $prefix ]] && grep -qxF "      - \"$prefix**\"" .github/workflows/ci.yml; then
   echo "ok   ci.yml: runs on the branches of Renovate"
