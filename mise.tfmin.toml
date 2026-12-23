@@ -1,0 +1,3 @@
+# The oldest Terraform the modules support: MISE_ENV=tfmin mise run check
+[tools]
+terraform = "1.15.0"
