@@ -4,7 +4,8 @@
 """Reads the needs context of the aggregator job, as JSON, from NEEDS.
 
 Every job has to succeed. GitHub also skips a job when one it needs fails, so
-a skipped job only passes when the detected changes gave it nothing to do.
+a skipped job only passes when the detected changes gave it nothing to do, or
+when it is the real apply on a branch of Renovate, which gets no credentials.
 """
 
 import json
@@ -16,6 +17,7 @@ changes = needs["changes"]["outputs"]
 nothing_to_do = {
     "harness": changes.get("harness") == "false",
     "modules": changes.get("modules") == "[]",
+    "apply": changes.get("modules") == "[]" or os.environ["GITHUB_REF_NAME"].startswith("renovate/"),
 }
 
 passed = True
@@ -24,4 +26,12 @@ for job, need in needs.items():
     unexpected_skip = result == "skipped" and not nothing_to_do.get(job, False)
     print(f"{job}: {result}{', but it had to run' if unexpected_skip else ''}")
     passed = passed and not unexpected_skip and result in ("success", "skipped")
+
+# The apply succeeds without the modules whose gate failed, and says which ones it applied.
+if needs["apply"]["result"] == "success":
+    changed, applied = (json.loads(outputs.get("modules") or "[]") for outputs in (changes, needs["apply"]["outputs"]))
+    left_out = [module for module in changed if module not in applied]
+    if left_out:
+        print(f"apply: left out {', '.join(left_out)}")
+        passed = False
 sys.exit(not passed)

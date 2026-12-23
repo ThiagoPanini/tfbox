@@ -184,8 +184,11 @@ expect fails "origin/main" ci/changes
 
 # --- ci:verdict ---
 
+export GITHUB_REF_NAME=feature/improving-modules
+
 # The needs context of the aggregator job, from the two outputs of the changes
-# job and the result of each job, in the order of the workflow.
+# job, the result of each job, in the order of the workflow, and the modules
+# that were applied.
 needs() {
   local modules=$1 harness=$2 changes=$3
   NEEDS=$(
@@ -194,7 +197,8 @@ needs() {
   "changes": {"result": "$changes", "outputs": {"modules": "$modules", "harness": "$harness"}},
   "repository": {"result": "$4", "outputs": {}},
   "harness": {"result": "$5", "outputs": {}},
-  "modules": {"result": "$6", "outputs": {}}
+  "modules": {"result": "$6", "outputs": {}},
+  "apply": {"result": "$7", "outputs": {${8+"\"modules\": \"$8\""}}}
 }
 JSON
   )
@@ -202,37 +206,55 @@ JSON
 }
 
 new_case "every job succeeded"
-needs '[\"aws/alpha\"]' true success success success success
+needs '[\"aws/alpha\"]' true success success success success success '[\"aws/alpha\"]'
 expect passes "modules: success" ci/verdict
 
 new_case "nothing to check in the harness or in a module"
-needs '[]' false success success skipped skipped
+needs '[]' false success success skipped skipped skipped
 expect passes "modules: skipped" ci/verdict
 
 new_case "failed job"
-needs '[\"aws/alpha\"]' false success success skipped failure
+needs '[\"aws/alpha\"]' false success success skipped failure success '[]'
 expect fails "modules: failure" ci/verdict
 
 new_case "cancelled job"
-needs '[\"aws/alpha\"]' false success cancelled skipped success
+needs '[\"aws/alpha\"]' false success cancelled skipped success success '[\"aws/alpha\"]'
 expect fails "repository: cancelled" ci/verdict
 
 new_case "changed module that was not checked"
-needs '[\"aws/alpha\"]' false success success skipped skipped
+needs '[\"aws/alpha\"]' false success success skipped skipped success '[\"aws/alpha\"]'
 expect fails "modules: skipped, but it had to run" ci/verdict
 
 new_case "changed harness that was not checked"
-needs '[\"aws/alpha\"]' true success success skipped success
+needs '[\"aws/alpha\"]' true success success skipped success success '[\"aws/alpha\"]'
 expect fails "harness: skipped, but it had to run" ci/verdict
 
 new_case "failed detection"
-needs '' '' failure success skipped skipped
+needs '' '' failure success skipped skipped skipped
 expect fails "changes: failure" ci/verdict
 expect fails "modules: skipped, but it had to run" ci/verdict
 
 new_case "job without a rule that was skipped"
-needs '[]' false success skipped skipped skipped
+needs '[]' false success skipped skipped skipped skipped
 expect fails "repository: skipped, but it had to run" ci/verdict
+
+new_case "failed apply"
+needs '[\"aws/alpha\"]' false success success skipped success failure '[\"aws/alpha\"]'
+expect fails "apply: failure" ci/verdict
+
+new_case "changed module that was not applied"
+needs '[\"aws/alpha\"]' false success success skipped success skipped
+expect fails "apply: skipped, but it had to run" ci/verdict
+
+new_case "apply that left a changed module out"
+needs '[\"aws/alpha\", \"aws/beta\"]' false success success skipped success success '[\"aws/beta\"]'
+expect fails "apply: left out aws/alpha" ci/verdict
+
+new_case "branch of Renovate, which gets no credentials"
+needs '[\"aws/alpha\"]' true success success success success skipped
+GITHUB_REF_NAME=renovate/terraform-1.x expect passes "apply: skipped" ci/verdict
+needs '[\"aws/alpha\"]' true success success success failure skipped
+GITHUB_REF_NAME=renovate/terraform-1.x expect fails "modules: failure" ci/verdict
 
 # --- ci:terraform-docs ---
 
@@ -276,8 +298,11 @@ expect_download fails
 
 # From here on, the AWS CLI and the like are the fakes in tests/ci/bin.
 export PATH=$root/tests/ci/bin:$PATH
-export GITHUB_ACTIONS=true GITHUB_RUN_NUMBER=7 AWS_REGION=ca-central-1 FAKE_AWS=$work/account.json
+export GITHUB_ACTIONS=true GITHUB_RUN_NUMBER=7 FAKE_AWS=$work/account.json
 echo '{}' >"$FAKE_AWS"
+# The fake AWS CLI only accepts the region of the policy of the test role.
+AWS_REGION=$(sed -n 's/^  AWS_REGION: //p' .github/workflows/apply.yml)
+export AWS_REGION
 
 boundary=$(sed -n 's/^      ManagedPolicyName: \(.*-boundary\)$/\1/p' infra/test-role/template.yaml)
 # What the runner gives to a job that may ask for an OIDC token.
@@ -320,11 +345,12 @@ export GITHUB_REPOSITORY=owner/repo GITHUB_RUN_ID=51 MODULES='["aws/alpha", "aws
 # The jobs of the run, from arguments such as "success 1 aws/alpha (terraform current)".
 jobs() {
   local job conclusion attempt title
-  JOBS=
-  for job in "$@"; do
-    read -r conclusion attempt title <<<"$job"
-    JOBS+="{\"conclusion\":\"$conclusion\",\"name\":\"$title\",\"run_attempt\":$attempt}"$'\n'
-  done
+  JOBS=$(
+    for job in "$@"; do
+      read -r conclusion attempt title <<<"$job"
+      printf '{"conclusion":"%s","name":"%s","run_attempt":%s}\n' "$conclusion" "$title" "$attempt"
+    done
+  )
   export JOBS
 }
 
@@ -477,6 +503,14 @@ if [[ -n $other_jobs && ${needed//,/} == "$other_jobs" ]]; then
 else
   echo "FAIL ci.yml: the gate job needs [$needed], and the other jobs are: $other_jobs" >&2
   status=1
+fi
+
+# Another job could have written to the cache what a job with credentials would run.
+if grep -qE 'uses: (actions/cache|\./\.github/actions/setup$)' .github/workflows/apply.yml .github/actions/setup-apply/action.yml; then
+  echo "FAIL apply.yml: no job may restore a cache" >&2
+  status=1
+else
+  echo "ok   apply.yml: no job restores a cache"
 fi
 
 prefix=$(sed -n 's/^  "branchPrefix": "\(.*\)",$/\1/p' renovate.json)
