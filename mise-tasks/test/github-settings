@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+# MISE description="Prove what github-settings shows, writes and refuses, on a fake GitHub"
+# MISE quiet=true
+# MISE output="interleave"
+"""Runs the task with the real data file against tests/github-settings/gh.
+
+The expected values come from the spec, and not from the data file.
+"""
+
+import copy
+import json
+import os
+import pathlib
+import shutil
+import subprocess
+import sys
+
+ROOT = pathlib.Path.cwd()
+WORK = ROOT / ".cache/github-settings-test"
+FAKE = ROOT / "tests/github-settings"
+
+shutil.rmtree(WORK, ignore_errors=True)
+WORK.mkdir(parents=True)
+
+# Even if the fake were skipped, the real gh would find no credential here.
+environment = {name: value for name, value in os.environ.items() if name not in ("GH_TOKEN", "GITHUB_TOKEN")}
+environment |= {"PATH": f"{FAKE}:{os.environ['PATH']}", "GH_CONFIG_DIR": str(WORK / "no-credentials")}
+if shutil.which("gh", path=environment["PATH"]) != str(FAKE / "gh"):
+    sys.exit("the fake gh is not the one in use")
+
+# What the API answered for the repository on 2026-12-23, before the settings
+# were first applied.
+BEFORE = {
+    "repository": {
+        "node_id": "R_fake",
+        "permissions": {"admin": True},
+        "allow_auto_merge": True,
+        "allow_squash_merge": True,
+        "allow_merge_commit": False,
+        "allow_rebase_merge": False,
+        "delete_branch_on_merge": True,
+        "squash_merge_commit_title": "COMMIT_OR_PR_TITLE",
+        "squash_merge_commit_message": "COMMIT_MESSAGES",
+        "pull_request_creation_policy": "all",
+    },
+    "issueCreationPolicy": "ALL",
+    "immutable-releases": False,
+    "vulnerability-alerts": True,
+    "automated-security-fixes": True,
+    "actions/permissions": {"enabled": True, "allowed_actions": "all", "sha_pinning_required": False},
+    "actions/permissions/workflow": {"default_workflow_permissions": "write", "can_approve_pull_request_reviews": True},
+    "environments": {
+        "aws-test": {
+            "wait_timer": 0,
+            "reviewers": [],
+            "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+            "branch_policies": [{"id": 1, "name": "feature/improving-modules", "type": "branch"}],
+        }
+    },
+    "rulesets": [],
+}
+
+passed = True
+
+
+def check(name, condition, details=""):
+    global passed
+    passed = passed and bool(condition)
+    if condition:
+        print(f"ok   {name}")
+    else:
+        print(f"FAIL {name}\n{details}", file=sys.stderr)
+
+
+class Repository:
+    """A repository on the fake GitHub, in the given state."""
+
+    count = 0
+
+    def __init__(self, state):
+        Repository.count += 1
+        self.file = WORK / f"{Repository.count}.json"
+        self.file.write_text(json.dumps(state))
+
+    @property
+    def state(self):
+        return json.loads(self.file.read_text())
+
+    def run(self, apply=False):
+        """Returns the exit code, the output and the writes GitHub received."""
+        before = len(self.state.get("writes", []))
+        result = subprocess.run(
+            [ROOT / "mise-tasks/github-settings"],
+            env=environment | {"FAKE_GITHUB": str(self.file)} | ({"usage_apply": "true"} if apply else {}),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        return result.returncode, result.stdout, self.state.get("writes", [])[before:]
+
+
+# --- comparison ---
+
+repository = Repository(BEFORE)
+code, output, writes = repository.run()
+check("a difference exits with 2 and writes nothing", (code, writes) == (2, []), output)
+for line in (
+    'squash_merge_commit_title: "COMMIT_OR_PR_TITLE" -> "PR_TITLE"',
+    'pull_request_creation_policy: "all" -> "collaborators_only"',
+    'issue_creation_policy: "ALL" -> "COLLABORATORS_ONLY"',
+    "immutable_releases: false -> true",
+    "automated_security_fixes: true -> false",
+    "sha_pinning_required: false -> true",
+    'default_workflow_permissions: "write" -> "read"',
+    "can_approve_pull_request_reviews: true -> false",
+    'rules.required_status_checks.parameters.required_status_checks.gate.context: (unset) -> "gate"',
+):
+    check(f"it shows {line}", line in output, output)
+for name in ("vulnerability_alerts", "environment aws-test", "environment aws-test branch policies"):
+    check(f"it shows that nothing changes in {name}", f"{name}: ok" in output.splitlines(), output)
+
+# --- application ---
+
+code, output, writes = repository.run(apply=True)
+check("applying exits with 0", code == 0, output)
+state = repository.state
+rulesets = {ruleset["name"]: ruleset for ruleset in state["rulesets"]}
+rules = {name: {rule["type"]: rule.get("parameters") for rule in rulesets[name]["rules"]} for name in rulesets}
+settings = state["repository"]
+check(
+    "main only takes squashed pull requests, with no approval",
+    rules["main"]["pull_request"]["allowed_merge_methods"] == ["squash"]
+    and rules["main"]["pull_request"]["required_approving_review_count"] == 0,
+)
+check(
+    "main requires the gate job of GitHub Actions, and only it",
+    rules["main"]["required_status_checks"]["required_status_checks"] == [{"context": "gate", "integration_id": 15368}],
+)
+check("main can be neither force-pushed nor deleted", {"non_fast_forward", "deletion"} <= rules["main"].keys())
+check("the ruleset of main covers the default branch", rulesets["main"]["conditions"]["ref_name"]["include"] == ["~DEFAULT_BRANCH"])
+check(
+    "release tags can be created, but neither changed nor deleted",
+    rules["release-tags"].keys() == {"deletion", "non_fast_forward", "update"},
+)
+check("the ruleset of the tags covers release tags", rulesets["release-tags"]["conditions"]["ref_name"]["include"] == ["refs/tags/aws/*/v*"])
+for name, target in (("main", "branch"), ("release-tags", "tag")):
+    ruleset = rulesets[name]
+    check(
+        f"the ruleset {name} is active and nobody bypasses it",
+        (ruleset["target"], ruleset["enforcement"], ruleset["bypass_actors"]) == (target, "active", []),
+    )
+check("releases are immutable", state["immutable-releases"] is True)
+check(
+    "the repository only squashes, with auto-merge, and deletes the merged branch",
+    (settings["allow_auto_merge"], settings["allow_squash_merge"], settings["delete_branch_on_merge"]) == (True,) * 3
+    and (settings["allow_merge_commit"], settings["allow_rebase_merge"]) == (False, False),
+)
+check("the squash commit takes the title of the pull request", settings["squash_merge_commit_title"] == "PR_TITLE")
+check("actions must be pinned by SHA", state["actions/permissions"]["sha_pinning_required"] is True)
+check(
+    "the token of a workflow is read-only and approves nothing",
+    state["actions/permissions/workflow"]
+    == {"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False},
+)
+check(
+    "only collaborators open pull requests and issues",
+    (settings["pull_request_creation_policy"], state["issueCreationPolicy"]) == ("collaborators_only", "COLLABORATORS_ONLY"),
+)
+check(
+    "Dependabot alerts stay on and its pull requests go off",
+    (state["vulnerability-alerts"], state["automated-security-fixes"]) == (True, False),
+)
+check("aws-test, already right, is not written", not [write for write in writes if "environments" in write], str(writes))
+code, output, writes = repository.run(apply=True)
+check("applying again writes nothing", (code, writes) == (0, []), output)
+code, output, writes = repository.run()
+check("the comparison exits with 0 when everything matches", (code, writes) == (0, []), output)
+
+sys.exit(not passed)
