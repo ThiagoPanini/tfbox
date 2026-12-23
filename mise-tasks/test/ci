@@ -175,4 +175,65 @@ new_case "comparison without a base"
 in_repo update-ref -d refs/remotes/origin/main
 expect fails "origin/main" ci/changes
 
+# --- ci:verdict ---
+
+# The needs context of the aggregator job, from the two outputs of the changes
+# job and the result of each job, in the order of the workflow.
+needs() {
+  local modules=$1 harness=$2 changes=$3
+  NEEDS=$(
+    cat <<JSON
+{
+  "changes": {"result": "$changes", "outputs": {"modules": "$modules", "harness": "$harness"}},
+  "repository": {"result": "$4", "outputs": {}},
+  "harness": {"result": "$5", "outputs": {}},
+  "modules": {"result": "$6", "outputs": {}}
+}
+JSON
+  )
+  export NEEDS
+}
+
+new_case "every job succeeded"
+needs '[\"aws/alpha\"]' true success success success success
+expect passes "modules: success" ci/verdict
+
+new_case "nothing to check in the harness or in a module"
+needs '[]' false success success skipped skipped
+expect passes "modules: skipped" ci/verdict
+
+new_case "failed job"
+needs '[\"aws/alpha\"]' false success success skipped failure
+expect fails "modules: failure" ci/verdict
+
+new_case "cancelled job"
+needs '[\"aws/alpha\"]' false success cancelled skipped success
+expect fails "repository: cancelled" ci/verdict
+
+new_case "changed module that was not checked"
+needs '[\"aws/alpha\"]' false success success skipped skipped
+expect fails "modules: skipped, but it had to run" ci/verdict
+
+new_case "changed harness that was not checked"
+needs '[\"aws/alpha\"]' true success success skipped success
+expect fails "harness: skipped, but it had to run" ci/verdict
+
+new_case "failed detection"
+needs '' '' failure success skipped skipped
+expect fails "changes: failure" ci/verdict
+expect fails "modules: skipped, but it had to run" ci/verdict
+
+new_case "job without a rule that was skipped"
+needs '[]' false success skipped skipped skipped
+expect fails "repository: skipped, but it had to run" ci/verdict
+
+jobs=$(sed -n '/^jobs:/,$s/^  \([^ #]*\):$/\1/p' .github/workflows/ci.yml | grep -vx gate | paste -sd ' ')
+needed=$(sed -n '/^  gate:/,$s/^    needs: \[\(.*\)\]$/\1/p' .github/workflows/ci.yml)
+if [[ -n $jobs && ${needed//,/} == "$jobs" ]]; then
+  echo "ok   ci.yml: the gate job needs every other job"
+else
+  echo "FAIL ci.yml: the gate job needs [$needed], and the other jobs are: $jobs" >&2
+  status=1
+fi
+
 exit "$status"

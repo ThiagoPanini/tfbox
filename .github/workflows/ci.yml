@@ -1,0 +1,114 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - "feature/**"
+      - "renovate/**"
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      harness: ${{ steps.changes.outputs.harness }}
+      modules: ${{ steps.changes.outputs.modules }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare the branch with main
+        id: changes
+        run: mise-tasks/ci/changes | tee -a "$GITHUB_OUTPUT"
+
+  repository:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Check the repository and the commits of the branch
+        run: >-
+          mise run --continue-on-error --output summary
+          check:lock ::: check:scripts ::: check:test-role ::: check:commits
+          ::: check:secrets origin/main..HEAD
+
+  harness:
+    name: harness (terraform ${{ matrix.terraform }})
+    needs: changes
+    if: needs.changes.outputs.harness == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        terraform: [minimum, current]
+    # Per job and not for the whole workflow: a new push only cancels jobs that
+    # leave nothing behind.
+    concurrency:
+      group: harness-${{ matrix.terraform }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          terraform: ${{ matrix.terraform }}
+      - name: Prove that the CI scripts refuse what they should
+        run: mise run test:ci
+      - name: Prove that the checks turn red
+        run: mise run test:gate
+
+  modules:
+    name: ${{ matrix.module }} (terraform ${{ matrix.terraform }})
+    needs: changes
+    if: needs.changes.outputs.modules != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(needs.changes.outputs.modules) }}
+        terraform: [minimum, current]
+    concurrency:
+      group: ${{ matrix.module }}-${{ matrix.terraform }}-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          terraform: ${{ matrix.terraform }}
+      - name: Run the gate
+        run: mise run check "$MODULE"
+        env:
+          MODULE: ${{ matrix.module }}
+
+  # The ruleset of main requires this check by its name, and only this one. A
+  # new job goes into needs, and into ci:verdict if it may be skipped.
+  gate:
+    needs: [changes, repository, harness, modules]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require every job
+        run: mise-tasks/ci/verdict
+        env:
+          NEEDS: ${{ toJSON(needs) }}

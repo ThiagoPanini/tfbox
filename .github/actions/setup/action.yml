@@ -1,0 +1,41 @@
+name: Setup
+description: Install the pinned tools, the Terraform providers and the tflint plugins
+
+inputs:
+  terraform:
+    description: Which of the pinned Terraform versions to use, "current" or "minimum"
+    default: current
+
+runs:
+  using: composite
+  steps:
+    # The caches only spare downloads: what comes out of them is checked again
+    # against the lockfile that names them.
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/mise/downloads-cas
+        key: mise-${{ runner.os }}-${{ inputs.terraform }}-${{ hashFiles('mise.lock', 'mise.tfmin.lock') }}
+    - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/tfbox/providers
+        key: providers-${{ runner.os }}-${{ hashFiles('tests/providers/.terraform.lock.hcl') }}
+
+    - uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+      with:
+        version: 2026.12.15
+        # Of the mise binary itself: it changes together with the version.
+        sha256: 4c77424757584f22625ded67881298f1a7131da2284ad60aab6b765f24c96b2d
+        mise_env: ${{ inputs.terraform == 'minimum' && 'tfmin' || '' }}
+        # It would restore installed tools, which no lockfile can check.
+        cache: false
+
+    - name: Install the providers and the tflint plugins
+      shell: bash
+      run: |
+        mise run providers ::: tflint-plugins
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+
+    - name: Show the versions in use
+      shell: bash
+      run: mise ls --current
