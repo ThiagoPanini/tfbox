@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+#MISE description="Validate one example of a module"
+#MISE hide=true
+#USAGE arg "<example>"
+set -euo pipefail
+
+example=${usage_example:?}
+
+# -upgrade ignores a lockfile left by a run with other provider versions.
+terraform -chdir="$example" init -backend=false -input=false -upgrade >/dev/null
+terraform -chdir="$example" validate

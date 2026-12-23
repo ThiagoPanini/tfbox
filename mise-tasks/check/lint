@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+#MISE description="Run tflint on a module and on each of its examples"
+#MISE hide=true
+#USAGE arg "<module>"
+set -euo pipefail
+shopt -s nullglob
+
+module=${usage_module:?}
+
+# tflint does not descend from a module into its examples.
+status=0
+for dir in "$module" "$module"/examples/*/; do
+  tflint --chdir="$dir" --format=compact || status=1
+done
+exit "$status"

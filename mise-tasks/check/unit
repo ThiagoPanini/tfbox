@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+#MISE description="Validate a module and run its unit tests"
+#MISE hide=true
+#USAGE arg "<module>"
+set -euo pipefail
+
+module=${usage_module:?}
+
+# A unit test that forgets to mock a provider must fail, not reach an account.
+unset AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE
+export AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null AWS_EC2_METADATA_DISABLED=true
+
+# -upgrade ignores a lockfile left by a run with other provider versions.
+terraform -chdir="$module" init -backend=false -input=false -upgrade >/dev/null
+terraform -chdir="$module" validate
+output=$(terraform -chdir="$module" test -no-color -filter=tests/unit.tftest.hcl) || {
+  echo "$output"
+  exit 1
+}
+echo "$output"
+
+# Terraform reports success when the filter matches nothing.
+if [[ ! $output =~ Success!\ [1-9][0-9]*\ passed,\ 0\ failed ]]; then
+  echo "$module: no unit test ran" >&2
+  exit 1
+fi
