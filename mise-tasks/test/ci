@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+#MISE description="Prove what the CI scripts accept and refuse, on throwaway repositories"
+#MISE quiet=true
+#MISE output="interleave"
+set -euo pipefail
+
+root=$PWD
+work=$root/.cache/ci-test
+rm -rf "$work"
+mkdir -p "$work"
+
+# Neither the Git configuration nor the hooks of the machine take part.
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+export GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com
+export GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com
+
+status=0
+
+in_repo() {
+  git -C "$repo" "$@"
+}
+
+# Commits a new line in each of the given files.
+commit() {
+  local message=$1 file
+  shift
+  for file in "$@"; do
+    mkdir -p "$repo/$(dirname "$file")"
+    echo "$message" >>"$repo/$file"
+  done
+  in_repo add --all
+  in_repo commit --quiet --message "$message"
+}
+
+# A branch that starts at a main with two modules. The commits on main break
+# every rule: only what the branch adds is checked.
+repo=$work/start
+git init --quiet --initial-branch=main "$repo"
+cp cog.toml "$repo"
+commit "start" docs/guide.md mise-tasks/check/unit
+commit "adds two modules" aws/alpha/main.tf aws/beta/main.tf
+in_repo update-ref refs/remotes/origin/main main
+in_repo switch --quiet --create feature/work
+
+# Starts a case in its own copy of that repository, left in $repo.
+new_case() {
+  name=$1
+  repo=$work/${name// /-}
+  cp -R "$work/start" "$repo"
+}
+
+# Runs a script on the current case. It must exit as expected, "passes" or
+# "fails", and print the message.
+expect() {
+  local outcome=$1 message=$2 script=$3 output actual=passes
+  output=$(cd "$repo" && "$root/mise-tasks/$script" 2>&1) || actual=fails
+  if [[ $actual == "$outcome" && $output == *"$message"* ]]; then
+    echo "ok   $script: $name"
+  else
+    echo "FAIL $script: $name: expected that it $outcome with: $message" >&2
+    echo "$output" >&2
+    status=1
+  fi
+}
+
+# --- check:commits ---
+
+new_case "branch without commits"
+expect passes "no commits to check" check/commits
+
+new_case "conventional messages"
+commit "chore: changes the harness" mise-tasks/check/unit
+commit "feat(alpha)!: changes a module" aws/alpha/main.tf aws/alpha/examples/basic/main.tf
+expect passes "commits to check: 2" check/commits
+
+new_case "message without a type"
+commit "changes the harness" mise-tasks/check/unit
+commit "chore: changes it again" mise-tasks/check/unit
+expect fails "changes the harness" check/commits
+
+new_case "two modules in one commit"
+commit "feat(alpha): changes two modules" aws/alpha/main.tf aws/beta/main.tf
+expect fails "touches 2 modules (alpha, beta)" check/commits
+
+new_case "module commit without a scope"
+commit "feat: changes a module" aws/alpha/main.tf
+expect fails 'the scope must be "alpha"' check/commits
+
+new_case "module commit with the scope of another"
+commit "feat(beta): changes a module" aws/alpha/main.tf
+expect fails 'the scope must be "alpha"' check/commits
+
+new_case "file moved between modules"
+in_repo mv aws/alpha/main.tf aws/beta/moved.tf
+in_repo commit --quiet --message "refactor(beta): moves a file"
+expect fails "touches 2 modules (alpha, beta)" check/commits
+
+new_case "module touched only through a non-ASCII path"
+commit "chore: changes a module" aws/alpha/políticas/fila.json
+expect fails 'the scope must be "alpha"' check/commits
+
+new_case "branch with main merged into it"
+commit "feat(alpha): changes a module" aws/alpha/main.tf
+in_repo switch --quiet --create main-ahead origin/main
+commit "changes both modules on main" aws/alpha/outputs.tf aws/beta/outputs.tf
+in_repo update-ref refs/remotes/origin/main main-ahead
+in_repo switch --quiet feature/work
+in_repo merge --quiet --no-ff --message "Merge main and touch both modules" main-ahead
+expect passes "commits to check: 1" check/commits
+
+new_case "commit brought by a merge"
+in_repo switch --quiet --create side
+commit "changes the harness on the side" mise-tasks/check/unit
+commit "feat: changes a module on the side" aws/alpha/main.tf
+in_repo switch --quiet feature/work
+in_repo merge --quiet --no-ff --message "Merge branch 'side'" side
+expect fails "changes the harness on the side" check/commits
+expect fails 'the scope must be "alpha"' check/commits
+
+new_case "message that only looks like a merge"
+commit "Merge branch 'side'" mise-tasks/check/unit
+expect fails "Merge branch 'side'" check/commits
+
+new_case "shallow clone"
+commit "feat(alpha): changes a module" aws/alpha/main.tf
+in_repo rev-parse HEAD >"$repo/.git/shallow"
+expect fails "fetch the full history first" check/commits
+
+new_case "unknown base"
+in_repo update-ref -d refs/remotes/origin/main
+expect fails "no common history with origin/main" check/commits
+
+exit "$status"
