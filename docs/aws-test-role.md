@@ -1,12 +1,20 @@
 # Papel de teste na AWS
 
-A CI do tfbox prova os módulos com apply real usando o papel `tfbox-ci-test-role`, assumido por OIDC. Ele está definido em [`infra/test-role/template.yaml`](../infra/test-role/template.yaml) e é aplicado pelo mantenedor com [`infra/test-role/apply.sh`](../infra/test-role/apply.sh). Nenhum agente aplica nada na AWS.
+A CI do tfbox prova os módulos com apply real usando o papel `tfbox-ci-test-role`, assumido por OIDC. Ele está definido em [`infra/test-role/template.yaml`](../infra/test-role/template.yaml) e é aplicado com [`infra/test-role/apply.sh`](../infra/test-role/apply.sh), pelo agente ou pelo mantenedor.
 
 ## Aplicar e reaplicar
 
 Aplique uma vez e reaplique quando um PR mudar `infra/test-role/`, o que acontece quando um módulo exige um serviço ou uma permissão nova.
 
-O roteiro vem de uma branch em que agentes escrevem e roda com as suas credenciais de administrador. Por isso, leia antes e aplique exatamente o commit que leu:
+**O agente reaplica** com o commit já no remoto e a sessão que o mantenedor abre com `aws login --profile tfbox`:
+
+```bash
+set -o pipefail; AWS_PROFILE=tfbox REF=$(git rev-parse HEAD) infra/test-role/apply.sh 2>&1 | sed -E 's/[0-9]{12}/<conta>/g'
+```
+
+Ele avisa antes, mostrando o diff de `infra/test-role/`. O `sed` deixa o ID da conta fora da conversa.
+
+**O mantenedor aplica** pelo CloudShell. O roteiro vem de uma branch em que agentes escrevem e roda com credenciais de administrador, então leia antes e aplique exatamente o commit que leu:
 
 1. Leia `infra/test-role/` no commit que vai aplicar. Numa reaplicação, leia o diff em [`main...feature/improving-modules`](https://github.com/ThiagoPanini/tfbox/compare/main...feature/improving-modules).
 2. No CloudShell da conta, com um usuário que administre IAM e CloudFormation, rode trocando `<sha>` por esse commit:

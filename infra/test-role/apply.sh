@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Creates or updates the tfbox CI test role from template.yaml.
-# Meant for AWS CloudShell, run by the maintainer, pinned to a commit that was
-# read first (docs/aws-test-role.md):
+# Run by the agent, with a session the maintainer opened, or by the maintainer in
+# AWS CloudShell, pinned to a commit that was read first (docs/aws-test-role.md):
 #
 #   sha=<sha>; curl -fsSL https://raw.githubusercontent.com/ThiagoPanini/tfbox/$sha/infra/test-role/apply.sh | REF=$sha bash
 #

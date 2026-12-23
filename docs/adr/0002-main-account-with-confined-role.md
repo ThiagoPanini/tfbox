@@ -16,5 +16,5 @@ Os testes usam a conta principal, e o confinamento está na política do papel d
 
 - O isolamento vale o que a política vale. O que o IAM não fecha está em ["Limites conhecidos"](../aws-test-role.md#limites-conhecidos).
 - A limpeza falha se restar na região uma função Lambda sem o prefixo `tfbox-test-`: é o sinal de que a região deixou de ser só dos testes.
-- Mudança em `infra/test-role/` é mudança na fronteira de segurança do projeto, e só o mantenedor a aplica.
+- Mudança em `infra/test-role/` é mudança na fronteira de segurança do projeto, e só chega à conta com uma sessão aberta pelo mantenedor ([ADR-0001](0001-real-apply-only-in-ci.md)).
 - Reabra esta decisão quando um módulo exigir um serviço que o papel ainda não cobre, ou se houver dados de terceiros na conta.

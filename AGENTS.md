@@ -31,7 +31,7 @@ mise run test:github-settings
 ## Regras
 
 - **Nunca enfraqueça um gate.** O vermelho se resolve no código que ele acusa. Pular um check ou um hook (`--no-verify`), baixar severidade, esvaziar um teste e abrir exceção sem motivo real são enfraquecer. Se o errado é o check, conserte-o num commit só dele, com o caso em `mise-tasks/test/`, e diga isso no PR.
-- **Só a CI toca a AWS.** Na máquina, use o gate, que dispensa credencial. Nunca use credencial da AWS nem rode `terraform apply`. `terraform test` só com `-filter=tests/unit.tftest.hcl`: sem o filtro ele executa também o teste de integração, que faz apply.
+- **Só a CI aplica módulo na AWS.** Na máquina, use o gate, que dispensa credencial, e nunca rode `terraform apply`. A conta só é operada da máquina para reaplicar o papel de teste ou a pedido do mantenedor, com a sessão temporária que ele abre no perfil `tfbox`: avise antes do primeiro comando e não a repasse a subagentes. `terraform test` só com `-filter=tests/unit.tftest.hcl`: sem o filtro ele executa também o teste de integração, que faz apply.
 - **Branch única.** Toda implementação acontece em `feature/improving-modules`, e nenhuma outra branch vai para o remoto.
 - **Commits.** Conventional Commits, com tipo e escopo em inglês: `feat(sqs-queue)!: reconstrói a fila`. Commit que toca um módulo toca só ele e o leva como escopo. A CI confere todos os commits da branch; na máquina, `mise run check:commits`. A versão de cada módulo sai dos commits que o tocam: `!` é major, `feat` é minor, o resto é patch. O corpo vai inteiro para o release: escreva para quem consome o módulo.
 - **Configuração do GitHub.** Fica em `infra/github/settings.json` e só muda por ele. `mise run github-settings` mostra o que difere no repositório, e `--apply` escreve.
