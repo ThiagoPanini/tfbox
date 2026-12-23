@@ -7,7 +7,7 @@ mise run check aws/<módulo>                  # Terraform atual
 MISE_ENV=tfmin mise run check aws/<módulo>   # Terraform mínimo
 ```
 
-Cada regra termina com quem a cobra. `tests/gate/module` é um módulo mínimo que passa em todos os checks.
+Cada regra termina com quem a cobra. O módulo de referência é [`aws/sqs-queue`](../aws/sqs-queue): copie a [forma dele](#módulo-de-referência). `tests/gate/module` só existe para provar os checks.
 
 ## Regras
 
@@ -34,7 +34,7 @@ Cada regra termina com quem a cobra. `tests/gate/module` é um módulo mínimo q
    O bloco `provider` é cobrado por `check:standard`; o resto, por revisão.
 
 5. **Seguro por padrão.** Criptografia ligada, retenção finita, acesso mínimo. Quem precisa do contrário desliga de forma explícita, por uma variável.
-   Severidade alta ou crítica é cobrada por `check:security`, no módulo e com os valores de cada exemplo; o resto, por revisão. Exceções seguem a [forma abaixo](#exceções).
+   Severidade alta ou crítica é cobrada por `check:security`, no módulo e com os valores de cada exemplo; o resto, por revisão. O Trivy não acusa nada quando o argumento que ele examina vale `null`, então o teste unitário também confere cada default seguro. Exceções seguem a [forma abaixo](#exceções).
 
 6. **Sub-recurso opcional é um objeto.** Uma única variável do tipo `object`, que vale `null` quando o sub-recurso está desligado. Não há booleano `create_*` com uma família de variáveis prefixadas.
    Cobrado por revisão.
@@ -53,10 +53,20 @@ Cada regra termina com quem a cobra. `tests/gate/module` é um módulo mínimo q
 
 Declaração sem uso, provider usado e não declarado e formatação fora do padrão também barram o módulo (`check:lint` e `check:format`).
 
+## Módulo de referência
+
+O que `aws/sqs-queue` resolve e nenhum check cobra:
+
+- **`null` tem um só sentido.** Num objeto opcional, é "desligado". Nas outras variáveis com default, `nullable = false` faz o `null` de quem repassa variáveis cair no default, e não no default da AWS.
+- **Desligar um default seguro é um atributo com nome** (`encryption = { enabled = false }`), nunca um `null`, que poderia vir de um descuido.
+- **Os atributos de um objeto são descritos na `description` da variável**, um por item de lista. É o que a Wiki mostra.
+- **A mensagem de validação diz o caminho do atributo e os valores aceitos.** Em atributo opcional, a condição fica em `try(<condição>, true)`: comparar `null` é erro, e o `try` o aceita. Ele aceita também um nome digitado errado, e é o teste de falha esperada que denuncia isso.
+- **Política que cita o recurso fica num recurso separado** (`aws_sqs_queue_policy`), e não no argumento do recurso principal. Assim quem chama pode usar o ARN que o módulo devolve sem criar um ciclo, e desligar a política a remove de fato.
+
 ## Testes
 
-- **Unitários** (`tests/unit.tftest.hcl`): `mock_provider "aws" {}` e `command = plan` em todo `run`. Rodam sem credencial, cobrem a lógica condicional e cada validação, e conferem o comportamento pela interface do módulo. No `plan`, ARN e URL ainda são desconhecidos: para conferi-los, use `override_during = plan`.
-- **Integração** (`tests/integration.tftest.hcl`): aplica os exemplos com `command = apply` e confere atributos e outputs, sem simular nada. Só a CI o executa. O arquivo não define `name_prefix`: o valor dele venceria, em silêncio, o que a CI entrega por `TF_VAR_name_prefix`.
+- **Unitários** (`tests/unit.tftest.hcl`): `mock_provider "aws" {}` e `command = plan` em todo `run`. Rodam sem credencial, cobrem a lógica condicional e cada validação, e conferem o comportamento pela interface do módulo. No `plan`, ARN e URL ainda são desconhecidos: para conferi-los, use `override_during = plan`. Um `run` que planeja um exemplo só é simulado se o `versions.tf` do exemplo declara o provider.
+- **Integração** (`tests/integration.tftest.hcl`): aplica os exemplos com `command = apply` e confere os outputs, sem simular nada. Os atributos que nenhum output mostra são conferidos num `run` sem bloco `module`, que aplica o próprio módulo. Só a CI o executa. O arquivo declara a variável `name_prefix`, mas não lhe dá valor: ele venceria, em silêncio, o que a CI entrega por `TF_VAR_name_prefix`.
 
 Nenhum outro arquivo `.tftest.hcl` é aceito, porque o gate não o executaria.
 
