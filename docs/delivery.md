@@ -31,7 +31,7 @@ git worktree add -b <branch> <caminho> feature/improving-modules
 
 Um worktree criado por outra ferramenta pode nascer da `main`. Nesse caso, antes do primeiro commit, rode nele `git reset --hard feature/improving-modules`.
 
-Integre por rebase e fast-forward, sem commit de merge:
+Integre por rebase e fast-forward, sem commit de merge, porque o releaser publica cada merge como uma linha no changelog de cada módulo tocado:
 
 ```bash
 # no worktree; depois do rebase, rode o gate de novo
@@ -49,11 +49,14 @@ git branch -d <branch>
 - O título, em português, segue o formato dos commits, porque vira o título do commit de squash na `main`.
 - O corpo traz um `Closes #<n>` para cada ticket entregue. A spec fica de fora: ela só fecha no passo 4.
 - Acompanhe a CI com `gh pr checks --watch` até `gate` ficar verde. Se falhar, corrija na branch de trabalho.
+- Confira o comentário do plano de release: ele lista cada módulo alterado e a versão que vai sair. Mudança só em testes ou exemplos não gera versão. Módulo ou versão inesperada se corrige nos commits, antes do merge.
 - Com todos os tickets entregues, rode `gh pr ready` e `gh pr merge --auto --squash`. O PR entra sozinho quando `gate` ficar verde.
 
 ## 4. Encerrar a spec
 
-Depois do merge, o GitHub apaga a branch remota. Apague a local, para que a próxima spec a recrie, e feche a issue da spec:
+Confira a publicação de cada módulo alterado: a tag e o release `aws/<módulo>/vX.Y.Z` (`gh release list`) na versão que o plano anunciava, e a página da Wiki com o snippet nessa versão. Se a publicação parou no meio, rode de novo o job `publish` do PR.
+
+No merge, o GitHub apaga a branch remota. Apague a local, para que a próxima spec a recrie, e feche a issue da spec:
 
 ```bash
 git switch main

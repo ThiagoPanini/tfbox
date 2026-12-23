@@ -10,6 +10,6 @@ A documentação de referência de cada módulo é a página dele na Wiki do Git
 
 ## Consequências
 
-- Documentar um módulo é escrever o comentário de abertura do `main.tf` e as descrições de variáveis e outputs. A Wiki não se edita à mão.
+- Documentar um módulo é escrever o comentário de abertura do `main.tf` e as descrições de variáveis e outputs. A Wiki não se edita à mão: cada merge a regera inteira.
 - As páginas são em inglês, como o código de onde saem, e o resto da documentação é em português.
 - A página só muda quando o módulo é publicado. Antes disso, o texto se revisa no diff do módulo.
