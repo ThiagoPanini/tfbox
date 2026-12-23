@@ -1,0 +1,6 @@
+# How the Wiki shows a module. The releaser reads this file, and sets the
+# formatter and the output itself.
+sort:
+  by: required
+settings:
+  hide-empty: true
