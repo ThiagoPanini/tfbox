@@ -272,11 +272,49 @@ echo "something else" >"$repo/release.tar.gz"
 expect passes "version=v1.2.3" ci/terraform-docs bin
 expect_download fails
 
-# --- ci:sweep ---
+# --- ci:session ---
 
 # From here on, the AWS CLI and the like are the fakes in tests/ci/bin.
 export PATH=$root/tests/ci/bin:$PATH
-export GITHUB_ACTIONS=true AWS_REGION=ca-central-1 FAKE_AWS=$work/account.json
+export GITHUB_ACTIONS=true GITHUB_RUN_NUMBER=7 AWS_REGION=ca-central-1 FAKE_AWS=$work/account.json
+echo '{}' >"$FAKE_AWS"
+
+boundary=$(sed -n 's/^      ManagedPolicyName: \(.*-boundary\)$/\1/p' infra/test-role/template.yaml)
+# What the runner gives to a job that may ask for an OIDC token.
+export ACTIONS_ID_TOKEN_REQUEST_URL="https://token.example.com/?run=1" ACTIONS_ID_TOKEN_REQUEST_TOKEN=token-of-the-job
+export AWS_TEST_ROLE_ARN=arn:aws:iam::123456789012:role/tfbox-ci-test-role
+
+new_case "session of the test role"
+expect passes "AWS_ACCESS_KEY_ID=FAKEKEYID" ci/session env
+expect passes "AWS_SECRET_ACCESS_KEY=fake-secret-key" ci/session env
+expect passes "AWS_SESSION_TOKEN=fake-session-token" ci/session env
+expect passes "TF_VAR_permissions_boundary_arn=arn:aws:iam::123456789012:policy/$boundary" ci/session env
+expect passes "arguments: a b|c" ci/session printf 'arguments: %s|%s' "a b" c
+
+new_case "account ID hidden before anything else"
+expect passes "::add-mask::123456789012" ci/session true
+if [[ $output != "::add-mask::123456789012"* ]]; then
+  echo "FAIL ci/session: $name: found $output" >&2
+  status=1
+fi
+
+new_case "command that could ask for another session"
+# shellcheck disable=SC2016 # expanded by the command, not here
+expect passes "left: none" ci/session bash -c \
+  'echo "left: ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-none}${ACTIONS_ID_TOKEN_REQUEST_URL:-}${AWS_TEST_ROLE_ARN:-}"'
+
+new_case "command that fails"
+expect fails "No such file or directory" ci/session ls /missing
+
+new_case "secret that is not there"
+AWS_TEST_ROLE_ARN='' expect fails "AWS_TEST_ROLE_ARN is not the ARN of a role" ci/session echo ran
+
+new_case "job that cannot ask for a token"
+ACTIONS_ID_TOKEN_REQUEST_TOKEN=other expect fails "error: 403" ci/session echo ran
+ACTIONS_ID_TOKEN_REQUEST_URL='' expect fails "ACTIONS_ID_TOKEN_REQUEST_URL" ci/session echo ran
+
+# --- ci:sweep ---
+
 sweep=(ci/sweep --interval 0 --timeout 5)
 
 # Checks what the scripts left in the account.
