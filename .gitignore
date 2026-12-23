@@ -6,6 +6,12 @@
 **/.terraform/*
 **.terraform.**
 
+# O único lockfile de providers versionado: fixa os que o gate usa
+!/tests/providers/.terraform.lock.hcl
+
+# Arquivos gerados pelo gate
+.cache/
+
 # .tfstate files
 *.tfstate
 *.tfstate.*
