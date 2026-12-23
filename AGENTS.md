@@ -25,6 +25,7 @@ MISE_ENV=tfmin mise run check aws/<módulo>
 mise run check
 mise run test:gate
 mise run test:ci
+mise run test:github-settings
 ```
 
 ## Regras
@@ -32,7 +33,8 @@ mise run test:ci
 - **Nunca enfraqueça um gate.** O vermelho se resolve no código que ele acusa. Pular um check ou um hook (`--no-verify`), baixar severidade, esvaziar um teste e abrir exceção sem motivo real são enfraquecer. Se o errado é o check, conserte-o num commit só dele, com o caso em `mise-tasks/test/`, e diga isso no PR.
 - **Só a CI toca a AWS.** Na máquina, use o gate, que dispensa credencial. Nunca use credencial da AWS nem rode `terraform apply`. `terraform test` só com `-filter=tests/unit.tftest.hcl`: sem o filtro ele executa também o teste de integração, que faz apply.
 - **Branch única.** Toda implementação acontece em `feature/improving-modules`, e nenhuma outra branch vai para o remoto.
-- **Commits.** Conventional Commits, com tipo e escopo em inglês: `feat(sqs-queue)!: reconstrói a fila`. Commit que toca um módulo toca só ele e o leva como escopo. Mudança incompatível leva `!`. Escreva assunto e corpo para quem consome o módulo.
+- **Commits.** Conventional Commits, com tipo e escopo em inglês: `feat(sqs-queue)!: reconstrói a fila`. Commit que toca um módulo toca só ele e o leva como escopo. A CI confere todos os commits da branch; na máquina, `mise run check:commits`. Mudança incompatível leva `!`. Escreva assunto e corpo para quem consome o módulo.
+- **Configuração do GitHub.** Fica em `infra/github/settings.json` e só muda por ele. `mise run github-settings` mostra o que difere no repositório, e `--apply` escreve.
 - **Idioma.** Em inglês: nomes de arquivo e tudo dentro de código, scripts e `.tf`, inclusive comentários, descrições e mensagens de erro. Em português: documentação, issues, PRs e o texto dos commits.
 
 ## Leia antes de

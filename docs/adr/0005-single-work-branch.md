@@ -13,4 +13,4 @@ Ficam de fora só as branches locais temporárias de worktree, que nunca vão pa
 ## Consequências
 
 - Há uma implementação por vez. O paralelismo acontece dentro dela, em worktrees integrados localmente ([`docs/delivery.md`](../delivery.md)).
-- O nome faz parte da fronteira com a AWS: o environment `aws-test` só aceita essa branch. Renomeá-la exige mudar o environment junto.
+- O nome faz parte da fronteira com a AWS: o environment `aws-test` só aceita essa branch. Renomeá-la exige mudar também `infra/github/settings.json` e aplicar com `mise run github-settings --apply`.
