@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""The AWS CLI, over an account kept in the JSON file $FAKE_AWS.
+
+It refuses what AWS refuses because something else depends on the resource, and
+what the policy in infra/test-role/template.yaml does not allow.
+
+The keys of the account are the kinds of resource below, and:
+- busy: names whose first deletion is refused;
+- slow: queues that are still listed once after being deleted;
+- broken: operations that always fail.
+"""
+
+import fnmatch
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+ARN = "arn:aws:{}:ca-central-1:123456789012:{}"
+TARGETS = (
+    "rule", "name", "function-name", "layer-name", "log-group-name", "subscription-arn", "topic-arn",
+    "queue-url", "table-name", "role-name", "policy-arn",
+)
+
+path = Path(os.environ["FAKE_AWS"])
+account = json.loads(path.read_text())
+service, command, *arguments = sys.argv[1:]
+operation = "".join(word.capitalize() for word in command.split("-"))
+options = {}
+for argument in arguments:
+    if argument.startswith("--"):
+        values = options.setdefault(argument[2:], [])
+    else:
+        values.append(argument)
+target = next((options[name][0] for name in TARGETS if name in options), None)
+
+
+def fail(code, message):
+    sys.exit(f"\nAn error occurred ({code}) when calling the {operation} operation: {message}")
+
+
+def check_permission():
+    template = Path(__file__).parents[3].joinpath("infra/test-role/template.yaml").read_text()
+
+    def matches(sid):
+        statement = re.search(rf"- Sid: {sid}\n(.*?)\n +(- Sid|#)", template, re.S)[1]
+        actions = re.findall(r"(?:-|Action:) ([a-z]+:[A-Za-z*]+)$", statement, re.M)
+        return any(fnmatch.fnmatchcase(f"{service}:{operation}", action) for action in actions)
+
+    if service != "iam" and f":{os.environ.get('AWS_REGION')}:" not in template:
+        fail("AccessDenied", "the policy does not allow this region")
+    if target is None:
+        allowed = matches("List")
+    else:
+        allowed = (
+            (matches("TestResources") or matches("TestRolesAndPolicies"))
+            and not matches("DenyDataAccessInvocationAndNewKeys")
+            and not matches("DenyBoundaryRemoval")
+            and re.search(r"(^|[:/])tfbox-test-", target)
+        )
+    if not allowed:
+        fail("AccessDenied", f"not authorized to perform: {service}:{operation} on {target or '*'}")
+
+
+def names(kind):
+    return list(account.get(kind, []))
+
+
+def starting_with(option, kind):
+    return [name for name in names(kind) if name.startswith(options[option][0])]
+
+
+def last_part(value):
+    return re.split(r"[:/]", value)[-1]
+
+
+def delete(kind, name, *blockers):
+    if name not in account.get(kind, []):
+        fail("ResourceNotFoundException", f"{name} does not exist")
+    if name in account.get("busy", []):
+        account["busy"].remove(name)
+        fail("ResourceInUseException", f"{name} is being created")
+    if any(blockers):
+        fail("DeleteConflict", f"{name} is in use")
+    if name in account.get("slow", []):
+        account["slow"].remove(name)
+        account.setdefault("fading", []).append(name)
+    if isinstance(account[kind], dict):
+        del account[kind][name]
+    else:
+        account[kind].remove(name)
+
+
+def queue_urls():
+    fading = account.pop("fading", [])
+    urls = [f"https://sqs.ca-central-1.amazonaws.com/123456789012/{name}" for name in names("queues") + fading]
+    # The real CLI prints nothing, not even braces, when there is no queue.
+    return {"QueueUrls": urls} if urls else None
+
+
+def assume_role():
+    if options["web-identity-token"] != ["token-for-sts.amazonaws.com"]:
+        fail("InvalidIdentityToken", "the token is not valid")
+    print("FAKEKEYID", "fake-secret-key", "fake-session-token", sep="\t")
+
+
+def unsubscribe():
+    subscription = target.split(":")
+    account["topics"][subscription[-2]].remove(subscription[-1])
+
+
+def remove_targets():
+    for identifier in options["ids"]:
+        account["rules"][target].remove(identifier)
+
+
+def detach_role_policy():
+    account["roles"][target]["attached"].remove(last_part(options["policy-arn"][0]))
+
+
+OPERATIONS = {
+    "sts assume-role-with-web-identity": assume_role,
+    "events list-rules": lambda: {"Rules": [{"Name": name} for name in starting_with("name-prefix", "rules")]},
+    "events list-targets-by-rule": lambda: {"Targets": [{"Id": target_id} for target_id in account["rules"][target]]},
+    "events remove-targets": remove_targets,
+    "events delete-rule": lambda: delete("rules", target, account["rules"].get(target)),
+    "lambda list-functions": lambda: {
+        "Functions": [
+            {"FunctionName": name, "Environment": {"Variables": {"OWNER": "someone-else"}}} for name in names("functions")
+        ]
+    },
+    "lambda delete-function": lambda: delete("functions", target),
+    "lambda list-layers": lambda: {"Layers": [{"LayerName": name} for name in names("layers")]},
+    "lambda list-layer-versions": lambda: {"LayerVersions": [{"Version": v} for v in account["layers"][target]]},
+    "lambda delete-layer-version": lambda: (
+        account["layers"][target].remove(int(options["version-number"][0])),
+        account["layers"][target] or delete("layers", target),
+    ),
+    "logs describe-log-groups": lambda: {
+        "logGroups": [{"logGroupName": name} for name in starting_with("log-group-name-prefix", "log_groups")]
+    },
+    "logs delete-log-group": lambda: delete("log_groups", target),
+    "sns list-topics": lambda: {"Topics": [{"TopicArn": ARN.format("sns", name)} for name in names("topics")]},
+    "sns list-subscriptions-by-topic": lambda: {
+        "Subscriptions": [
+            {"SubscriptionArn": name if name == "PendingConfirmation" else f"{target}:{name}"}
+            for name in account["topics"][last_part(target)]
+        ]
+    },
+    "sns unsubscribe": unsubscribe,
+    "sns delete-topic": lambda: delete(
+        "topics", last_part(target), set(account["topics"].get(last_part(target), [])) - {"PendingConfirmation"}
+    ),
+    "sqs list-queues": queue_urls,
+    "sqs delete-queue": lambda: delete("queues", last_part(target)),
+    "dynamodb list-tables": lambda: {"TableNames": names("tables")},
+    "dynamodb delete-table": lambda: delete("tables", target),
+    "iam list-roles": lambda: {"Roles": [{"RoleName": name} for name in names("roles")]},
+    "iam list-attached-role-policies": lambda: {
+        "AttachedPolicies": [
+            {"PolicyArn": f"arn:aws:iam::123456789012:policy/{name}"} for name in account["roles"][target]["attached"]
+        ]
+    },
+    "iam detach-role-policy": detach_role_policy,
+    "iam list-role-policies": lambda: {"PolicyNames": account["roles"][target]["inline"]},
+    "iam delete-role-policy": lambda: account["roles"][target]["inline"].remove(options["policy-name"][0]),
+    "iam delete-role": lambda: delete("roles", target, *account["roles"].get(target, {}).values()),
+    "iam list-policies": lambda: {
+        "Policies": [
+            {"PolicyName": name, "Arn": f"arn:aws:iam::{'123456789012' if options.get('scope') == ['Local'] else 'aws'}:policy/{name}"}
+            for name in names("policies")
+        ]
+    },
+    "iam list-policy-versions": lambda: {
+        "Versions": [
+            {"VersionId": version, "IsDefaultVersion": index == 0}
+            for index, version in enumerate(account["policies"][last_part(target)])
+        ]
+    },
+    "iam delete-policy-version": lambda: account["policies"][last_part(target)].remove(options["version-id"][0]),
+    "iam delete-policy": lambda: delete(
+        "policies",
+        last_part(target),
+        account["policies"].get(last_part(target), [])[1:],
+        any(last_part(target) in role["attached"] for role in account.get("roles", {}).values()),
+    ),
+}
+
+if service != "sts":
+    check_permission()
+if command in account.get("broken", []):
+    fail("InternalError", "the service failed")
+before = json.dumps(account, sort_keys=True)
+try:
+    response = OPERATIONS[f"{service} {command}"]()
+finally:
+    # Other processes may be reading it, so a listing leaves the file alone.
+    after = json.dumps({kind: value for kind, value in account.items() if value}, sort_keys=True)
+    if after != before:
+        draft = path.with_suffix(f".{os.getpid()}")
+        draft.write_text(after)
+        draft.replace(path)
+if isinstance(response, dict):
+    print(json.dumps(response, indent=4))
