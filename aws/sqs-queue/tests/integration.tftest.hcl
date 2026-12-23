@@ -1,3 +1,8 @@
+# Each run applies its own resources, and SQS makes the provider wait for minutes.
+test {
+  parallel = true
+}
+
 variable "name_prefix" {
   type = string
 }
