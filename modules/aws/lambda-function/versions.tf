@@ -1,19 +1,16 @@
-/* -----------------------------------------------------------------------------
-  FILE: versions.tf
-  MODULE: aws/sns-topic
-
-  DESCRIPTION:
-    Configuration of Terraform version and provider used for deployment of
-    module infrastructure resources.
------------------------------------------------------------------------------ */
-
 terraform {
-  required_version = ">= 1.9"
+  required_version = ">= 1.15"
 
   required_providers {
     aws = {
-      source  = "hashicorp/aws"
-      version = "~> 5.50"
+      source = "hashicorp/aws"
+      # The first release that compares code_sha256 with the deployed code.
+      version = ">= 6.27"
+    }
+    archive = {
+      source = "hashicorp/archive"
+      # The first release that accepts glob patterns in excludes.
+      version = ">= 2.5"
     }
   }
 }

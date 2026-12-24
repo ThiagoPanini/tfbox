@@ -1,191 +1,174 @@
-/* -----------------------------------------------------------------------------
-  FILE: variables.tf
-  MODULE: aws/lambda-function
-
-DESCRIPTION:
-    Input variables for configuring AWS Lambda functions, including function name,
-    handler, runtime, IAM role, deployment package options, layers, VPC settings,
-    environment variables, tags, event sources, versioning, alias, monitoring,
-    and log retention. These variables enable flexible and validated creation of
-    Lambda resources within the aws/lambda-function Terraform module.
------------------------------------------------------------------------------ */
-
-
-/* --------------------------------
-   VARIABLES: Lambda Package
--------------------------------- */
-
-variable "source_code_path" {
-  description = "The local path where the Lambda source code is located (e.g 'app', 'app/src' or 'app/src/my_app_slice')."
+variable "name" {
+  description = "Function name."
   type        = string
+  nullable    = false
 
   validation {
-    condition     = !endswith(var.source_code_path, "/")
-    error_message = "The source code path must not end with a slash ('/')."
+    condition     = can(regex("^[0-9A-Za-z_-]+$", var.name))
+    error_message = "name must have only letters, digits, hyphens and underscores."
   }
-}
-
-variable "exclude_patterns" {
-  description = "List of glob patterns for files/directories to exclude from source code hash calculation. These files won't trigger Lambda redeployment when changed."
-  type        = list(string)
-  default = [
-    "**/__pycache__/**",
-    "**/*.pyc",
-    "**/*.pyo",
-    "**/.git/**",
-    "**/.gitignore",
-    "**/.DS_Store",
-    "**/Thumbs.db",
-    "**/.vscode/**",
-    "**/.idea/**",
-    "**/README.md",
-    "**/readme.md",
-    "**/*.md",
-    "**/tests/**",
-    "**/test_*.py",
-    "**/*_test.py",
-    "**/docs/**",
-    "**/.pytest_cache/**",
-    "**/node_modules/**",
-    "**/.env*",
-    "**/tmp/**",
-    "**/temp/**"
-  ]
-}
-
-variable "source_code_hash_enabled" {
-  description = "Whether to enable source code hash calculation for change detection. If false, will use timestamp-based triggers (always redeploy)."
-  type        = bool
-  default     = true
-}
-
-
-/* --------------------------------
-   VARIABLES: Lambda Layers
--------------------------------- */
-
-variable "layers_arns" {
-  description = "List of ARNs for AWS managed Lambda Layers to attach to the function (e.g., AWS provided layers or layers from other accounts)."
-  type        = list(string)
-  default     = []
-
-}
-
-
-/* --------------------------------
-   VARIABLES: Lambda Function
--------------------------------- */
-
-variable "function_name" {
-  description = "Name of the Lambda function"
-  type        = string
 
   validation {
-    condition     = can(regex("^[a-zA-Z0-9_-]+$", var.function_name)) && length(var.function_name) >= 1 && length(var.function_name) <= 64
-    error_message = "Lambda function name must be 1-64 characters long and consist only of alphanumeric characters, underscores, or hyphens."
+    condition     = length("${var.name}${var.schedule == null ? "" : "-trigger"}") <= 64
+    error_message = "name must have at most 64 characters, counting the -trigger suffix that the module appends to name the schedule."
   }
 }
 
 variable "description" {
-  description = "Description of the Lambda function"
+  description = "Function description, of up to 256 characters."
   type        = string
   default     = ""
+  nullable    = false
 
   validation {
     condition     = length(var.description) <= 256
-    error_message = "Lambda function description must be 256 characters or fewer."
+    error_message = "description must have at most 256 characters."
   }
+}
 
+variable "source_dir" {
+  description = "Path of the directory with the code of the function. Its content goes to the root of the package, so `handler` does not have the name of the directory."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = length(fileset(var.source_dir, "**")) > 0
+    error_message = "source_dir must be a directory with at least one file. A path relative to the calling module starts with path.module."
+  }
+}
+
+variable "exclude_patterns" {
+  description = "Glob patterns of the files to leave out of the package, relative to `source_dir`, such as `**/*.md`. A list given here replaces the default one, which only has what editors, git and Python leave behind, and `.env` files."
+  type        = list(string)
+  default = [
+    "**/.env*",
+    "**/.git/**",
+    "**/.gitignore",
+    "**/.DS_Store",
+    "**/Thumbs.db",
+    "**/.idea/**",
+    "**/.vscode/**",
+    "**/__pycache__/**",
+    "**/*.pyc",
+    "**/*.pyo",
+    "**/.pytest_cache/**",
+  ]
+  nullable = false
 }
 
 variable "runtime" {
-  description = "Lambda runtime (e.g., python3.13, nodejs22.x)"
+  description = "Runtime identifier, such as `python3.14` or `nodejs24.x`."
   type        = string
+  nullable    = false
 }
 
-variable "architectures" {
-  description = "Lambda code architecture (e.g., x86_64, arm64)"
-  type        = list(string)
-  default     = ["x86_64"]
+variable "handler" {
+  description = "Entry point of the code, in the format of the runtime. In Python, `<file>.<function>`, such as `main.handler`."
+  type        = string
+  nullable    = false
 
   validation {
-    condition     = can(regex("^(x86_64|arm64)$", join(",", var.architectures)))
-    error_message = "Lambda architectures must be either ['x86_64'] or ['arm64']."
+    condition     = can(regex("^\\S{1,128}$", var.handler))
+    error_message = "handler must have from 1 to 128 characters, without spaces."
   }
 }
 
 variable "role_arn" {
-  description = "IAM role ARN for Lambda execution"
+  description = "ARN of the role the function runs with. It must exist and trust `lambda.amazonaws.com`."
   type        = string
+  nullable    = false
 
   validation {
-    condition     = can(regex("^arn:aws:iam::[0-9]{12}:role/.+$", var.role_arn))
-    error_message = "role_arn must be a valid IAM role ARN."
+    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$", var.role_arn))
+    error_message = "role_arn must be the ARN of an IAM role, such as \"arn:aws:iam::123456789012:role/orders\"."
+  }
+}
+
+variable "architectures" {
+  description = "Instruction set of the function, as a list with one item: `x86_64` or `arm64`."
+  type        = list(string)
+  default     = ["x86_64"]
+  nullable    = false
+
+  validation {
+    condition     = contains(["x86_64", "arm64"], join(",", var.architectures))
+    error_message = "architectures must be [\"x86_64\"] or [\"arm64\"]."
   }
 }
 
 variable "timeout" {
-  description = "Function timeout in seconds"
+  description = "Time the function may run, from 1 to 900 seconds (15 minutes)."
   type        = number
   default     = 60
+  nullable    = false
 
   validation {
     condition     = var.timeout >= 1 && var.timeout <= 900
-    error_message = "Timeout must be between 1 and 900 seconds."
+    error_message = "timeout must be between 1 and 900 (15 minutes)."
   }
 }
 
 variable "memory_size" {
-  description = "Function memory size in MB from 128 MB to 10240 MB (10 GB)"
+  description = "Memory of the function, from 128 to 10240 MB (10 GB). CPU grows with it."
   type        = number
   default     = 128
+  nullable    = false
 
   validation {
     condition     = var.memory_size >= 128 && var.memory_size <= 10240
-    error_message = "Memory size must be between 128 and 10240 MB."
+    error_message = "memory_size must be between 128 and 10240 (10 GB)."
   }
 }
 
-variable "lambda_handler" {
-  description = "Lambda function handler (e.g., lambda_function.lambda_handler)."
-  type        = string
-
-  validation {
-    condition     = can(regex("^[a-zA-Z0-9_.]+$", var.lambda_handler))
-    error_message = "Handler must be a valid Python module and function name (e.g., module.function)."
-  }
+variable "layers" {
+  description = "ARNs of the layer versions the function uses, up to 5, in the order Lambda merges them."
+  type        = list(string)
+  default     = []
+  nullable    = false
 }
 
 variable "environment_variables" {
-  description = "Map of environment variables to set for the Lambda function."
+  description = "Environment variables of the function. Whoever can read the configuration of the function can read them."
   type        = map(string)
   default     = {}
+  nullable    = false
+}
+
+variable "log_retention_in_days" {
+  description = "Time CloudWatch keeps the logs of the function, in days: 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653. Set to 0 to keep them forever."
+  type        = number
+  default     = 30
+  nullable    = false
+
+  validation {
+    condition = contains(
+      [0, 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653],
+      var.log_retention_in_days
+    )
+    error_message = "log_retention_in_days must be one of the periods CloudWatch accepts, such as 7, 14, 30, 90 or 365, or 0 to keep the logs forever."
+  }
+}
+
+variable "schedule" {
+  description = <<-EOT
+    Schedule on which EventBridge invokes the function, or null to have none.
+
+    - `expression`: `cron(...)`, in UTC, or `rate(...)`, such as `cron(0 12 * * ? *)` or `rate(5 minutes)`.
+  EOT
+  type = object({
+    expression = string
+  })
+  default = null
+
+  validation {
+    condition     = var.schedule == null ? true : can(regex("^(cron|rate)\\(.+\\)$", var.schedule.expression))
+    error_message = "schedule.expression must be \"cron(...)\" or \"rate(...)\"."
+  }
 }
 
 variable "tags" {
-  description = "Tags to apply to the Lambda function."
+  description = "Tags of the function, of its log group and of its schedule."
   type        = map(string)
   default     = {}
-}
-
-
-/* --------------------------------
-   VARIABLES: Lambda Trigger
--------------------------------- */
-
-variable "create_eventbridge_trigger" {
-  description = "Whether to create an EventBridge rule to trigger the Lambda function based on a cron expression."
-  type        = bool
-  default     = false
-}
-
-variable "cron_expression" {
-  description = "Cron expression to schedule the Lambda function using EventBridge (e.g., cron(0 12 * * ? *))."
-  type        = string
-  default     = ""
-
-  validation {
-    condition     = var.create_eventbridge_trigger == false || (var.create_eventbridge_trigger == true && can(regex("^cron\\(.*\\)$", var.cron_expression)))
-    error_message = "If create_eventbridge_trigger is true, cron_expression must be a valid cron expression in the format cron(...)."
-  }
+  nullable    = false
 }
