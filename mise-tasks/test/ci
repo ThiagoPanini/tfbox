@@ -580,7 +580,7 @@ expect_account '{}'
 
 new_case "deleted queue that SQS goes on listing"
 echo '{"queues": ["tfbox-test-7-a"], "slow": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
-expect passes "nothing left" "${sweep[@]}"
+expect passes "nothing left with the prefix tfbox-test-, except queues that SQS agreed to delete and still lists: 1" "${sweep[@]}"
 
 new_case "deleted table that does not go away"
 echo '{"tables": ["tfbox-test-7-a"], "slow": ["tfbox-test-7-a"]}' >"$FAKE_AWS"

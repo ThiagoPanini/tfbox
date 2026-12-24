@@ -73,6 +73,8 @@ A política tem o limite de 6144 caracteres do IAM, sem contar espaços.
 
 Toda execução que aplica algum módulo termina com a limpeza, mesmo se falhar ou for cancelada. Ela apaga o que a execução criou e as sobras de qualquer outra, e reprova se algo restar. Enquanto ela não passa, a execução não vale como prova, e a seguinte aplica os mesmos módulos e limpa de novo.
 
+Para uma fila, basta que a AWS aceite a exclusão, que não tem volta: o SQS pode listar a fila apagada por mais um minuto, e a limpeza não espera por isso.
+
 Uma execução que não aplica nada não toca a AWS, nem para limpar. Para limpar à mão, com a branch de trabalho no remoto, que é a única que recebe credenciais:
 
 ```bash

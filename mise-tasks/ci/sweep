@@ -198,4 +198,6 @@ if strangers:
     problems.append(f"Lambda functions in the region that are not from the tests: {strangers}. It is reserved for them")
 if problems:
     sys.exit("\n".join(problems))
-print(f"nothing left with the prefix {PREFIX}")
+# With nothing remaining, all that was found is queues already deleted.
+exception = f", except queues that SQS agreed to delete and still lists: {len(found)}" if found else ""
+print(f"nothing left with the prefix {PREFIX}{exception}")
