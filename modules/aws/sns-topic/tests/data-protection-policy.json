@@ -1,0 +1,12 @@
+{
+  "Name": "orders",
+  "Version": "2021-06-01",
+  "Statement": [
+    {
+      "DataDirection": "Inbound",
+      "Principal": ["*"],
+      "DataIdentifier": ["arn:aws:dataprotection::aws:data-identifier/EmailAddress"],
+      "Operation": { "Deny": {} }
+    }
+  ]
+}
