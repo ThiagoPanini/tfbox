@@ -352,6 +352,14 @@ expect passes "left: none" ci/session bash -c \
 new_case "command that fails"
 expect fails "No such file or directory" ci/session ls /missing
 
+new_case "cluster from outside the tests"
+expect fails "(AccessDenied)" ci/session aws ecs delete-cluster --cluster shop
+
+for operation in run-task start-task execute-command; do
+  new_case "$operation on a cluster of the tests"
+  expect fails "(AccessDenied)" ci/session aws ecs "$operation" --cluster tfbox-test-7-a
+done
+
 new_case "secret that is not there"
 AWS_TEST_ROLE_ARN='' expect fails "AWS_TEST_ROLE_ARN is not the ARN of a role" ci/session echo ran
 
