@@ -4,8 +4,11 @@
 """Deletes every resource whose name starts with the prefix reserved for tests.
 
 It lists and deletes until the listings come back empty: AWS refuses to delete a
-resource that is still being created, and keeps showing a deleted one for a
-while. What is left when the time is up makes it fail.
+resource that is still being created, and takes a while to delete some of them.
+What is left when the time is up makes it fail.
+
+Only for a queue it is enough that AWS accepts the deletion, which cannot be
+undone: SQS may go on listing the queue for a minute.
 
 It also fails when the region has a Lambda function that is not from the tests:
 the region is reserved for them, and listing functions exposes the environment
@@ -152,29 +155,39 @@ def survey():
 
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--timeout", type=float, default=300, help="seconds to insist on what is still there")
-parser.add_argument("--interval", type=float, default=10, help="seconds between two listings")
+parser.add_argument("--timeout", type=float, default=180, help="seconds to insist on what is still there")
+parser.add_argument("--interval", type=float, default=2, help="seconds between two listings")
 arguments = parser.parse_args()
 if not os.environ.get("GITHUB_ACTIONS"):
     sys.exit("only the CI reaches AWS")
 
 deadline = time.monotonic() + arguments.timeout
-attempted, last_error = set(), {}
+attempted, accepted, last_error = set(), set(), {}
+
+
+def delete(resource):
+    kind, identifier = resource
+    if resource not in attempted:
+        attempted.add(resource)
+        print(f"deleting {kind} {name_of(identifier)}", flush=True)
+    try:
+        KINDS[kind][1](identifier)
+        accepted.add(resource)
+    except AwsError as error:
+        last_error[resource] = error
+
+
 while True:
     try:
-        remaining, strangers = survey()
+        found, strangers = survey()
     except AwsError as error:
         sys.exit(f"cannot tell what is in the region: {error}")
+    remaining = [resource for resource in found if resource[0] != "queue" or resource not in accepted]
     if not remaining or time.monotonic() > deadline:
         break
-    for kind, identifier in remaining:
-        if (kind, identifier) not in attempted:
-            attempted.add((kind, identifier))
-            print(f"deleting {kind} {name_of(identifier)}", flush=True)
-        try:
-            KINDS[kind][1](identifier)
-        except AwsError as error:
-            last_error[kind, identifier] = error
+    for kind in KINDS:
+        with ThreadPoolExecutor() as pool:
+            list(pool.map(delete, [resource for resource in remaining if resource[0] == kind]))
     time.sleep(arguments.interval)
 
 problems = [

@@ -6,10 +6,11 @@ what the policy in infra/test-role/template.yaml does not allow.
 
 The keys of the account are the kinds of resource below, and:
 - busy: names whose first deletion is refused;
-- slow: queues that are still listed once after being deleted;
+- slow: queues and tables that are still listed after being deleted;
 - broken: operations that always fail.
 """
 
+import fcntl
 import fnmatch
 import json
 import os
@@ -24,6 +25,9 @@ TARGETS = (
 )
 
 path = Path(os.environ["FAKE_AWS"])
+# One process at a time, until this one ends.
+lock = path.with_suffix(".lock").open("w")
+fcntl.flock(lock, fcntl.LOCK_EX)
 account = json.loads(path.read_text())
 service, command, *arguments = sys.argv[1:]
 operation = "".join(word.capitalize() for word in command.split("-"))
@@ -85,7 +89,7 @@ def delete(kind, name, *blockers):
         fail("DeleteConflict", f"{name} is in use")
     if name in account.get("slow", []):
         account["slow"].remove(name)
-        account.setdefault("fading", []).append(name)
+        account.setdefault("fading_" + kind, []).append(name)
     if isinstance(account[kind], dict):
         del account[kind][name]
     else:
@@ -93,8 +97,10 @@ def delete(kind, name, *blockers):
 
 
 def queue_urls():
-    fading = account.pop("fading", [])
-    urls = [f"https://sqs.ca-central-1.amazonaws.com/123456789012/{name}" for name in names("queues") + fading]
+    urls = [
+        f"https://sqs.ca-central-1.amazonaws.com/123456789012/{name}"
+        for name in names("queues") + names("fading_queues")
+    ]
     # The real CLI prints nothing, not even braces, when there is no queue.
     return {"QueueUrls": urls} if urls else None
 
@@ -154,7 +160,7 @@ OPERATIONS = {
     ),
     "sqs list-queues": queue_urls,
     "sqs delete-queue": lambda: delete("queues", last_part(target)),
-    "dynamodb list-tables": lambda: {"TableNames": names("tables")},
+    "dynamodb list-tables": lambda: {"TableNames": names("tables") + names("fading_tables")},
     "dynamodb delete-table": lambda: delete("tables", target),
     "iam list-roles": lambda: {"Roles": [{"RoleName": name} for name in names("roles")]},
     "iam list-attached-role-policies": lambda: {
@@ -195,11 +201,8 @@ before = json.dumps(account, sort_keys=True)
 try:
     response = OPERATIONS[f"{service} {command}"]()
 finally:
-    # Other processes may be reading it, so a listing leaves the file alone.
     after = json.dumps({kind: value for kind, value in account.items() if value}, sort_keys=True)
     if after != before:
-        draft = path.with_suffix(f".{os.getpid()}")
-        draft.write_text(after)
-        draft.replace(path)
+        path.write_text(after)
 if isinstance(response, dict):
     print(json.dumps(response, indent=4))

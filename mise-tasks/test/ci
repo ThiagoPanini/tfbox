@@ -457,10 +457,18 @@ echo '{"tables": ["customers"]}' >"$FAKE_AWS"
 expect passes "nothing left" "${sweep[@]}"
 expect_account '{"tables": ["customers"]}'
 
-new_case "resource that takes long to go away"
-echo '{"queues": ["tfbox-test-7-a"], "slow": ["tfbox-test-7-a"], "tables": ["tfbox-test-7-a"], "busy": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
+new_case "resource that is still being created"
+echo '{"tables": ["tfbox-test-7-a"], "busy": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
 expect passes "nothing left" "${sweep[@]}"
 expect_account '{}'
+
+new_case "deleted queue that SQS goes on listing"
+echo '{"queues": ["tfbox-test-7-a"], "slow": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+
+new_case "deleted table that does not go away"
+echo '{"tables": ["tfbox-test-7-a"], "slow": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
+expect fails "cannot delete table tfbox-test-7-a" ci/sweep --interval 0 --timeout 1
 
 new_case "refused deletion"
 echo '{"queues": ["tfbox-test-7-a"], "tables": ["tfbox-test-7-a"], "broken": ["delete-queue"]}' >"$FAKE_AWS"
