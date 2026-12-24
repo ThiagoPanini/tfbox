@@ -33,7 +33,7 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
    O bloco `provider` é cobrado por `check:standard`; o resto, por revisão.
 
 5. **Seguro por padrão.** Criptografia ligada, retenção finita, acesso mínimo. Quem precisa do contrário desliga de forma explícita, por uma variável.
-   Severidade alta ou crítica é cobrada por `check:security`, no módulo e com os valores de cada exemplo; o resto, por revisão. O Trivy não acusa nada quando o argumento que ele examina vale `null`, então o teste unitário também confere cada default seguro. Exceções seguem a [forma abaixo](#exceções).
+   Severidade alta ou crítica é cobrada por `check:security`, no módulo e com os valores de cada exemplo; o resto, por revisão. O Trivy não acusa nada quando o argumento que ele examina vale `null`, então o teste unitário também confere cada default seguro. Ele também não lê política que vem de `file()` ou `templatefile()`, nem acusa `Action: "*"` em `Resource: "*"`: essas são conferidas por revisão. Exceções seguem a [forma abaixo](#exceções).
 
 6. **Sub-recurso opcional é um objeto.** Uma única variável do tipo `object`, que vale `null` quando o sub-recurso está desligado. Não há booleano `create_*` com uma família de variáveis prefixadas.
    Cobrado por revisão.
