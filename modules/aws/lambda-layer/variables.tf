@@ -44,23 +44,25 @@ variable "compatible_architectures" {
 }
 
 variable "description" {
-  description = "Description of the layer version, with up to 256 characters, or null to have none."
+  description = "Description of the layer version, with up to 256 characters."
   type        = string
-  default     = null
+  default     = ""
+  nullable    = false
 
   validation {
-    condition     = try(length(var.description) <= 256, true)
+    condition     = length(var.description) <= 256
     error_message = "description must have at most 256 characters."
   }
 }
 
 variable "license_info" {
-  description = "License of the layer: an SPDX identifier, a URL or the full text, with up to 512 characters. Null to have none."
+  description = "License of the layer: an SPDX identifier, a URL or the full text, with up to 512 characters."
   type        = string
-  default     = null
+  default     = ""
+  nullable    = false
 
   validation {
-    condition     = try(length(var.license_info) <= 512, true)
+    condition     = length(var.license_info) <= 512
     error_message = "license_info must have at most 512 characters."
   }
 }

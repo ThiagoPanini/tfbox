@@ -20,8 +20,8 @@ run "publishes_a_layer_for_x86_64_by_default" {
 
   assert {
     condition = (
-      aws_lambda_layer_version.this.description == null &&
-      aws_lambda_layer_version.this.license_info == null
+      aws_lambda_layer_version.this.description == "" &&
+      aws_lambda_layer_version.this.license_info == ""
     )
     error_message = "No description and no license are expected by default."
   }
@@ -111,13 +111,13 @@ run "returns_the_arn_with_the_version" {
     target          = aws_lambda_layer_version.this
     override_during = plan
     values = {
-      arn       = "arn:aws:lambda:eu-west-1:123456789012:layer:orders:7"
-      layer_arn = "arn:aws:lambda:eu-west-1:123456789012:layer:orders"
+      arn       = "arn:aws:lambda:ca-central-1:123456789012:layer:orders:7"
+      layer_arn = "arn:aws:lambda:ca-central-1:123456789012:layer:orders"
     }
   }
 
   assert {
-    condition     = output.arn == "arn:aws:lambda:eu-west-1:123456789012:layer:orders:7"
+    condition     = output.arn == "arn:aws:lambda:ca-central-1:123456789012:layer:orders:7"
     error_message = "A function only accepts the ARN of a layer version."
   }
 }
