@@ -43,6 +43,8 @@ git worktree remove <caminho>
 git branch -d <branch>
 ```
 
+Um ticket bloqueado só por um passo humano ou pela CI pode ser construído antes, no worktree dele. Integre na ordem dos tickets, e peça o passo humano depois da revisão do que ele aplica.
+
 ## 3. Abrir o PR
 
 - Um por spec, da branch de trabalho para a `main`, em rascunho enquanto faltar ticket.
