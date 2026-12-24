@@ -12,8 +12,8 @@ on:
         required: true
     outputs:
       modules:
-        description: The modules that were applied, as JSON
-        value: ${{ jobs.approved.outputs.modules }}
+        description: The modules that were applied, by this run or by an earlier one, as JSON
+        value: ${{ jobs.pending.outputs.modules }}
   # Run by hand, it only cleans the region.
   workflow_dispatch:
 
@@ -40,7 +40,7 @@ defaults:
 # any job before it did not succeed, and that may count the gate of a module that
 # failed, which must not stop the others.
 jobs:
-  approved:
+  pending:
     if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -48,45 +48,25 @@ jobs:
       actions: read
       contents: read
     outputs:
-      modules: ${{ steps.approved.outputs.modules }}
+      pending: ${{ steps.pending.outputs.pending }}
+      modules: ${{ steps.pending.outputs.modules }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - name: Select the modules whose gate passed
-        id: approved
-        run: mise-tasks/ci/approved | tee -a "$GITHUB_OUTPUT"
+      - name: Select the modules whose gate passed and that were never applied like this
+        id: pending
+        run: mise-tasks/ci/pending | tee -a "$GITHUB_OUTPUT"
         env:
           GH_TOKEN: ${{ github.token }}
           MODULES: ${{ inputs.modules }}
 
-  leftovers:
-    needs: approved
-    if: ${{ !cancelled() && needs.approved.result == 'success' && needs.approved.outputs.modules != '[]' }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write
-    environment:
-      name: aws-test
-      deployment: false
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-apply
-      - name: Delete what other runs left behind
-        run: mise exec -- mise-tasks/ci/session mise-tasks/ci/sweep
-        env:
-          AWS_TEST_ROLE_ARN: ${{ secrets.AWS_TEST_ROLE_ARN }}
-
   modules:
     name: ${{ matrix.module }}
-    needs: [approved, leftovers]
-    if: ${{ !cancelled() && needs.leftovers.result == 'success' }}
+    needs: pending
+    if: ${{ !cancelled() && needs.pending.result == 'success' && needs.pending.outputs.pending != '[]' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 10
     permissions:
       contents: read
       id-token: write
@@ -96,7 +76,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        module: ${{ fromJSON(needs.approved.outputs.modules) }}
+        include: ${{ fromJSON(needs.pending.outputs.pending) }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -111,11 +91,20 @@ jobs:
           MODULE: ${{ matrix.module }}
           # A layer installs Python packages: none may run code while it does.
           PIP_ONLY_BINARY: ":all:"
+      # The name says that the module was applied. The content, which is what was
+      # applied, is there because an artifact cannot be empty.
+      - name: Leave the proof that the module was applied
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ${{ matrix.proof }}
+          path: ${{ matrix.module }}
+          if-no-files-found: error
+          overwrite: true
 
   cleanup:
-    needs: [leftovers, modules]
+    needs: modules
     # Also after a failure or a cancellation, unless there was nothing to apply.
-    if: always() && (github.event_name == 'workflow_dispatch' || needs.leftovers.result != 'skipped')
+    if: always() && (github.event_name == 'workflow_dispatch' || needs.modules.result != 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -129,7 +118,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-apply
-      - name: Delete what is left and check that nothing remains
+      - name: Delete what this run and any other left and check that nothing remains
         run: mise exec -- mise-tasks/ci/session mise-tasks/ci/sweep
         env:
           AWS_TEST_ROLE_ARN: ${{ secrets.AWS_TEST_ROLE_ARN }}

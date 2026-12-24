@@ -45,7 +45,7 @@ in_repo switch --quiet --create feature/work
 # Starts a case in its own copy of that repository, left in $repo.
 new_case() {
   name=$1
-  repo=$work/${name// /-}
+  repo=$work/${name//[ \/]/-}
   cp -R "$work/start" "$repo"
 }
 
@@ -338,38 +338,138 @@ new_case "job that cannot ask for a token"
 ACTIONS_ID_TOKEN_REQUEST_TOKEN=other expect fails "error: 403" ci/session echo ran
 ACTIONS_ID_TOKEN_REQUEST_URL='' expect fails "ACTIONS_ID_TOKEN_REQUEST_URL" ci/session echo ran
 
-# --- ci:approved ---
+# --- ci:pending ---
 
 export GITHUB_REPOSITORY=owner/repo GITHUB_RUN_ID=51 MODULES='["modules/aws/alpha", "modules/aws/beta"]'
+export FAKE_GITHUB=$work/github
+gate_passed=("success 1 modules/aws/alpha (terraform minimum)" "success 1 modules/aws/alpha (terraform current)"
+  "success 1 modules/aws/beta (terraform minimum)" "success 1 modules/aws/beta (terraform current)")
 
-# The jobs of the run, from arguments such as "success 1 modules/aws/alpha (terraform current)".
+# The jobs of a run, from arguments such as "success 1 modules/aws/alpha (terraform current)".
 jobs() {
-  local job conclusion attempt title
-  JOBS=$(
-    for job in "$@"; do
-      read -r conclusion attempt title <<<"$job"
-      printf '{"conclusion":"%s","name":"%s","run_attempt":%s}\n' "$conclusion" "$title" "$attempt"
-    done
-  )
-  export JOBS
+  local run=$1 job conclusion attempt title
+  shift
+  for job in "$@"; do
+    read -r conclusion attempt title <<<"$job"
+    printf '{"conclusion": "%s", "name": "%s", "run_attempt": %s}\n' "$conclusion" "$title" "$attempt"
+  done >"$FAKE_GITHUB/run-$run"
 }
 
-new_case "module that fails in one of the versions of Terraform"
-jobs "success 1 changes" "success 1 modules/aws/alpha (terraform minimum)" "success 1 modules/aws/alpha (terraform current)" \
-  "success 1 modules/aws/beta (terraform minimum)" "failure 1 modules/aws/beta (terraform current)"
-expect passes 'modules=["modules/aws/alpha"]' ci/approved
+# Starts a case with everything that takes part in an apply, and with nothing
+# recorded on GitHub but the gate of this run.
+new_pending_case() {
+  new_case "$1"
+  git ls-files -z .github mise-tasks tests/providers mise.toml | xargs -0 cp --parents --target-directory "$repo"
+  commit "chore: adds what applies the modules" docs/guide.md
+  rm -rf "$FAKE_GITHUB"
+  mkdir "$FAKE_GITHUB"
+  touch "$FAKE_GITHUB/artifacts"
+  jobs 51 "${gate_passed[@]}"
+}
 
-new_case "module that passes when its job is run again"
-jobs "success 2 modules/aws/alpha (terraform current)" "success 1 modules/aws/alpha (terraform minimum)" \
+# Records on GitHub the proof of alpha, left by run 40, in which alpha was
+# applied and the account was cleaned. The arguments change that.
+prove_alpha() {
+  local branch=feature/improving-modules repository=1 expired=false cleanup=success module=success proof
+  local "$@"
+  expect passes "pending=" ci/pending
+  proof=$(sed -n 's/^pending=.*"modules\/aws\/alpha", "proof": "\([^"]*\)".*/\1/p' <<<"$output")
+  printf '{"name": "%s", "expired": %s, "workflow_run": {"id": 40, "repository_id": 1, "head_repository_id": %s, "head_branch": "%s"}}\n' \
+    "$proof" "$expired" "$repository" "$branch" >>"$FAKE_GITHUB/artifacts"
+  jobs 40 "$module 1 apply / modules/aws/alpha" "$cleanup 1 apply / cleanup"
+}
+
+# Checks which modules are left to apply. Those and the proven ones are always both.
+expect_pending() {
+  local expected=$1 pending
+  expect passes 'modules=["modules/aws/alpha", "modules/aws/beta"]' ci/pending
+  pending=$(sed -n '/^pending=/{s/, "proof": "[^"]*"//g;p}' <<<"$output")
+  if [[ $pending == "pending=[$expected]" ]]; then
+    echo "ok   pending: $name"
+  else
+    echo "FAIL pending: $name: found $pending, expected [$expected]" >&2
+    status=1
+  fi
+}
+alpha='{"module": "modules/aws/alpha"}'
+beta='{"module": "modules/aws/beta"}'
+
+new_pending_case "modules never applied"
+expect_pending "$alpha, $beta"
+
+new_pending_case "module already applied"
+prove_alpha
+expect_pending "$beta"
+
+new_pending_case "change that takes no part in the apply"
+prove_alpha
+sed -i 's/^tflint = .*/tflint = "0.0.1"/' "$repo/mise.toml"
+commit "chore: changes the rest" docs/guide.md mise-tasks/check/unit tests/gate/main.tf modules/aws/beta/main.tf
+expect_pending "$beta"
+
+new_pending_case "module applied with another version of Terraform"
+prove_alpha
+sed -i 's/^terraform = .*/terraform = "0.0.1"/' "$repo/mise.toml"
+expect_pending "$alpha, $beta"
+
+for changed in modules/aws/alpha/examples/basic/main.tf tests/providers/.terraform.lock.hcl mise-tasks/ci/apply \
+  mise-tasks/ci/sweep .github/workflows/apply.yml .github/actions/setup-apply/action.yml; do
+  new_pending_case "module applied before a change of $changed"
+  prove_alpha
+  commit "chore: changes what takes part in the apply" "$changed"
+  expect_pending "$alpha, $beta"
+done
+
+new_pending_case "proof from another branch"
+prove_alpha branch=renovate/terraform-1.x
+expect_pending "$alpha, $beta"
+
+new_pending_case "proof from a fork, on a branch with the same name"
+prove_alpha repository=2
+expect_pending "$alpha, $beta"
+
+new_pending_case "expired proof"
+prove_alpha expired=true
+expect_pending "$alpha, $beta"
+
+new_pending_case "proof from a run that did not clean the account"
+prove_alpha cleanup=failure
+expect_pending "$alpha, $beta"
+
+new_pending_case "proof from a job that failed"
+prove_alpha module=failure
+expect_pending "$alpha, $beta"
+
+new_pending_case "expired proof next to a valid one"
+prove_alpha expired=true
+prove_alpha
+expect_pending "$beta"
+
+new_pending_case "proof of a longer name"
+echo '{"name": "apply-alpha", "expired": false, "workflow_run": {"id": 40, "repository_id": 1, "head_repository_id": 1, "head_branch": "feature/improving-modules"}}' >"$FAKE_GITHUB/artifacts"
+expect_pending "$alpha, $beta"
+
+new_pending_case "module that fails in one of the versions of Terraform"
+prove_alpha
+jobs 51 "success 1 changes" "success 1 modules/aws/alpha (terraform minimum)" "failure 1 modules/aws/alpha (terraform current)" \
+  "success 1 modules/aws/beta (terraform minimum)" "success 1 modules/aws/beta (terraform current)"
+expect passes 'modules=["modules/aws/beta"]' ci/pending
+
+new_pending_case "module that passes when its job is run again"
+jobs 51 "success 2 modules/aws/alpha (terraform current)" "success 1 modules/aws/alpha (terraform minimum)" \
   "failure 1 modules/aws/alpha (terraform current)" "cancelled 1 modules/aws/beta (terraform current)"
-expect passes 'modules=["modules/aws/alpha"]' ci/approved
+expect passes 'modules=["modules/aws/alpha"]' ci/pending
 
-new_case "module that no job checked"
-jobs "success 1 changes" "success 1 modules/aws/alpha-two (terraform current)"
-expect passes 'modules=[]' ci/approved
+new_pending_case "module that no job checked"
+jobs 51 "success 1 changes" "success 1 modules/aws/alpha-two (terraform current)"
+expect passes $'pending=[]\nmodules=[]' ci/pending
 
-new_case "listing of jobs that fails"
-GITHUB_RUN_ID=52 expect fails "" ci/approved
+new_pending_case "failed listing of jobs"
+GITHUB_RUN_ID=52 expect fails "" ci/pending
+
+new_pending_case "failed listing of proofs"
+rm "$FAKE_GITHUB/artifacts"
+expect fails "" ci/pending
 
 # --- ci:apply ---
 
@@ -511,6 +611,30 @@ if grep -qE 'uses: (actions/cache|\./\.github/actions/setup$)' .github/workflows
   status=1
 else
   echo "ok   apply.yml: no job restores a cache"
+fi
+
+# Whatever applies a module and is missing from the name of its proof would change
+# without asking for another apply.
+used=$(grep -oE 'mise-tasks/ci/[a-z-]+|\./\.github/actions/[a-z-]+|mise run [a-z]+' .github/workflows/apply.yml |
+  sed 's|^\./||; s|^mise run |mise-tasks/|' | grep -vx mise-tasks/ci/pending | sort -u)
+missing=$(grep -vxFf <(sed -n '/^MECHANISM/,/^)/s/^    "\(.*\)",$/\1/p' mise-tasks/ci/pending) <<<"$used") || true
+if [[ $used == *mise-tasks/ci/apply* && -z $missing ]]; then
+  echo "ok   ci/pending: a proof names everything that applies a module"
+else
+  echo "FAIL ci/pending: apply.yml uses what a proof does not name: $missing" >&2
+  status=1
+fi
+
+# The last step of the job, with no condition, so that an apply that failed leaves no proof.
+steps=$(sed -n '/^  modules:/,/^  cleanup:/p' .github/workflows/apply.yml)
+last=${steps##*      - }
+# shellcheck disable=SC2016 # an expression of GitHub, and not of the shell
+if [[ ${steps%"$last"} == *mise-tasks/ci/apply* && $last == *actions/upload-artifact@*'name: ${{ matrix.proof }}'* &&
+  $last != *" if: "* && $steps != *continue-on-error* ]]; then
+  echo "ok   apply.yml: only an apply that passed leaves a proof"
+else
+  echo "FAIL apply.yml: the last step of the job that applies a module must leave the proof, with no condition" >&2
+  status=1
 fi
 
 # With another group, a cleanup run by hand would delete what a real apply is using.
