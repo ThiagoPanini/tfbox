@@ -63,9 +63,10 @@ A política tem o limite de 6144 caracteres do IAM, sem contar espaços.
 
 ## O que o papel pode e não pode
 
-- Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch Logs, EventBridge e IAM.
+- Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch Logs, EventBridge, ECS e IAM.
 - Não chama as APIs que leem mensagens, itens de tabela ou eventos de log, nem as que invocam função. Não cria chave KMS.
-- Toda role que ele cria leva o boundary, que ele não consegue remover. Só passa roles de teste, e só ao Lambda.
+- No ECS, só cria, altera e apaga clusters. Não executa contêiner: não cria serviço, não registra task definition, não roda task nem abre sessão num contêiner.
+- Toda role que ele cria leva o boundary, que ele não consegue remover. A exceção é a service-linked role do ECS, a única desse tipo que ele pode criar: as permissões dela são fixadas pela AWS, e só o ECS a assume. Só passa roles de teste, e só ao Lambda.
 - Não altera a si mesmo, a própria política nem o boundary.
 - Só é assumido por este repositório, pelo environment `aws-test`, que só aceita a branch `feature/improving-modules`.
 
@@ -85,7 +86,7 @@ gh workflow run apply.yml --ref feature/improving-modules
 
 O IAM não fecha estes pontos. Quem controla o código que roda na branch de trabalho controla o que o papel faz.
 
-- `ca-central-1` é reservada aos testes: **não crie nada nela**. Listagens não aceitam restrição por prefixo, e a limpeza depende delas, então o papel enxerga o que existir na região, inclusive as variáveis de ambiente das funções Lambda (`lambda:ListFunctions`).
+- `ca-central-1` é reservada aos testes: **não crie nada nela**. Listagens não aceitam restrição por prefixo, e a limpeza depende delas, então o papel enxerga o que existir na região, inclusive as variáveis de ambiente das funções Lambda (`lambda:ListFunctions`) e o nome de todo cluster ECS (`ecs:ListClusters`).
 - O IAM é global: o papel lista todas as roles da conta, com a política de confiança de cada uma, e todas as políticas.
 - Uma regra de teste do EventBridge pode casar com **qualquer evento do barramento padrão da região de teste** e entregá-lo a uma função de teste, que tem saída para a internet. O IAM não distingue regra agendada de regra por padrão de evento. Ao trocar de região, evite `us-east-1`, `us-east-2`, `us-west-2`, `eu-north-1` e `ap-southeast-2`, que recebem eventos globais, de login no console ou cópias do AWS Health.
 - Nos próprios recursos de teste, as negações de leitura e invocação têm volta: uma política de fila libera a leitura a outro principal, e um agendamento ou uma assinatura SNS dispara a função.

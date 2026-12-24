@@ -70,6 +70,7 @@ Resources:
               - lambda:*
               - logs:*
               - events:*
+              - ecs:*
             Resource:
               - !Sub arn:${AWS::Partition}:sqs:ca-central-1:${AWS::AccountId}:tfbox-test-*
               - !Sub arn:${AWS::Partition}:sns:ca-central-1:${AWS::AccountId}:tfbox-test-*
@@ -78,13 +79,25 @@ Resources:
               - !Sub arn:${AWS::Partition}:lambda:ca-central-1:${AWS::AccountId}:layer:tfbox-test-*
               - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:tfbox-test-*
               - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/lambda/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/ecs/containerinsights/tfbox-test-*
               - !Sub arn:${AWS::Partition}:events:ca-central-1:${AWS::AccountId}:rule/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:ecs:ca-central-1:${AWS::AccountId}:cluster/tfbox-test-*
           - Sid: TestRolesAndPolicies
             Effect: Allow
             Action: iam:*
             Resource:
               - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/tfbox-test-*
               - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/tfbox-test-*
+          # The first cluster of an account makes ECS create this role on behalf of
+          # the caller. It carries no boundary: AWS fixes what it can do, and only
+          # ECS assumes it.
+          - Sid: CreateEcsServiceLinkedRole
+            Effect: Allow
+            Action: iam:CreateServiceLinkedRole
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/ecs.amazonaws.com/AWSServiceRoleForECS*
+            Condition:
+              StringEquals:
+                iam:AWSServiceName: ecs.amazonaws.com
           - Sid: ReadAwsManagedPolicies
             Effect: Allow
             Action:
@@ -108,6 +121,7 @@ Resources:
               - lambda:ListLayers
               - logs:DescribeLogGroups
               - events:ListRules
+              - ecs:ListClusters
               - iam:ListRoles
               - iam:ListPolicies
               - kms:ListAliases
@@ -144,6 +158,9 @@ Resources:
               - lambda:Invoke*
               - lambda:CreateFunctionUrlConfig
               - lambda:UpdateFunctionUrlConfig
+              - ecs:RunTask
+              - ecs:StartTask
+              - ecs:ExecuteCommand
               - kms:CreateKey
               - kms:ReplicateKey
             Resource: "*"
