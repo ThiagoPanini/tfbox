@@ -1,99 +1,34 @@
 <div align="center">
-    <br><img src="https://github.com/ThiagoPanini/tf-modules-showcase/blob/main/docs/imgs/logo-tfbox.png?raw=true" width=200 alt="tf-modules-showcase-logo">
+  <img src="docs/imgs/logo-tfbox.png" width="200" alt="Logo do tfbox">
 </div>
 
-<div align="center">
+# tfbox
 
-  <a href="https://www.terraform.io/">
-    <img src="https://img.shields.io/badge/terraform-grey?style=for-the-badge&logo=terraform&logoColor=FFFFFF">
-  </a>
+Módulos Terraform para AWS, seguros por padrão e com versão própria. Cada versão passa por um apply real na AWS antes de sair.
 
-  <a href="https://www.hashicorp.com/">
-    <img src="https://img.shields.io/badge/hashicorp-grey?style=for-the-badge&logo=hashicorp&logoColor=FFFFFF">
-  </a>
+## Módulos
 
-  <a href="https://github.com/">
-    <img src="https://img.shields.io/badge/github-grey?style=for-the-badge&logo=github&logoColor=FFFFFF">
-  </a>
+| Módulo | O que cria |
+| --- | --- |
+| [`dynamodb-table`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95dynamodb%E2%80%92table) | Tabela DynamoDB, com stream opcional |
+| [`iam-role`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95iam%E2%80%92role) | Role de IAM, com políticas escritas como arquivos de template |
+| [`lambda-function`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95lambda%E2%80%92function) | Função Lambda a partir de um diretório de código, com grupo de logs e agendamento opcional |
+| [`lambda-layer`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95lambda%E2%80%92layer) | Layer de Lambda a partir de uma lista de requirements do Python |
+| [`sns-topic`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95sns%E2%80%92topic) | Tópico SNS, padrão ou FIFO, com as assinaturas |
+| [`sqs-queue`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95sqs%E2%80%92queue) | Fila SQS, padrão ou FIFO, com fila de mensagens mortas opcional |
 
-  <a href="https://github.com/copilot">
-    <img src="https://img.shields.io/badge/copilot-grey?style=for-the-badge&logo=githubcopilot&logoColor=FFFFFF">
-  </a>
-</div>
+O link leva à página do módulo na Wiki, com as decisões de desenho, as entradas, as saídas e o changelog.
 
-# tfbox: Terraform AWS Modules Collection
-
-**tfbox** is a curated collection of reusable [Terraform](https://www.terraform.io/) modules for AWS infrastructure, designed to simplify and standardize cloud resource provisioning. Each module is self-contained, documented, and ready to integrate into your Terraform workflows.
-
-## Modules Included
-
-- **DynamoDB Table**  
-  Flexible provisioning of DynamoDB tables with configurable keys, attributes, and billing modes.
-
-- **IAM Role**  
-  Automated creation of IAM roles, trust policies, and attachment of inline or existing policies using template-driven workflows.
-
-- **Lambda Layer**  
-  Build and deploy AWS Lambda layers from Python requirements, with automated packaging and cleanup.
-
-- **SQS Queue**  
-  Easy provisioning of AWS SQS queues with configurable settings, access policies, and dead-letter queue support.
-
->[!IMPORTANT]
-> All relevant information about every module in this repository, including input variables, outputs, usage examples, and documentation, is available on the repository's [Wiki](https://github.com/ThiagoPanini/tfbox/wiki) page. 
-
-## Repository Structure
-
-```
-aws/
-  dynamodb-table/
-  iam-role/
-  lambda-layer/
-  sqs-queue/
-```
-
-Each subdirectory contains a standalone Terraform module with its own variables, resources, and documentation.
-
-## Usage
-
-To use a module, reference it in your Terraform configuration using the GitHub repository URL and the desired version tag:
+## Como usar
 
 ```hcl
-module "dynamodb_table" {
-  source  = "git::https://github.com/ThiagoPanini/tfbox.git//aws/dynamodb-table?ref=v1.0.0"
-  # ...module variables...
+module "orders_queue" {
+  source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/sqs-queue/v1.0.0"
+
+  name = "orders"
 }
 ```
 
-Replace `v1.0.0` with the desired module version.
+O `ref` é a tag da versão, sempre no formato `aws/<módulo>/vX.Y.Z`. Ela contém só aquele módulo, então o `source` não leva subdiretório (`//modules/aws/sqs-queue`). As versões publicadas estão nos [releases](https://github.com/ThiagoPanini/tfbox/releases).
 
-## Automated Module Versioning
-
-This repository uses the [terraform-module-releaser](https://github.com/marketplace/actions/terraform-module-releaser) GitHub Action to automatically release and version Terraform modules. When changes are merged, new module versions are published and all relevant documentation is updated on the [Wiki](https://github.com/ThiagoPanini/tfbox/wiki) page.
-
-## Contributing
-
-Contributions are welcome! Please open issues or pull requests to suggest improvements, new modules, or bug fixes.
-
-## Get In Touch
-
-<p align="left">
-  <a href="https://www.linkedin.com/in/thiago-panini/">
-    <img alt="LinkedIn" title="LinkedIn" src="https://custom-icon-badges.demolab.com/badge/-LinkedIn-0077B5?style=for-the-badge&logo=in&logoColor=white"/>
-  </a>
-  <a href="https://panini.hashnode.dev/">
-    <img alt="Hashnode" title="Hashnode" src="https://custom-icon-badges.demolab.com/badge/-Hashnode-2962FF?style=for-the-badge&logo=hashnode&logoColor=white"/>
-  </a>
-  <a href="https://builder.aws.com/community/@thipanini">
-    <img alt="AWS Builder" title="AWS Builder" src="https://custom-icon-badges.demolab.com/badge/AWS%20Builder-FF9900?style=for-the-badge&logo=aws&logoColor=white"/>
-  </a>
-  <a href="https://dev.to/thiagopanini">
-    <img alt="Dev.to" title="Dev.to" src="https://custom-icon-badges.demolab.com/badge/-Dev.to-0A0A0A?style=for-the-badge&logo=dev.to&logoColor=white"/>
-  </a>
-</p>
-
----
-
-<div align="center">
-  <sub>Built with ❤️ using Terraform and GitHub Actions</sub>
-</div>
+Os módulos exigem Terraform 1.15 ou mais novo. A versão mínima do provider AWS, sempre da 6 em diante, está na página de cada um.

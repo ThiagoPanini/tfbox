@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Check that the lockfile matches the pinned tools"
+#MISE hide=true
+#MISE quiet=true
+set -euo pipefail
+
+# Without this, a tool changed only in mise.toml would just be skipped with a
+# warning.
+report=$(mise lock --check 2>&1) || {
+  echo "$report" >&2
+  exit 1
+}

@@ -1,0 +1,37 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "includePaths lists every file whose versions Renovate updates. The version floors, in the versions.tf of the modules and of their examples, stay out of it.",
+    "ignorePaths is empty because config:recommended would ignore tests/, where the exact provider versions are.",
+    "minimumReleaseAge gives a broken or tampered release time to be withdrawn. The schedule takes the whole Monday, in UTC, because Renovate opens at most two PRs an hour. A fix for a vulnerability alert waits for neither."
+  ],
+  "extends": ["config:recommended"],
+  "enabledManagers": ["mise", "tflint-plugin", "github-actions", "terraform"],
+  "includePaths": ["mise.toml", ".tflint.hcl", ".github/**", "tests/providers/**"],
+  "ignorePaths": [],
+  "branchPrefix": "renovate/",
+  "semanticCommits": "enabled",
+  "minimumReleaseAge": "7 days",
+  "schedule": ["* * * * 1"],
+  "packageRules": [
+    {
+      "description": "Merged as soon as the gate is green. A major waits for the maintainer to merge its PR.",
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true
+    },
+    {
+      "description": "Released almost every day, and only the CI jobs that reach AWS use it.",
+      "matchManagers": ["mise"],
+      "matchDepNames": ["aws-cli"],
+      "schedule": ["* * 1 * *"]
+    },
+    {
+      "description": "To lock cfn-lint, mise needs uv, and Renovate only provides mise. Without the lock, check:lock keeps the PR red until someone completes it.",
+      "matchManagers": ["mise"],
+      "matchPackageNames": ["cfn-lint"],
+      "prBodyNotes": [
+        "Se o `check:lock` falhar, o Renovate não conseguiu atualizar o lock do cfn-lint. Complete este PR: nesta branch, rode `mise lock pypi:cfn-lint` e envie `mise.lock` e `.mise/locks/`."
+      ]
+    }
+  ]
+}

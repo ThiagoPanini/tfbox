@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+#MISE description="Check the Terraform formatting of a module"
+#MISE hide=true
+#USAGE arg "<module>"
+set -euo pipefail
+
+terraform fmt -check -recursive -diff "${usage_module:?}"

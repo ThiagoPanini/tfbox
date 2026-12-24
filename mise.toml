@@ -1,0 +1,52 @@
+min_version = "2026.12.15"
+
+[settings]
+lockfile = true
+lockfile_platforms = ["linux-x64"]
+# Each Terraform command loads the 800 MB AWS provider. More jobs only add
+# memory pressure: the gate is not faster with six.
+jobs = 4
+# Task labels carry the module and the example, and mise would cut them short.
+truncate = false
+
+[tool_config]
+locked = true
+
+[tools]
+terraform = "1.17.3"
+tflint = "0.66.0"
+trivy = "0.77.0"
+terraform-docs = "0.25.1"
+betterleaks = "2.0.3"
+shellcheck = "0.12.0"
+lefthook = "2.3.3"
+cocogitto = "7.0.0"
+# Only the CI calls AWS with it.
+aws-cli = "2.44.7"
+# cfn-lint is a Python package: uv installs it from a locked dependency graph.
+python = "3.14.11"
+uv = "0.14.0"
+"pypi:cfn-lint" = "1.64.0"
+
+[env]
+CHECKPOINT_DISABLE = "1"
+TF_IN_AUTOMATION = "1"
+TF_CLI_CONFIG_FILE = "{{config_root}}/.cache/gate.tfrc"
+TFLINT_CONFIG_FILE = "{{config_root}}/.tflint.hcl"
+
+[tasks.tflint-plugins]
+description = "Install the pinned tflint plugins"
+hide = true
+lock = "tfbox-tflint-plugins"
+quiet = true
+run = "tflint --init"
+
+[tasks.setup]
+description = "Prepare a new clone or worktree: tools, providers and git hooks"
+depends = ["providers", "tflint-plugins"]
+run = [
+  # The pre-push hook checks the pushed commit in a temporary worktree, which
+  # mise only accepts when the repository, and not just this checkout, is trusted.
+  "mise trust --quiet --worktrees",
+  "lefthook install",
+]

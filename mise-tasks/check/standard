@@ -1,0 +1,186 @@
+#!/usr/bin/env python3
+# MISE description="Check the rules of the module standard that no other tool covers"
+# MISE hide=true
+# USAGE arg "<module>"
+"""Rules of docs/module-standard.md that need no HCL evaluation.
+
+The patterns rely on the canonical layout that check:format enforces: top-level
+blocks open and close at column 0, and their attributes are indented by two.
+"""
+
+import os
+import re
+import sys
+from pathlib import Path
+
+# Building the artifact is the purpose of these modules (rule 7).
+SHELL_MODULES = {"modules/aws/lambda-layer"}
+
+EXAMPLES = {"basic", "complete"}
+CONFIGURATION_FILES = ("main.tf", "variables.tf", "outputs.tf", "versions.tf")
+UNIT_TESTS = "tests/unit.tftest.hcl"
+REQUIRED_FILES = [
+    *CONFIGURATION_FILES,
+    *(f"examples/{example}/{name}" for example in sorted(EXAMPLES) for name in CONFIGURATION_FILES),
+    UNIT_TESTS,
+]
+
+EXCEPTION = re.compile(r"(trivy|tfsec):ignore|tflint-ignore")
+JUSTIFIED_EXCEPTION = re.compile(
+    r"\s*# (trivy:ignore:[A-Z]+(-[A-Z]+)*-\d+ -- |tflint-ignore: [a-z0-9_]+ # ).{20,}"
+)
+TOOL_FILES = re.compile(r"\.trivyignore.*|trivy\.ya?ml|\.tflint\.hcl|\.shellcheckrc")
+
+module = Path(os.environ["usage_module"])
+files = {
+    str(path.relative_to(module)): path
+    for path in sorted(module.rglob("*"))
+    if path.is_file() and ".terraform" not in path.parts and path.name != ".terraform.lock.hcl"
+}
+texts = {
+    name: path.read_text() for name, path in files.items() if path.suffix in (".tf", ".hcl")
+}
+problems = []
+
+
+def report(location, message):
+    problems.append(f"{module}/{location}: {message}")
+
+
+def without_comments(text):
+    return re.sub(r"^\s*#.*\n", "", text, flags=re.M)
+
+
+def blocks(kind, text):
+    """Name and body of each labeled top-level block of a kind."""
+    return re.findall(rf'^{kind} "([^"]+)" \{{\n(.*?)^\}}', without_comments(text), re.M | re.S)
+
+
+def check_layout():
+    for name in REQUIRED_FILES:
+        if name not in files:
+            report(name, "missing (rule 1)")
+    examples = {name.split("/")[1] for name in files if re.match(r"examples/[^/]+/", name)}
+    for example in sorted(examples - EXAMPLES):
+        report(f"examples/{example}", "only basic and complete are allowed (rule 1)")
+    for name in files:
+        if re.search(r"\.tftest\.(hcl|json)$", name) and name != UNIT_TESTS:
+            report(name, "the gate would never run it (rule 1)")
+        if Path(name).name.lower().startswith("readme"):
+            report(name, "the documentation is generated from the code (rule 1)")
+    for example in sorted(EXAMPLES):
+        name = f"examples/{example}/variables.tf"
+        if name in texts and "name_prefix" not in dict(blocks("variable", texts[name])):
+            report(name, "must declare name_prefix, used by every resource name (rule 1)")
+
+
+def check_comments():
+    for name, text in texts.items():
+        body, offset = text, 0
+        if name == "main.tf":
+            opening = re.match(r"/\*\*\n(.*?)\*/\n", text, re.S)
+            if not opening:
+                report(name, "must open with a /** ... */ comment (rule 2)")
+            else:
+                content = [line.strip(" *") for line in opening[1].splitlines()]
+                content = [line for line in content if line]
+                if not content:
+                    report(name, "the opening comment is empty (rule 2)")
+                elif content[0].startswith("#"):
+                    report(name, "the opening comment must not start with a title (rule 2)")
+                body, offset = text[opening.end() :], opening[0].count("\n")
+        for number, line in enumerate(body.splitlines(), start=offset + 1):
+            if re.match(r"\s*(//|/\*)", line):
+                report(f"{name}:{number}", "only # comments are allowed here (rule 2)")
+        if re.match(r"(#.*\n)+\n", text):
+            report(name, "must not have a file header (rule 2)")
+
+
+def check_provider_blocks():
+    # Terraform refuses for_each on a module that configures its own provider.
+    for name, text in texts.items():
+        if "/" not in name and re.search(r'^provider "', text, re.M):
+            report(name, "must not configure a provider (rule 4)")
+
+
+def check_shell():
+    if str(module) in SHELL_MODULES:
+        return
+    for name, text in texts.items():
+        if re.search(r"^\s*provisioner ", text, re.M):
+            report(name, f"shell is only allowed in {', '.join(sorted(SHELL_MODULES))} (rule 7)")
+
+
+def check_versions():
+    for name, text in texts.items():
+        if Path(name).name != "versions.tf":
+            if re.search(r"^\s*(required_version|required_providers)\b", without_comments(text), re.M):
+                report(name, "version requirements belong in versions.tf (rule 10)")
+            continue
+        for constraint in re.findall(r'\brequired_version\s*=\s*"(.*)"', text):
+            if constraint != ">= 1.15":
+                report(name, 'required_version must be ">= 1.15" (rule 10)')
+        for provider, body in re.findall(r"^\s*(\w+)\s*=\s*\{(.*?)\}", text, re.M | re.S):
+            constraint = re.search(r'\bversion\s*=\s*"(.*?)"', body)
+            floor = r">= 6(\.\d+){1,2}" if provider == "aws" else r">= \d+(\.\d+){1,2}"
+            if constraint and not re.fullmatch(floor, constraint[1]):
+                expected = '">= 6.0", or a later 6.x' if provider == "aws" else 'a ">= x.y" floor'
+                report(name, f"{provider} must be {expected}, without a ceiling (rule 10)")
+
+
+def check_unit_tests():
+    if UNIT_TESTS not in texts:
+        return
+    text = without_comments(texts[UNIT_TESTS])
+    runs = blocks("run", text)
+    if not runs:
+        report(UNIT_TESTS, "has no run block (rule 9)")
+    if not re.search(r'^mock_provider "aws"', text, re.M):
+        report(UNIT_TESTS, "must mock the aws provider (rule 1)")
+    for run, body in runs:
+        if not re.search(r"^  command\s*= plan$", body, re.M):
+            report(UNIT_TESTS, f'run "{run}" must set command = plan (rule 1)')
+
+    failures = re.findall(r"\bexpect_failures\s*=\s*\[(.*?)\]", text, re.S)
+    expected = re.findall(r"\bvar\.(\w+)", " ".join(failures))
+    for name in (name for name in texts if "/" not in name):
+        for variable, body in blocks("variable", texts[name]):
+            validations = len(re.findall(r"^  validation \{", body, re.M))
+            if expected.count(variable) < validations:
+                report(
+                    name,
+                    f"{variable} has {validations} validation(s) and "
+                    f"{expected.count(variable)} expected failure(s) in {UNIT_TESTS} (rule 9)",
+                )
+
+
+def check_region():
+    for name, text in texts.items():
+        if name.startswith(("examples/", "tests/")) and re.search(r"^\s*region\s*=", text, re.M):
+            report(name, "must not set the region, which comes from the environment (rule 1)")
+
+
+def check_exceptions():
+    for name, path in files.items():
+        if TOOL_FILES.fullmatch(path.name):
+            report(name, "ignore and tool configuration files are not allowed (rule 5)")
+            continue
+        for number, line in enumerate(path.read_bytes().decode(errors="replace").splitlines(), 1):
+            if EXCEPTION.search(line) and not JUSTIFIED_EXCEPTION.fullmatch(line):
+                report(
+                    f"{name}:{number}",
+                    "exception without the required form: one rule and a reason of 20 characters or more, "
+                    '"# trivy:ignore:<ID> -- <reason>" or "# tflint-ignore: <rule> # <reason>" (rule 5)',
+                )
+
+
+check_layout()
+check_comments()
+check_provider_blocks()
+check_shell()
+check_versions()
+check_unit_tests()
+check_region()
+check_exceptions()
+
+sys.exit("\n".join(problems) or None)

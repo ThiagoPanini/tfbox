@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Terraform over an account that is the directory $FAKE_RESOURCES, with one file
+# for each resource. $BREAK names the call that must fail, such as "plan basic".
+set -euo pipefail
+
+directory=${1#-chdir=}
+command=$2
+name=${directory##*/}
+
+case $command in
+  init)
+    touch "$directory/initialized"
+    ;;
+  apply)
+    [[ -f $directory/initialized && $* == *"-auto-approve"* ]]
+    touch "$FAKE_RESOURCES/${TF_VAR_name_prefix:?}$name"
+    echo "$name" >"$directory/terraform.tfstate"
+    touch "$directory/artifact.zip" "$TMPDIR/artifact.zip"
+    ;;
+  plan)
+    [[ -f $directory/initialized && -f $directory/terraform.tfstate && $* == *"-detailed-exitcode"* ]]
+    if [[ -e $directory/artifact.zip || -e $TMPDIR/artifact.zip ]]; then
+      echo "Error: this is not a clean machine" >&2
+      exit 1
+    fi
+    if [[ ${BREAK:-} == "plan $name" ]]; then
+      echo "Plan: 0 to add, 1 to change, 0 to destroy."
+      exit 2
+    fi
+    ;;
+  *)
+    exit 1
+    ;;
+esac
+
+if [[ ${BREAK:-} == "$command $name" ]]; then
+  echo "Error: broken $command" >&2
+  exit 1
+fi

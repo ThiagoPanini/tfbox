@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+#MISE description="Scan a module, as called by each of its examples, for high and critical misconfigurations"
+#MISE hide=true
+#USAGE arg "<module>"
+set -euo pipefail
+
+# The rules are the ones embedded in the pinned binary: the cache directory is
+# never written, so no rule bundle downloaded elsewhere on the machine applies.
+# The empty --config and --ignorefile keep files in the working directory from
+# hiding findings.
+trivy config --quiet --config "" --ignorefile "" --cache-dir .cache/trivy \
+  --skip-check-update --skip-version-check --disable-telemetry \
+  --severity HIGH,CRITICAL --exit-code 1 "${usage_module:?}"

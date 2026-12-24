@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+# MISE description="Prove what github-settings shows, writes and refuses, on a fake GitHub"
+# MISE quiet=true
+# MISE output="interleave"
+"""Runs the task with the real data file against tests/github-settings/gh.
+
+The expected values come from the spec, and not from the data file.
+"""
+
+import copy
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+
+ROOT = pathlib.Path.cwd()
+WORK = ROOT / ".cache/github-settings-test"
+FAKE = ROOT / "tests/github-settings"
+
+shutil.rmtree(WORK, ignore_errors=True)
+WORK.mkdir(parents=True)
+
+# Even if the fake were skipped, the real gh would find no credential here.
+environment = {name: value for name, value in os.environ.items() if name not in ("GH_TOKEN", "GITHUB_TOKEN")}
+environment |= {"PATH": f"{FAKE}:{os.environ['PATH']}", "GH_CONFIG_DIR": str(WORK / "no-credentials")}
+if shutil.which("gh", path=environment["PATH"]) != str(FAKE / "gh"):
+    sys.exit("the fake gh is not the one in use")
+
+# What the API answered for the repository on 2026-12-23, before the settings
+# were first applied.
+BEFORE = {
+    "repository": {
+        "node_id": "R_fake",
+        "permissions": {"admin": True},
+        "allow_auto_merge": True,
+        "allow_squash_merge": True,
+        "allow_merge_commit": False,
+        "allow_rebase_merge": False,
+        "delete_branch_on_merge": True,
+        "squash_merge_commit_title": "COMMIT_OR_PR_TITLE",
+        "squash_merge_commit_message": "COMMIT_MESSAGES",
+        "pull_request_creation_policy": "all",
+    },
+    "issueCreationPolicy": "ALL",
+    "immutable-releases": False,
+    "vulnerability-alerts": True,
+    "automated-security-fixes": True,
+    "actions/permissions": {"enabled": True, "allowed_actions": "all", "sha_pinning_required": True},
+    "actions/permissions/workflow": {"default_workflow_permissions": "write", "can_approve_pull_request_reviews": True},
+    "environments": {
+        "aws-test": {
+            "wait_timer": 0,
+            "reviewers": [],
+            "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
+            "branch_policies": [{"id": 1, "name": "feature/improving-modules", "type": "branch"}],
+        }
+    },
+    "rulesets": [],
+}
+
+passed = True
+
+
+def check(name, condition, details=""):
+    global passed
+    passed = passed and bool(condition)
+    if condition:
+        print(f"ok   {name}")
+    else:
+        print(f"FAIL {name}\n{details}", file=sys.stderr)
+
+
+class Repository:
+    """A repository on the fake GitHub, in the given state."""
+
+    count = 0
+
+    def __init__(self, state):
+        Repository.count += 1
+        self.file = WORK / f"{Repository.count}.json"
+        self.file.write_text(json.dumps(state))
+
+    @property
+    def state(self):
+        return json.loads(self.file.read_text())
+
+    def run(self, apply=False):
+        """Returns the exit code, the output and the writes GitHub received."""
+        before = len(self.state.get("writes", []))
+        result = subprocess.run(
+            [sys.executable, ROOT / "mise-tasks/github-settings"],
+            env=environment | {"FAKE_GITHUB": str(self.file)} | ({"usage_apply": "true"} if apply else {}),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        return result.returncode, result.stdout, self.state.get("writes", [])[before:]
+
+
+# --- comparison ---
+
+repository = Repository(BEFORE)
+code, output, writes = repository.run()
+check("a difference exits with 2 and writes nothing", (code, writes) == (2, []), output)
+for line in (
+    'squash_merge_commit_title: "COMMIT_OR_PR_TITLE" -> "PR_TITLE"',
+    'pull_request_creation_policy: "all" -> "collaborators_only"',
+    'issue_creation_policy: "ALL" -> "COLLABORATORS_ONLY"',
+    "immutable_releases: false -> true",
+    "automated_security_fixes: true -> false",
+    "sha_pinning_required: true -> false",
+    'default_workflow_permissions: "write" -> "read"',
+    "can_approve_pull_request_reviews: true -> false",
+    'rules.required_status_checks.parameters.required_status_checks.gate.context: (unset) -> "gate"',
+):
+    check(f"it shows {line}", line in output, output)
+for name in ("vulnerability_alerts", "environment aws-test", "environment aws-test branch policies"):
+    check(f"it shows that nothing changes in {name}", f"{name}: ok" in output.splitlines(), output)
+
+# --- application ---
+
+code, output, writes = repository.run(apply=True)
+check("applying exits with 0", code == 0, output)
+state = repository.state
+rulesets = {ruleset["name"]: ruleset for ruleset in state["rulesets"]}
+rules = {name: {rule["type"]: rule.get("parameters") for rule in rulesets[name]["rules"]} for name in rulesets}
+settings = state["repository"]
+check(
+    "main only takes squashed pull requests, with no approval",
+    rules["main"]["pull_request"]["allowed_merge_methods"] == ["squash"]
+    and rules["main"]["pull_request"]["required_approving_review_count"] == 0,
+)
+check(
+    "main requires the gate job of GitHub Actions, and only it",
+    rules["main"]["required_status_checks"]["required_status_checks"] == [{"context": "gate", "integration_id": 15368}],
+)
+check("main can be neither force-pushed nor deleted", {"non_fast_forward", "deletion"} <= rules["main"].keys())
+check("the ruleset of main covers the default branch", rulesets["main"]["conditions"]["ref_name"]["include"] == ["~DEFAULT_BRANCH"])
+check(
+    "release tags can be created, but neither changed nor deleted",
+    rules["release-tags"].keys() == {"deletion", "non_fast_forward", "update"},
+)
+check("the ruleset of the tags covers release tags", rulesets["release-tags"]["conditions"]["ref_name"]["include"] == ["refs/tags/aws/*/v*"])
+for name, target in (("main", "branch"), ("release-tags", "tag")):
+    ruleset = rulesets[name]
+    check(
+        f"the ruleset {name} is active and nobody bypasses it",
+        (ruleset["target"], ruleset["enforcement"], ruleset["bypass_actors"]) == (target, "active", []),
+    )
+check("releases are immutable", state["immutable-releases"] is True)
+check(
+    "the repository only squashes, with auto-merge, and deletes the merged branch",
+    (settings["allow_auto_merge"], settings["allow_squash_merge"], settings["delete_branch_on_merge"]) == (True,) * 3
+    and (settings["allow_merge_commit"], settings["allow_rebase_merge"]) == (False, False),
+)
+check("the squash commit takes the title of the pull request", settings["squash_merge_commit_title"] == "PR_TITLE")
+check("actions may be referenced by version", state["actions/permissions"]["sha_pinning_required"] is False)
+check(
+    "the token of a workflow is read-only and approves nothing",
+    state["actions/permissions/workflow"]
+    == {"default_workflow_permissions": "read", "can_approve_pull_request_reviews": False},
+)
+check(
+    "only collaborators open pull requests and issues",
+    (settings["pull_request_creation_policy"], state["issueCreationPolicy"]) == ("collaborators_only", "COLLABORATORS_ONLY"),
+)
+check(
+    "Dependabot alerts stay on and its pull requests go off",
+    (state["vulnerability-alerts"], state["automated-security-fixes"]) == (True, False),
+)
+check("aws-test, already right, is not written", not [write for write in writes if "environments" in write], str(writes))
+code, output, writes = repository.run(apply=True)
+check("applying again writes nothing", (code, writes) == (0, []), output)
+code, output, writes = repository.run()
+check("the comparison exits with 0 when everything matches", (code, writes) == (0, []), output)
+
+# --- drift: something changed by hand after the application ---
+
+APPLIED = repository.state
+MAIN, TAGS = (APPLIED["rulesets"].index(rulesets[name]) for name in ("main", "release-tags"))
+
+
+def drift(name, line, change):
+    """The change must show up as the line, and applying must undo it."""
+    state = copy.deepcopy(APPLIED)
+    change(state)
+    changed = Repository(state)
+    code, output, writes = changed.run()
+    check(f"drift: {name}: shown", (code, writes) == (2, []) and line in output, output)
+    code, output, writes = changed.run(apply=True)
+    left = changed.state
+    # The IDs of what was created again are new.
+    comparable = [json.dumps(it | {"writes": 0, "last_id": 0}, sort_keys=True) for it in (left, APPLIED)]
+    check(f"drift: {name}: undone", code == 0 and comparable[0] == comparable[1], output)
+
+
+drift(
+    "somebody bypasses the ruleset of main",
+    'bypass_actors: [{"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}] -> []',
+    lambda state: state["rulesets"][MAIN]["bypass_actors"].append(
+        {"actor_id": 5, "actor_type": "RepositoryRole", "bypass_mode": "always"}
+    ),
+)
+drift(
+    "a ruleset was turned off",
+    'enforcement: "disabled" -> "active"',
+    lambda state: state["rulesets"][TAGS].update(enforcement="disabled"),
+)
+drift(
+    "a rule was removed",
+    'rules.deletion.type: (unset) -> "deletion"',
+    lambda state: state["rulesets"][TAGS].update(
+        rules=[rule for rule in state["rulesets"][TAGS]["rules"] if rule["type"] != "deletion"]
+    ),
+)
+drift(
+    "a rule was added",
+    'rules.creation: {"type": "creation"} -> (unset)',
+    lambda state: state["rulesets"][TAGS]["rules"].append({"type": "creation"}),
+)
+drift(
+    "the required check comes from any app",
+    "required_status_checks.gate.integration_id: (unset) -> 15368",
+    lambda state: [
+        rule["parameters"]["required_status_checks"][0].pop("integration_id")
+        for rule in state["rulesets"][MAIN]["rules"]
+        if rule["type"] == "required_status_checks"
+    ],
+)
+drift(
+    "another branch reaches aws-test",
+    'branch feature/**: {"id": 9, "name": "feature/**", "type": "branch"} -> (unset)',
+    lambda state: state["environments"]["aws-test"]["branch_policies"].append(
+        {"id": 9, "name": "feature/**", "type": "branch"}
+    ),
+)
+drift(
+    "a tag named after the branch reaches aws-test",
+    "tag feature/improving-modules: ",
+    lambda state: state["environments"]["aws-test"]["branch_policies"].append(
+        {"id": 9, "name": "feature/improving-modules", "type": "tag"}
+    ),
+)
+drift(
+    "any branch reaches aws-test",
+    "deployment_branch_policy.custom_branch_policies: (unset) -> true",
+    lambda state: state["environments"]["aws-test"].update(deployment_branch_policy=None),
+)
+drift(
+    "aws-test waits for an approval",
+    'reviewers: [{"type": "User", "id": 7}] -> []',
+    lambda state: state["environments"]["aws-test"].update(reviewers=[{"type": "User", "id": 7}]),
+)
+drift("the alerts were turned off", "vulnerability_alerts: false -> true", lambda state: state.update({"vulnerability-alerts": False}))
+drift("anyone opens issues", 'issue_creation_policy: "ALL" -> ', lambda state: state.update(issueCreationPolicy="ALL"))
+
+empty = copy.deepcopy(BEFORE) | {"environments": {}}
+code, output, writes = Repository(empty).run(apply=True)
+check("a missing environment is created with its branch", code == 0 and any("branch-policies" in it for it in writes), output)
+
+extra = copy.deepcopy(APPLIED)
+extra["rulesets"].append({"id": 5, "name": "old", "target": "branch", "rules": []})
+code, output, writes = Repository(extra).run(apply=True)
+check(
+    "a ruleset that the file does not declare is shown and left alone",
+    (code, writes) == (0, []) and "ruleset old: not declared, left as it is" in output,
+    output,
+)
+
+# --- failures ---
+
+broken = Repository(BEFORE | {"fail": ["PUT actions/permissions"]})
+code, output, writes = broken.run(apply=True)
+lines = output.splitlines()
+check("a refused write exits with 1", code == 1, output)
+check("a refused write is named, with the reason", "FAILED actions_permissions: " in output and "HTTP 500" in output, output)
+check("the other settings are still written", "written: ruleset main" in lines and len(writes) == 8, output)
+check(
+    "the end sums up what is in place and what is not",
+    lines[-1] == "In place: 7 of the 8 that differed. Not in place: actions_permissions.",
+    output,
+)
+broken.file.write_text(json.dumps(broken.state | {"fail": []}))
+code, output, writes = broken.run(apply=True)
+check("the next run only writes what was missing", (code, writes) == (0, ["PUT actions/permissions"]), output)
+
+code, output, writes = Repository(BEFORE | {"ignore": ["PUT immutable-releases"]}).run(apply=True)
+check(
+    "a write that GitHub accepts without effect exits with 1",
+    code == 1 and output.endswith("Not in place: immutable_releases.\n"),
+    output,
+)
+
+code, output, writes = Repository(BEFORE | {"interrupt": ["PUT actions/permissions"]}).run(apply=True)
+check(
+    "an interruption tells what was being written",
+    code == 1
+    and "written: immutable_releases" in output
+    and "INTERRUPTED while writing actions_permissions" in output
+    and "Traceback" not in output,
+    output,
+)
+
+code, output, writes = Repository(BEFORE | {"fail": ["GET environments/aws-test"]}).run(apply=True)
+check(
+    "a failed read stops before any write",
+    (code, writes) == (1, []) and "Nothing was written" in output and "Traceback" not in output,
+    output,
+)
+
+guest = copy.deepcopy(BEFORE)
+guest["repository"]["permissions"]["admin"] = False
+code, output, writes = Repository(guest).run()
+check(
+    "a login that does not administer the repository is refused",
+    (code, writes) == (1, []) and "does not administer ThiagoPanini/tfbox" in output,
+    output,
+)
+
+environment["PATH"] = str(WORK)
+code, output, writes = Repository(BEFORE).run()
+check("a machine without gh is told so", code == 1 and "gh" in output and "Traceback" not in output, output)
+
+# --- the required check ---
+
+context = rules["main"]["required_status_checks"]["required_status_checks"][0]["context"]
+job = re.search(rf"^  {re.escape(context)}:\n((?:    .*\n|\n)+)", (ROOT / ".github/workflows/ci.yml").read_text(), re.MULTILINE)
+check(
+    "the check that main requires is a job of the CI, which always runs",
+    job and "    if: always()\n" in job[1] and "    name:" not in job[1],
+)
+
+sys.exit(not passed)

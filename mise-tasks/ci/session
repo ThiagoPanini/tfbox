@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+#MISE description="Run a command with a session of the AWS test role"
+#MISE hide=true
+# Usage: session <command> [argument...]
+#
+# Call it by its path. `mise run` may put a label before each line, and then the
+# runner would not obey add-mask: it would print the account ID.
+set -euo pipefail
+
+if [[ ! ${AWS_TEST_ROLE_ARN:-} =~ ^arn:aws:iam::([0-9]{12}):role/ ]]; then
+  echo "AWS_TEST_ROLE_ARN is not the ARN of a role" >&2
+  exit 1
+fi
+account=${BASH_REMATCH[1]}
+# The runner only hides a secret as a whole, and the log is public.
+echo "::add-mask::$account"
+
+: "${ACTIONS_ID_TOKEN_REQUEST_URL:?is not set: only a CI job with the id-token permission can use the test role}"
+response=$(curl --silent --show-error --fail --retry 5 \
+  --header "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+  "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=sts.amazonaws.com")
+token=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["value"])' <<<"$response")
+
+credentials=$(aws sts assume-role-with-web-identity \
+  --role-arn "$AWS_TEST_ROLE_ARN" \
+  --role-session-name "tfbox-ci-$GITHUB_RUN_NUMBER" \
+  --web-identity-token "$token" \
+  --query 'Credentials.[AccessKeyId, SecretAccessKey, SessionToken]' --output text)
+read -r AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN <<<"$credentials"
+# The account ID can be decoded from the first one.
+echo "::add-mask::$AWS_ACCESS_KEY_ID"
+echo "::add-mask::$AWS_SECRET_ACCESS_KEY"
+echo "::add-mask::$AWS_SESSION_TOKEN"
+export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN
+
+# Without the boundary, the test role may not create a role.
+export TF_VAR_permissions_boundary_arn=arn:aws:iam::$account:policy/tfbox-ci-test-boundary
+
+# The command, and the code it downloads, get this session and no way to another.
+unset ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN AWS_TEST_ROLE_ARN
+exec "$@"

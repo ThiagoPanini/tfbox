@@ -1,11 +1,16 @@
-# Diretórios temporários de testes
+# Diretórios temporários e configuração de editor
 **tmp/
-**.ipynb
 .vscode
 
 # Local .terraform directories
 **/.terraform/*
 **.terraform.**
+
+# O único lockfile de providers versionado: fixa os que o gate usa
+!/tests/providers/.terraform.lock.hcl
+
+# Arquivos gerados pelo gate
+.cache/
 
 # .tfstate files
 *.tfstate
@@ -32,42 +37,12 @@ override.tf.json
 # Ignore transient lock info files created by terraform apply
 .terraform.tfstate.lock.info
 
-# Include override files you do wish to add to version control using negated pattern
-# !example_override.tf
-
-# Include tfplan files to ignore the plan output of command: terraform plan -out=tfplan
-# example: *tfplan*
-
 # Ignore CLI configuration files
 .terraformrc
 terraform.rc
 
-# catalog-builder / web app
-scripts/node_modules/
-web/node_modules/
-web/.next/
-web/out/
-catalog.json
-
-# Equipamento de agente: skills, subagentes, comandos e hooks moram num lugar
-# só, o global, instalados na máquina. O repo não versiona nenhum deles, e o que
-# está listado aqui é o que uma ferramenta recria sozinha ao ser usada. O que
-# continua versionado é o *marker* de adesão a um mecanismo global
-# (.claude/context-economy-protocol.md), que é declaração e não lógica.
-.claude/skills/
-.claude/agents/
-.claude/commands/
-.claude/hooks/
-.claude/settings.json
-.claude/settings.local.json
-.claude/worktrees/
+# Equipamento pessoal de agente: configuração do Claude Code e o que o
+# instalador de skills recria na raiz
+.claude/
 .agents/
 skills-lock.json
-
-# Configuração de ferramenta fora da toolchain decidida
-.serena/
-.codex/
-.cursor/
-.windsurf/
-.continue/
-.aider

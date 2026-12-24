@@ -1,0 +1,68 @@
+# Publishes the modules: when the PR is merged, creates their versions, which it
+# announces on the PR while it is open. Whether the work is right is up to ci.yml.
+name: Release
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, closed]
+    branches: [main]
+
+permissions: {}
+
+# A run is never cancelled, because it may be halfway through a publication.
+concurrency:
+  group: release-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Comments on the PR which versions its merge will publish.
+  plan:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps: &steps
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Pin the terraform-docs that the releaser downloads
+        id: terraform-docs
+        run: |
+          mise-tasks/ci/terraform-docs "$RUNNER_TEMP/bin" | tee -a "$GITHUB_OUTPUT"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+      # The event tells it what to do: plan on an open PR, publish on a merged one.
+      - uses: techpivot/terraform-module-releaser@v2.4.0
+        with:
+          # Only the commits that touch a module decide its version.
+          semver-mode: conventional-commits
+          analyze-pr-title: "false"
+          default-first-tag: v1.0.0
+          # Defaults to true, which deletes the tags and releases of a removed module.
+          delete-legacy-tags: "false"
+          # Left out of the tags, which are aws/<module>/vX.Y.Z. A commit counts for a
+          # module only if it touches files below it.
+          modules-directory: modules
+          # Any other directory with a .tf file, such as an example, would become a module.
+          module-path-ignore: "!modules/aws/*"
+          # What stays out of a tag does not make a version. The last two are dotfiles
+          # and hidden directories, which the other patterns do not match.
+          module-asset-exclude-patterns: "examples/**,tests/**,.*,**/.*/**"
+          module-change-exclude-patterns: "examples/**,tests/**,.*,**/.*/**"
+          terraform-docs-version: ${{ steps.terraform-docs.outputs.version }}
+          hide-no-changes-pr-comment: "true"
+
+  # Publishes the tag and the release of each changed module, and then the Wiki.
+  publish:
+    if: github.event.pull_request.merged
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps: *steps
