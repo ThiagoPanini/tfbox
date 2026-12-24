@@ -21,7 +21,7 @@ def git(*arguments):
 def modules_touched(commit):
     # Without --no-renames, a file moved out of a module would not count for it.
     paths = git("diff-tree", "-r", "-z", "--no-commit-id", "--name-only", "--no-renames", commit).split("\0")
-    return sorted({path.split("/")[1] for path in paths if re.match(r"aws/[^/]+/", path)})
+    return sorted({path.split("/")[2] for path in paths if re.match(r"modules/aws/[^/]+/", path)})
 
 
 if git("rev-parse", "--is-shallow-repository").strip() == "true":
@@ -46,7 +46,7 @@ for commit, subject in commits:
     if len(modules) > 1:
         problem = f"touches {len(modules)} modules ({', '.join(modules)}): make one commit for each"
     elif modules and (not scope or scope[1] != modules[0]):
-        problem = f'touches aws/{modules[0]}: the scope must be "{modules[0]}"'
+        problem = f'touches modules/aws/{modules[0]}: the scope must be "{modules[0]}"'
     else:
         continue
     problems.append(f'{commit[:7]} "{subject}" {problem}')

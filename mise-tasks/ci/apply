@@ -7,11 +7,11 @@
 # deletes the rest.
 set -euo pipefail
 
-module=${1:?module directory, such as aws/sqs-queue}
+module=${1:?module directory, such as modules/aws/sqs-queue}
 : "${GITHUB_RUN_NUMBER:?is not set: only the CI applies a module}"
 
 # With the module in it, the modules can be applied at the same time.
-export TF_VAR_name_prefix=tfbox-test-$GITHUB_RUN_NUMBER-${module#aws/}-
+export TF_VAR_name_prefix=tfbox-test-$GITHUB_RUN_NUMBER-${module#modules/aws/}-
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

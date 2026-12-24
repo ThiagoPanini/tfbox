@@ -43,8 +43,11 @@ jobs:
           default-first-tag: v1.0.0
           # Defaults to true, which deletes the tags and releases of a removed module.
           delete-legacy-tags: "false"
+          # Left out of the tags, which are aws/<module>/vX.Y.Z. A commit counts for a
+          # module only if it touches files below it.
+          modules-directory: modules
           # Any other directory with a .tf file, such as an example, would become a module.
-          module-path-ignore: "!aws/*"
+          module-path-ignore: "!modules/aws/*"
           # What stays out of a tag does not make a version. The last two are dotfiles
           # and hidden directories, which the other patterns do not match.
           module-asset-exclude-patterns: "examples/**,tests/**,.*,**/.*/**"

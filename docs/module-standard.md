@@ -1,17 +1,17 @@
 # Padrão de módulo
 
-Todo módulo sob `aws/` segue estas dez regras. O módulo está pronto quando o gate fica verde nas duas versões do Terraform e as partes marcadas como **revisão** foram conferidas:
+Todo módulo sob `modules/aws/` segue estas dez regras. O módulo está pronto quando o gate fica verde nas duas versões do Terraform e as partes marcadas como **revisão** foram conferidas:
 
 ```bash
-mise run check aws/<módulo>                  # Terraform atual
-MISE_ENV=tfmin mise run check aws/<módulo>   # Terraform mínimo
+mise run check modules/aws/<módulo>                  # Terraform atual
+MISE_ENV=tfmin mise run check modules/aws/<módulo>   # Terraform mínimo
 ```
 
-Cada regra termina com quem a cobra. O módulo de referência é [`aws/sqs-queue`](../aws/sqs-queue): copie a [forma dele](#módulo-de-referência). `tests/gate/module` só existe para provar os checks.
+Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/sqs-queue`](../modules/aws/sqs-queue): copie a [forma dele](#módulo-de-referência). `tests/gate/module` só existe para provar os checks.
 
 ## Regras
 
-1. **Estrutura.** Cada módulo vive em `aws/<módulo>/`, sem README:
+1. **Estrutura.** Cada módulo vive em `modules/aws/<módulo>/`, sem README:
 
    ```text
    main.tf  variables.tf  outputs.tf  versions.tf
@@ -39,7 +39,7 @@ Cada regra termina com quem a cobra. O módulo de referência é [`aws/sqs-queue
 6. **Sub-recurso opcional é um objeto.** Uma única variável do tipo `object`, que vale `null` quando o sub-recurso está desligado. Não há booleano `create_*` com uma família de variáveis prefixadas.
    Cobrado por revisão.
 
-7. **Nada é gravado no disco de quem chama.** O módulo pode ler arquivos de quem o chama. Shell só é permitido quando construir um artefato é o propósito do módulo, o que hoje vale só para `aws/lambda-layer`: nesse caso usa-se `terraform_data`, o comentário de abertura documenta o que a máquina precisa ter e o teste de integração prova a idempotência.
+7. **Nada é gravado no disco de quem chama.** O módulo pode ler arquivos de quem o chama. Shell só é permitido quando construir um artefato é o propósito do módulo, o que hoje vale só para `modules/aws/lambda-layer`: nesse caso usa-se `terraform_data`, o comentário de abertura documenta o que a máquina precisa ter e o teste de integração prova a idempotência.
    O shell é cobrado por `check:standard`. Os providers que gravam arquivos ou executam comandos (`local`, `null`, `external`) não estão disponíveis, o que é cobrado por `check:unit`. O resto, por revisão.
 
 8. **Nome e tags passam sem transformação.** A convenção de nomes é de quem consome. Só se acrescenta o sufixo que a AWS exige, como `.fifo`. Todo nome que o módulo deriva começa com o nome do recurso principal (`<nome>-trigger`, nunca `trigger-<nome>`), e o teste unitário confere isso com `startswith`: o [papel de teste](aws-test-role.md#regras-para-exemplos-e-testes) nega o que foge do prefixo.
@@ -55,7 +55,7 @@ Declaração sem uso, provider usado e não declarado e formatação fora do pad
 
 ## Módulo de referência
 
-O que `aws/sqs-queue` resolve e nenhum check cobra:
+O que `modules/aws/sqs-queue` resolve e nenhum check cobra:
 
 - **`null` tem um só sentido.** Num objeto opcional, é "desligado". Nas outras variáveis com default, `nullable = false` faz o `null` de quem repassa variáveis cair no default, e não no default da AWS.
 - **Desligar um default seguro é um atributo com nome** (`encryption = { enabled = false }`), nunca um `null`, que poderia vir de um descuido.

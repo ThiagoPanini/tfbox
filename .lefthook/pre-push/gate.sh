@@ -35,8 +35,8 @@ for tip in "${!tips[@]}"; do
 
   # A merge only counts for what was changed while making it: the commits it
   # brings are either listed on their own or already on the remote.
-  touched=$(git log --format= --name-only --diff-merges=remerge "${new_commits[@]}" -- aws/)
-  touched=$(cut -d/ -f1,2 <<<"$touched" | sort -u)
+  touched=$(git log --format= --name-only --diff-merges=remerge "${new_commits[@]}" -- modules/aws/)
+  touched=$(cut -d/ -f1-3 <<<"$touched" | sort -u)
   modules=()
   while IFS= read -r module; do
     # Skips a module that these commits remove.

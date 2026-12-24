@@ -1,6 +1,6 @@
 # tfbox
 
-Biblioteca de módulos Terraform para AWS. Cada diretório sob `aws/` é um **módulo**, com versão própria. O resto é o **arnês**, que existe para verificar, entregar e publicar os módulos.
+Biblioteca de módulos Terraform para AWS. Cada diretório sob `modules/aws/` é um **módulo**, com versão própria. O resto é o **arnês**, que existe para verificar, entregar e publicar os módulos.
 
 ## Preparação
 
@@ -10,7 +10,7 @@ Num clone ou worktree novo, antes de tudo:
 mise run setup
 ```
 
-O pré-requisito é o [mise](https://mise.jdx.dev), em Linux x64: ele instala as ferramentas nas versões fixadas, os providers e os hooks de git. Fora das tarefas, chame as ferramentas por ele: `mise exec -- terraform fmt -recursive aws/<módulo>`.
+O pré-requisito é o [mise](https://mise.jdx.dev), em Linux x64: ele instala as ferramentas nas versões fixadas, os providers e os hooks de git. Fora das tarefas, chame as ferramentas por ele: `mise exec -- terraform fmt -recursive modules/aws/<módulo>`.
 
 ## Gate
 
@@ -18,8 +18,8 @@ O trabalho está pronto quando o gate fica verde para o que você mudou.
 
 ```bash
 # um módulo: no Terraform atual e no mínimo
-mise run check aws/<módulo>
-MISE_ENV=tfmin mise run check aws/<módulo>
+mise run check modules/aws/<módulo>
+MISE_ENV=tfmin mise run check modules/aws/<módulo>
 
 # o arnês: o repositório inteiro e a prova de que cada check acusa
 mise run check

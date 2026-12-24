@@ -7,7 +7,7 @@ Biblioteca de módulos Terraform para AWS, com o arnês que os verifica, entrega
 ### Módulos
 
 **Módulo**:
-Um diretório sob `aws/` que entrega um recurso principal da AWS e é versionado de forma independente.
+Um diretório sob `modules/aws/` que entrega um recurso principal da AWS e é versionado de forma independente.
 _Evite_: componente, pacote
 
 **Módulo de referência**:

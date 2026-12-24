@@ -38,7 +38,7 @@ repo=$work/start
 git init --quiet --initial-branch=main "$repo"
 cp cog.toml "$repo"
 commit "start" docs/guide.md mise-tasks/check/unit
-commit "adds two modules" aws/alpha/main.tf aws/beta/main.tf
+commit "adds two modules" modules/aws/alpha/main.tf modules/aws/beta/main.tf
 in_repo update-ref refs/remotes/origin/main main
 in_repo switch --quiet --create feature/work
 
@@ -72,7 +72,7 @@ expect passes "no commits to check" check/commits
 
 new_case "conventional messages"
 commit "chore: changes the harness" mise-tasks/check/unit
-commit "feat(alpha)!: changes a module" aws/alpha/main.tf aws/alpha/examples/basic/main.tf
+commit "feat(alpha)!: changes a module" modules/aws/alpha/main.tf modules/aws/alpha/examples/basic/main.tf
 expect passes "commits to check: 2" check/commits
 
 new_case "update made by Renovate"
@@ -86,30 +86,30 @@ commit "chore: changes it again" mise-tasks/check/unit
 expect fails "changes the harness" check/commits
 
 new_case "two modules in one commit"
-commit "feat(alpha): changes two modules" aws/alpha/main.tf aws/beta/main.tf
+commit "feat(alpha): changes two modules" modules/aws/alpha/main.tf modules/aws/beta/main.tf
 expect fails "touches 2 modules (alpha, beta)" check/commits
 
 new_case "module commit without a scope"
-commit "feat: changes a module" aws/alpha/main.tf
+commit "feat: changes a module" modules/aws/alpha/main.tf
 expect fails 'the scope must be "alpha"' check/commits
 
 new_case "module commit with the scope of another"
-commit "feat(beta): changes a module" aws/alpha/main.tf
+commit "feat(beta): changes a module" modules/aws/alpha/main.tf
 expect fails 'the scope must be "alpha"' check/commits
 
 new_case "file moved between modules"
-in_repo mv aws/alpha/main.tf aws/beta/moved.tf
+in_repo mv modules/aws/alpha/main.tf modules/aws/beta/moved.tf
 in_repo commit --quiet --message "refactor(beta): moves a file"
 expect fails "touches 2 modules (alpha, beta)" check/commits
 
 new_case "module touched only through a non-ASCII path"
-commit "chore: changes a module" aws/alpha/políticas/fila.json
+commit "chore: changes a module" modules/aws/alpha/políticas/fila.json
 expect fails 'the scope must be "alpha"' check/commits
 
 new_case "branch with main merged into it"
-commit "feat(alpha): changes a module" aws/alpha/main.tf
+commit "feat(alpha): changes a module" modules/aws/alpha/main.tf
 in_repo switch --quiet --create main-ahead origin/main
-commit "changes both modules on main" aws/alpha/outputs.tf aws/beta/outputs.tf
+commit "changes both modules on main" modules/aws/alpha/outputs.tf modules/aws/beta/outputs.tf
 in_repo update-ref refs/remotes/origin/main main-ahead
 in_repo switch --quiet feature/work
 in_repo merge --quiet --no-ff --message "Merge main and touch both modules" main-ahead
@@ -118,7 +118,7 @@ expect passes "commits to check: 1" check/commits
 new_case "commit brought by a merge"
 in_repo switch --quiet --create side
 commit "changes the harness on the side" mise-tasks/check/unit
-commit "feat: changes a module on the side" aws/alpha/main.tf
+commit "feat: changes a module on the side" modules/aws/alpha/main.tf
 in_repo switch --quiet feature/work
 in_repo merge --quiet --no-ff --message "Merge branch 'side'" side
 expect fails "changes the harness on the side" check/commits
@@ -129,7 +129,7 @@ commit "Merge branch 'side'" mise-tasks/check/unit
 expect fails "Merge branch 'side'" check/commits
 
 new_case "shallow clone"
-commit "feat(alpha): changes a module" aws/alpha/main.tf
+commit "feat(alpha): changes a module" modules/aws/alpha/main.tf
 in_repo rev-parse HEAD >"$repo/.git/shallow"
 expect fails "fetch the full history first" check/commits
 
@@ -143,8 +143,8 @@ new_case "first push of a branch without commits"
 expect passes $'harness=false\nmodules=[]' ci/changes
 
 new_case "one module"
-commit "feat(alpha): changes a module" aws/alpha/tests/unit.tftest.hcl
-expect passes $'harness=false\nmodules=["aws/alpha"]' ci/changes
+commit "feat(alpha): changes a module" modules/aws/alpha/tests/unit.tftest.hcl
+expect passes $'harness=false\nmodules=["modules/aws/alpha"]' ci/changes
 
 new_case "documentation only"
 commit "docs: changes the documentation" docs/guide.md README.md LICENSE infra/test-role/template.yaml
@@ -152,31 +152,31 @@ expect passes $'harness=false\nmodules=[]' ci/changes
 
 new_case "shared configuration"
 commit "chore: changes the harness" mise-tasks/check/unit
-expect passes $'harness=true\nmodules=["aws/alpha", "aws/beta"]' ci/changes
+expect passes $'harness=true\nmodules=["modules/aws/alpha", "modules/aws/beta"]' ci/changes
 
 new_case "path that no rule knows"
 commit "chore: adds a file" .new-tool.yml
-expect passes $'harness=true\nmodules=["aws/alpha", "aws/beta"]' ci/changes
+expect passes $'harness=true\nmodules=["modules/aws/alpha", "modules/aws/beta"]' ci/changes
 
 new_case "removed module"
-in_repo rm --quiet -r aws/alpha
+in_repo rm --quiet -r modules/aws/alpha
 in_repo commit --quiet --message "feat(alpha)!: removes the module"
 expect passes $'harness=false\nmodules=[]' ci/changes
 commit "chore: changes the harness" mise-tasks/check/unit
-expect passes $'harness=true\nmodules=["aws/beta"]' ci/changes
+expect passes $'harness=true\nmodules=["modules/aws/beta"]' ci/changes
 
 new_case "file taken from a module"
-in_repo mv aws/alpha/main.tf aws/beta/moved.tf
-commit "feat: moves a file" aws/alpha/versions.tf
-expect passes $'harness=false\nmodules=["aws/alpha", "aws/beta"]' ci/changes
+in_repo mv modules/aws/alpha/main.tf modules/aws/beta/moved.tf
+commit "feat: moves a file" modules/aws/alpha/versions.tf
+expect passes $'harness=false\nmodules=["modules/aws/alpha", "modules/aws/beta"]' ci/changes
 
 new_case "main ahead of the branch"
-commit "feat(alpha): changes a module" aws/alpha/main.tf
+commit "feat(alpha): changes a module" modules/aws/alpha/main.tf
 in_repo switch --quiet --create main-ahead origin/main
-commit "feat(beta): changes another module on main" aws/beta/main.tf
+commit "feat(beta): changes another module on main" modules/aws/beta/main.tf
 in_repo update-ref refs/remotes/origin/main main-ahead
 in_repo switch --quiet feature/work
-expect passes $'harness=false\nmodules=["aws/alpha"]' ci/changes
+expect passes $'harness=false\nmodules=["modules/aws/alpha"]' ci/changes
 
 new_case "comparison without a base"
 in_repo update-ref -d refs/remotes/origin/main
@@ -206,7 +206,7 @@ JSON
 }
 
 new_case "every job succeeded"
-needs '[\"aws/alpha\"]' true success success success success success '[\"aws/alpha\"]'
+needs '[\"modules/aws/alpha\"]' true success success success success success '[\"modules/aws/alpha\"]'
 expect passes "modules: success" ci/verdict
 
 new_case "nothing to check in the harness or in a module"
@@ -214,19 +214,19 @@ needs '[]' false success success skipped skipped skipped
 expect passes "modules: skipped" ci/verdict
 
 new_case "failed job"
-needs '[\"aws/alpha\"]' false success success skipped failure success '[]'
+needs '[\"modules/aws/alpha\"]' false success success skipped failure success '[]'
 expect fails "modules: failure" ci/verdict
 
 new_case "cancelled job"
-needs '[\"aws/alpha\"]' false success cancelled skipped success success '[\"aws/alpha\"]'
+needs '[\"modules/aws/alpha\"]' false success cancelled skipped success success '[\"modules/aws/alpha\"]'
 expect fails "repository: cancelled" ci/verdict
 
 new_case "changed module that was not checked"
-needs '[\"aws/alpha\"]' false success success skipped skipped success '[\"aws/alpha\"]'
+needs '[\"modules/aws/alpha\"]' false success success skipped skipped success '[\"modules/aws/alpha\"]'
 expect fails "modules: skipped, but it had to run" ci/verdict
 
 new_case "changed harness that was not checked"
-needs '[\"aws/alpha\"]' true success success skipped success success '[\"aws/alpha\"]'
+needs '[\"modules/aws/alpha\"]' true success success skipped success success '[\"modules/aws/alpha\"]'
 expect fails "harness: skipped, but it had to run" ci/verdict
 
 new_case "failed detection"
@@ -239,21 +239,21 @@ needs '[]' false success skipped skipped skipped skipped
 expect fails "repository: skipped, but it had to run" ci/verdict
 
 new_case "failed apply"
-needs '[\"aws/alpha\"]' false success success skipped success failure '[\"aws/alpha\"]'
+needs '[\"modules/aws/alpha\"]' false success success skipped success failure '[\"modules/aws/alpha\"]'
 expect fails "apply: failure" ci/verdict
 
 new_case "changed module that was not applied"
-needs '[\"aws/alpha\"]' false success success skipped success skipped
+needs '[\"modules/aws/alpha\"]' false success success skipped success skipped
 expect fails "apply: skipped, but it had to run" ci/verdict
 
 new_case "apply that left a changed module out"
-needs '[\"aws/alpha\", \"aws/beta\"]' false success success skipped success success '[\"aws/beta\"]'
-expect fails "apply: left out aws/alpha" ci/verdict
+needs '[\"modules/aws/alpha\", \"modules/aws/beta\"]' false success success skipped success success '[\"modules/aws/beta\"]'
+expect fails "apply: left out modules/aws/alpha" ci/verdict
 
 new_case "branch of Renovate, which gets no credentials"
-needs '[\"aws/alpha\"]' true success success success success skipped
+needs '[\"modules/aws/alpha\"]' true success success success success skipped
 GITHUB_REF_NAME=renovate/terraform-1.x expect passes "apply: skipped" ci/verdict
-needs '[\"aws/alpha\"]' true success success success failure skipped
+needs '[\"modules/aws/alpha\"]' true success success success failure skipped
 GITHUB_REF_NAME=renovate/terraform-1.x expect fails "modules: failure" ci/verdict
 
 # --- ci:terraform-docs ---
@@ -340,9 +340,9 @@ ACTIONS_ID_TOKEN_REQUEST_URL='' expect fails "ACTIONS_ID_TOKEN_REQUEST_URL" ci/s
 
 # --- ci:approved ---
 
-export GITHUB_REPOSITORY=owner/repo GITHUB_RUN_ID=51 MODULES='["aws/alpha", "aws/beta"]'
+export GITHUB_REPOSITORY=owner/repo GITHUB_RUN_ID=51 MODULES='["modules/aws/alpha", "modules/aws/beta"]'
 
-# The jobs of the run, from arguments such as "success 1 aws/alpha (terraform current)".
+# The jobs of the run, from arguments such as "success 1 modules/aws/alpha (terraform current)".
 jobs() {
   local job conclusion attempt title
   JOBS=$(
@@ -355,17 +355,17 @@ jobs() {
 }
 
 new_case "module that fails in one of the versions of Terraform"
-jobs "success 1 changes" "success 1 aws/alpha (terraform minimum)" "success 1 aws/alpha (terraform current)" \
-  "success 1 aws/beta (terraform minimum)" "failure 1 aws/beta (terraform current)"
-expect passes 'modules=["aws/alpha"]' ci/approved
+jobs "success 1 changes" "success 1 modules/aws/alpha (terraform minimum)" "success 1 modules/aws/alpha (terraform current)" \
+  "success 1 modules/aws/beta (terraform minimum)" "failure 1 modules/aws/beta (terraform current)"
+expect passes 'modules=["modules/aws/alpha"]' ci/approved
 
 new_case "module that passes when its job is run again"
-jobs "success 2 aws/alpha (terraform current)" "success 1 aws/alpha (terraform minimum)" \
-  "failure 1 aws/alpha (terraform current)" "cancelled 1 aws/beta (terraform current)"
-expect passes 'modules=["aws/alpha"]' ci/approved
+jobs "success 2 modules/aws/alpha (terraform current)" "success 1 modules/aws/alpha (terraform minimum)" \
+  "failure 1 modules/aws/alpha (terraform current)" "cancelled 1 modules/aws/beta (terraform current)"
+expect passes 'modules=["modules/aws/alpha"]' ci/approved
 
 new_case "module that no job checked"
-jobs "success 1 changes" "success 1 aws/alpha-two (terraform current)"
+jobs "success 1 changes" "success 1 modules/aws/alpha-two (terraform current)"
 expect passes 'modules=[]' ci/approved
 
 new_case "listing of jobs that fails"
@@ -376,8 +376,8 @@ GITHUB_RUN_ID=52 expect fails "" ci/approved
 # Starts a case with a complete module and an empty account.
 new_apply_case() {
   new_case "$1"
-  commit "feat(alpha): completes the module" aws/alpha/tests/integration.tftest.hcl \
-    aws/alpha/examples/basic/main.tf aws/alpha/examples/complete/main.tf
+  commit "feat(alpha): completes the module" modules/aws/alpha/tests/integration.tftest.hcl \
+    modules/aws/alpha/examples/basic/main.tf modules/aws/alpha/examples/complete/main.tf
   export FAKE_RESOURCES=$work/resources
   rm -rf "$FAKE_RESOURCES" "$FAKE_RESOURCES.created"
   mkdir "$FAKE_RESOURCES"
@@ -398,30 +398,30 @@ expect_resources() {
 }
 
 new_apply_case "module that applies"
-expect passes "[integration] Success! 3 passed" ci/apply aws/alpha
+expect passes "[integration] Success! 3 passed" ci/apply modules/aws/alpha
 expect_resources ""
 
 new_apply_case "example that the second plan would change"
-BREAK="plan complete" expect fails "[complete] Plan: 0 to add, 1 to change" ci/apply aws/alpha
+BREAK="plan complete" expect fails "[complete] Plan: 0 to add, 1 to change" ci/apply modules/aws/alpha
 expect_resources ""
 
 new_apply_case "example that fails halfway"
-BREAK="apply basic" expect fails "[basic] Error: broken apply" ci/apply aws/alpha
+BREAK="apply basic" expect fails "[basic] Error: broken apply" ci/apply modules/aws/alpha
 expect_resources ""
 
 new_apply_case "example that is not destroyed"
-BREAK="destroy basic" expect fails "[basic] Error: broken destroy" ci/apply aws/alpha
+BREAK="destroy basic" expect fails "[basic] Error: broken destroy" ci/apply modules/aws/alpha
 expect_resources "tfbox-test-7-alpha-basic"
 
 new_apply_case "integration test that fails"
-BREAK="test alpha" expect fails "[integration] Error: broken test" ci/apply aws/alpha
+BREAK="test alpha" expect fails "[integration] Error: broken test" ci/apply modules/aws/alpha
 expect_resources ""
 
 new_apply_case "integration test that does not run"
-BREAK="find tests" expect fails "no integration test ran" ci/apply aws/alpha
+BREAK="find tests" expect fails "no integration test ran" ci/apply modules/aws/alpha
 
 new_apply_case "apply outside the CI"
-GITHUB_RUN_NUMBER='' expect fails "only the CI" ci/apply aws/alpha
+GITHUB_RUN_NUMBER='' expect fails "only the CI" ci/apply modules/aws/alpha
 
 # --- ci:sweep ---
 

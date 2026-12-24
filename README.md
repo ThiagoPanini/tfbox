@@ -29,6 +29,6 @@ module "orders_queue" {
 }
 ```
 
-O `ref` é a tag da versão, sempre no formato `aws/<módulo>/vX.Y.Z`. Ela contém só aquele módulo, então o `source` não leva subdiretório (`//aws/sqs-queue`). As versões publicadas estão nos [releases](https://github.com/ThiagoPanini/tfbox/releases).
+O `ref` é a tag da versão, sempre no formato `aws/<módulo>/vX.Y.Z`. Ela contém só aquele módulo, então o `source` não leva subdiretório (`//modules/aws/sqs-queue`). As versões publicadas estão nos [releases](https://github.com/ThiagoPanini/tfbox/releases).
 
 Os módulos exigem Terraform 1.15 ou mais novo. A versão mínima do provider AWS, sempre da 6 em diante, está na página de cada um.
