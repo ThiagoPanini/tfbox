@@ -76,6 +76,8 @@ Toda execução que aplica algum módulo termina com a limpeza, mesmo se falhar 
 
 Para uma fila, basta que a AWS aceite a exclusão, que não tem volta: o SQS pode listar a fila apagada por mais um minuto, e a limpeza não espera por isso.
 
+Um cluster ECS com status inativo conta como apagado: a AWS pode continuar a devolvê-lo, e não documenta por quanto tempo. Em qualquer outro status, ele ainda é sobra.
+
 Uma execução que não aplica nada não toca a AWS, nem para limpar. Para limpar à mão, com a branch de trabalho no remoto, que é a única que recebe credenciais:
 
 ```bash
