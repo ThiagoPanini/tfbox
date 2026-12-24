@@ -26,11 +26,6 @@ run "creates_only_an_encrypted_standard_topic_by_default" {
     condition     = length(aws_sns_topic_subscription.this) == 0
     error_message = "No subscription is expected by default."
   }
-
-  assert {
-    condition     = length(aws_sns_topic_data_protection_policy.this) == 0
-    error_message = "No data protection policy is expected by default."
-  }
 }
 
 run "applies_the_display_name_and_the_tags" {
@@ -213,36 +208,6 @@ run "creates_the_subscriptions" {
   }
 }
 
-run "takes_the_data_protection_policy_as_content" {
-  command = plan
-
-  variables {
-    data_protection_policy = { json = "{\"Name\":\"orders\",\"Version\":\"2021-06-01\",\"Statement\":[]}" }
-  }
-
-  assert {
-    condition = jsondecode(aws_sns_topic_data_protection_policy.this[0].policy) == {
-      Name      = "orders"
-      Version   = "2021-06-01"
-      Statement = []
-    }
-    error_message = "The topic must have the given data protection policy."
-  }
-}
-
-run "takes_the_data_protection_policy_from_a_file" {
-  command = plan
-
-  variables {
-    data_protection_policy = { file = "tests/data-protection-policy.json" }
-  }
-
-  assert {
-    condition     = jsondecode(aws_sns_topic_data_protection_policy.this[0].policy).Statement[0].DataDirection == "Inbound"
-    error_message = "The topic must have the data protection policy written in the file."
-  }
-}
-
 run "rejects_a_kms_key_with_encryption_off" {
   command = plan
 
@@ -343,35 +308,4 @@ run "rejects_a_subscription_of_a_function_to_a_fifo_topic" {
   }
 
   expect_failures = [var.subscriptions]
-}
-
-run "rejects_a_data_protection_policy_given_twice" {
-  command = plan
-
-  variables {
-    data_protection_policy = { json = "{}", file = "tests/data-protection-policy.json" }
-  }
-
-  expect_failures = [var.data_protection_policy]
-}
-
-run "rejects_an_empty_data_protection_policy" {
-  command = plan
-
-  variables {
-    data_protection_policy = {}
-  }
-
-  expect_failures = [var.data_protection_policy]
-}
-
-run "rejects_a_data_protection_policy_on_a_fifo_topic" {
-  command = plan
-
-  variables {
-    fifo                   = {}
-    data_protection_policy = { file = "tests/data-protection-policy.json" }
-  }
-
-  expect_failures = [var.data_protection_policy]
 }

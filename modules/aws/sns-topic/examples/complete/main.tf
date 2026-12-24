@@ -74,27 +74,3 @@ data "aws_iam_policy_document" "topic_delivery" {
     }
   }
 }
-
-# A topic of its own because SNS refuses a data protection policy on a FIFO topic.
-# trivy:ignore:AWS-0136 -- a customer managed key would have to exist in the account beforehand
-module "protected_topic" {
-  source = "../../"
-
-  name = "${var.name_prefix}complete-protected"
-
-  data_protection_policy = {
-    json = jsonencode({
-      Name    = "no-email-addresses"
-      Version = "2021-06-01"
-      Statement = [
-        {
-          Sid            = "deny-email-addresses"
-          DataDirection  = "Inbound"
-          Principal      = ["*"]
-          DataIdentifier = ["arn:aws:dataprotection::aws:data-identifier/EmailAddress"]
-          Operation      = { Deny = {} }
-        }
-      ]
-    })
-  }
-}

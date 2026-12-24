@@ -115,30 +115,6 @@ variable "subscriptions" {
   }
 }
 
-variable "data_protection_policy" {
-  description = <<-EOT
-    Data protection policy of the topic, or null to have none. It requires a standard topic. Set exactly one attribute.
-
-    - `json`: policy document.
-    - `file`: path of a file with the policy document.
-  EOT
-  type = object({
-    json = optional(string)
-    file = optional(string)
-  })
-  default = null
-
-  validation {
-    condition     = var.data_protection_policy == null ? true : (var.data_protection_policy.json == null) != (var.data_protection_policy.file == null)
-    error_message = "data_protection_policy must have either json or file. To have no data protection policy, set data_protection_policy to null."
-  }
-
-  validation {
-    condition     = var.data_protection_policy == null || var.fifo == null
-    error_message = "data_protection_policy requires a standard topic. Remove it, or leave fifo out."
-  }
-}
-
 variable "tags" {
   description = "Tags of the topic."
   type        = map(string)
