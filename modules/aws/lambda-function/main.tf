@@ -24,6 +24,8 @@ data "archive_file" "package" {
   output_file_mode = "0755"
 
   # Any project already ignores .terraform, even one with a local copy of this module.
+  # Under path.root, functions of the same name, in two accounts or two regions, would
+  # share the file. Terraform gives each call of a module from Git its own path.module.
   output_path = "${path.module}/.terraform/package/${var.name}.zip"
 }
 

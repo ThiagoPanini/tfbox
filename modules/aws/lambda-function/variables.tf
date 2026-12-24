@@ -125,6 +125,11 @@ variable "layers" {
   type        = list(string)
   default     = []
   nullable    = false
+
+  validation {
+    condition     = length(var.layers) <= 5
+    error_message = "layers must have at most 5 layer versions."
+  }
 }
 
 variable "environment_variables" {
@@ -145,7 +150,7 @@ variable "log_retention_in_days" {
       [0, 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653],
       var.log_retention_in_days
     )
-    error_message = "log_retention_in_days must be one of the periods CloudWatch accepts, such as 7, 14, 30, 90 or 365, or 0 to keep the logs forever."
+    error_message = "log_retention_in_days must be 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653, or 0 to keep the logs forever."
   }
 }
 

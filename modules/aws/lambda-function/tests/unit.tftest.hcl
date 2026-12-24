@@ -109,7 +109,7 @@ run "applies_the_function_settings" {
     architectures = ["arm64"]
     timeout       = 900
     memory_size   = 10240
-    layers        = ["arn:aws:lambda:ca-central-1:123456789012:layer:orders:1"]
+    layers        = [for version in range(1, 6) : "arn:aws:lambda:ca-central-1:123456789012:layer:orders:${version}"]
     environment_variables = {
       TABLE = "orders"
     }
@@ -121,7 +121,8 @@ run "applies_the_function_settings" {
       aws_lambda_function.this.architectures == tolist(["arm64"]) &&
       aws_lambda_function.this.timeout == 900 &&
       aws_lambda_function.this.memory_size == 10240 &&
-      aws_lambda_function.this.layers == tolist(["arn:aws:lambda:ca-central-1:123456789012:layer:orders:1"]) &&
+      length(aws_lambda_function.this.layers) == 5 &&
+      aws_lambda_function.this.layers[4] == "arn:aws:lambda:ca-central-1:123456789012:layer:orders:5" &&
       aws_lambda_function.this.environment[0].variables == tomap({ TABLE = "orders" })
     )
     error_message = "The function must have the given settings, up to the highest value Lambda allows."
@@ -240,11 +241,11 @@ run "every_name_fits_the_prefix_of_the_real_apply" {
   }
 
   variables {
-    name_prefix = "tfbox-test-12345-lambda-function-"
+    name_prefix = "tfbox-test-12345-1-lambda-function-"
   }
 
   assert {
-    condition     = output.name == "tfbox-test-12345-lambda-function-complete"
+    condition     = output.name == "tfbox-test-12345-1-lambda-function-complete"
     error_message = "The names of the example must fit the limits of AWS after the prefix the CI gives."
   }
 }
@@ -338,6 +339,16 @@ run "rejects_too_little_memory" {
   }
 
   expect_failures = [var.memory_size]
+}
+
+run "rejects_a_sixth_layer" {
+  command = plan
+
+  variables {
+    layers = [for version in range(1, 7) : "arn:aws:lambda:ca-central-1:123456789012:layer:orders:${version}"]
+  }
+
+  expect_failures = [var.layers]
 }
 
 run "rejects_a_retention_cloudwatch_does_not_offer" {
