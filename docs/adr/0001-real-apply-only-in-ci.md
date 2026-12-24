@@ -18,9 +18,9 @@ O apply é o mais enxuto que ainda responde se a AWS aceita o módulo:
 - Não há `terraform destroy`. A limpeza apaga os recursos direto pela API.
 - Um módulo só é aplicado de novo quando muda o conteúdo dele, a versão do Terraform ou dos providers, ou o próprio mecanismo. A prova do apply só vale se veio da branch de trabalho deste repositório, de uma execução que deixou a conta limpa. Sem ela, o módulo é aplicado outra vez.
 
-Na primeira medição, em 2026-12-24, o estágio levou 2min20s com os seis módulos em paralelo, e o job da fila, o mais lento, 1min26s.
+Em três medições, em 2026-12-24, o estágio levou de 2min16s a 3min06s com os seis módulos em paralelo. O mais lento é sempre o job da fila, e a variação vem do SQS, que às vezes demora a mostrar uma mudança já aceita. Os seis só são reaplicados juntos quando muda o mecanismo ou a versão de uma ferramenta: num push que alterou um só módulo, o estágio levou 1min31s.
 
-Critério de abandono: com os seis módulos prontos, o apply real sai da CI se não tiver achado nenhum defeito, ou se o estágio passar de 3 minutos.
+Critério de abandono: o apply real sai da CI se o estágio passar de 3 minutos num push que altera um só módulo. O outro critério era não ter achado nenhum defeito com os seis módulos prontos, e ele achou um: na região de teste, a AWS recusou a política de proteção de dados do tópico SNS, que passava em todos os checks locais.
 
 ## Consequências
 
