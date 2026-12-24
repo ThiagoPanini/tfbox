@@ -25,7 +25,11 @@ def run_command(command, *arguments):
     if command == "watch":
         return "every change of the screen"
     if "--log-failed" in arguments:
-        return "".join(f"log of {name}\n" for name in failed)
+        return "".join(
+            f"{name}\tUNKNOWN STEP\t2026-01-01T00:00:00.0000000Z {line}\n"
+            for name in failed
+            for line in ("a line that is not about the failure", f"FAIL in {name}")
+        )
     times = {"startedAt": "2026-01-01T00:00:00Z", "completedAt": "2026-01-01T00:01:02Z"}
     conclusion = "failure" if failed else "success"
     return json.dumps({"conclusion": conclusion, "url": "https://example.com", "jobs": [job | times for job in jobs]})

@@ -72,6 +72,17 @@ expect() {
   fi
 }
 
+# Checks that the last script did not print a text, which may have a * in the middle.
+expect_absent() {
+  local text=$1
+  if [[ $output == *$text* ]]; then
+    echo "FAIL output: $name: it must not print $text: $output" >&2
+    status=1
+  else
+    echo "ok   output: $name: no $text"
+  fi
+}
+
 # --- check:commits ---
 
 new_case "branch without commits"
@@ -534,7 +545,8 @@ expect passes "success    62s  check / aws/alpha" ci/watch
 
 new_pending_case "run that failed"
 jobs 51 "failure 1 check / aws/alpha" "success 1 check / aws/beta" "skipped 1 apply"
-expect fails "log of check / aws/alpha" ci/watch
+expect fails "FAIL in check / aws/alpha" ci/watch
+expect_absent "a line that is not about the failure"
 
 new_pending_case "commit that was not pushed"
 rm "$FAKE_GITHUB/run-51"
@@ -597,17 +609,6 @@ expect_account() {
   else
     echo "FAIL account: $name: expected $expected, found $actual" >&2
     status=1
-  fi
-}
-
-# Checks that the last script did not print a text, which may have a * in the middle.
-expect_absent() {
-  local text=$1
-  if [[ $output == *$text* ]]; then
-    echo "FAIL output: $name: it must not print $text: $output" >&2
-    status=1
-  else
-    echo "ok   output: $name: no $text"
   fi
 }
 
