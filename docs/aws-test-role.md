@@ -37,7 +37,6 @@ O que foge disto recebe `AccessDenied`:
 - Todo nome começa com `tfbox-test-`, inclusive o que o módulo deriva: `<nome>-trigger`, e não `trigger-<nome>`.
 - Roles e políticas não usam `path`.
 - Toda role leva o permissions boundary `tfbox-ci-test-boundary`, cujo ARN a CI entrega em `TF_VAR_permissions_boundary_arn`.
-- A proteção de dados do SNS não grava auditoria em destino nenhum.
 - Só o EventBridge e o SNS recebem permissão para invocar uma função, e o EventBridge só tem como alvo recursos de teste.
 
 ## Pedir uma permissão nova
