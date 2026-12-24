@@ -72,7 +72,9 @@ A política tem o limite de 6144 caracteres do IAM, sem contar espaços.
 
 ## Limpar sobras
 
-Cada execução apaga as sobras das anteriores e o que ela mesma criou. Para limpar à mão, com a branch de trabalho no remoto, que é a única que recebe credenciais:
+Toda execução que aplica algum módulo termina com a limpeza, mesmo se falhar ou for cancelada. Ela apaga o que a execução criou e as sobras de qualquer outra, e reprova se algo restar. Enquanto ela não passa, a execução não vale como prova, e a seguinte aplica os mesmos módulos e limpa de novo.
+
+Uma execução que não aplica nada não toca a AWS, nem para limpar. Para limpar à mão, com a branch de trabalho no remoto, que é a única que recebe credenciais:
 
 ```bash
 gh workflow run apply.yml --ref feature/improving-modules

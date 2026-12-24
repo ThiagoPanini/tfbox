@@ -70,18 +70,20 @@ Nenhum outro arquivo `.tftest.hcl` é aceito, porque o gate não o executaria. O
 
 ## Apply real
 
-Na branch de trabalho, a CI aplica na AWS cada módulo alterado cujo gate passou nas duas versões do Terraform. Ela aplica os dois exemplos ao mesmo tempo, roda em cada um um segundo `plan`, que não pode propor mudança, e destrói tudo.
+Na branch de trabalho, a CI aplica na AWS cada módulo alterado cujo gate passou nas duas versões do Terraform. Ela aplica os dois exemplos ao mesmo tempo e roda em cada um um segundo `plan`, que não pode propor mudança. Depois, a limpeza apaga tudo direto pela API da AWS, sem `terraform destroy`.
+
+**Um módulo só é aplicado de novo quando muda algo que participa do apply**: o conteúdo do diretório dele, a versão do Terraform ou dos providers, ou o próprio mecanismo, que `mise-tasks/ci/pending` lista. O apply que passa deixa uma prova, o artefato `apply-<módulo>-<hash>` da execução da CI, e as execuções seguintes procuram por ela. O artefato expira em 90 dias. Para repetir um apply sem mudar nada, apague-o na página da execução.
 
 Ela entrega três variáveis pelo ambiente:
 
 | Variável | Valor | Quem a usa |
 | --- | --- | --- |
 | `AWS_REGION` | a região dos testes | o provider, que a lê sozinho |
-| `TF_VAR_name_prefix` | `tfbox-test-<número da execução>-<módulo>-` | todo exemplo, no nome de todo recurso |
+| `TF_VAR_name_prefix` | `tfbox-test-<número da execução>-<tentativa>-<módulo>-` | todo exemplo, no nome de todo recurso |
 | `TF_VAR_permissions_boundary_arn` | o ARN do permissions boundary | só o exemplo que cria role, com `default = null` |
 
 - **O exemplo declara só as variáveis que usa.** O Terraform ignora as outras. Que a região não aparece no exemplo é cobrado por `check:standard`.
-- **Sobram 31 caracteres para o nome** depois do prefixo, numa execução de número com cinco dígitos e contando os sufixos do módulo (`-trigger`, `-dlq.fifo`). É a folga da função, da role e da regra do EventBridge em `lambda-function`, que a AWS limita a 64. A role tem 38 em `iam-role`, e a fila tem 53 em `sqs-queue`.
+- **Sobram 29 caracteres para o nome** depois do prefixo, numa execução de número com cinco dígitos, com menos de dez tentativas, e contando os sufixos do módulo (`-trigger`, `-dlq.fifo`). É a folga da função, da role e da regra do EventBridge em `lambda-function`, que a AWS limita a 64. A role tem 36 em `iam-role`, e a fila tem 51 em `sqs-queue`.
 - **O segundo `plan` é o de uma máquina limpa**: tem o state, mas nada do que o `apply` gravou no diretório do módulo, no do exemplo ou no temporário (`TMPDIR`). Um módulo que constrói um artefato local passa por ele se o `plan` não depende de o artefato existir.
 
 O que o papel de teste permite está em [`aws-test-role.md`](aws-test-role.md#regras-para-exemplos-e-testes).

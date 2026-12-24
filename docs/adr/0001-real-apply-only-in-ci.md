@@ -4,14 +4,26 @@
 
 Teste com provider simulado não revela o que só a API da AWS recusa, então um módulo precisa de apply real antes do merge. Quem implementa é um agente de IA na máquina do mantenedor: uma credencial permanente ali daria a ele como agir na conta a qualquer momento, sem que o mantenedor soubesse.
 
+O apply real também custa tempo de entrega. O primeiro da fila SQS levou 9min26s, dos quais 68% foram `terraform destroy`: o provider confere cada fila apagada por pelo menos 45 segundos, e isso não se configura.
+
 ## Decisão
 
 O apply real acontece somente na CI, com o papel de teste assumido por OIDC. Não há chave de longa duração em lugar nenhum.
 
 Da máquina, o agente só opera a conta para reaplicar o papel de teste ou a pedido do mantenedor, com uma sessão temporária que o mantenedor abre (`aws login`) e que expira em até 12 horas.
 
+O apply é o mais enxuto que ainda responde se a AWS aceita o módulo:
+
+- Cada exemplo é aplicado uma vez, e um segundo `plan`, feito como em outra máquina, precisa sair vazio.
+- Não há `terraform destroy`. A limpeza apaga os recursos direto pela API.
+- Um módulo só é aplicado de novo quando muda o conteúdo dele, a versão do Terraform ou dos providers, ou o próprio mecanismo. A prova do apply só vale se veio da branch de trabalho deste repositório, de uma execução que deixou a conta limpa. Sem ela, o módulo é aplicado outra vez.
+
+Critério de abandono: com os seis módulos prontos, o apply real sai da CI se não tiver achado nenhum defeito, ou se o estágio passar de 3 minutos.
+
 ## Consequências
 
+- Que o `terraform destroy` funciona não é provado: um módulo que a AWS cria e o Terraform não consegue destruir passa.
+- Se uma execução deixa sobras e a seguinte volta os módulos a um conteúdo já provado, nada é aplicado, e as sobras ficam na conta até o próximo apply ou a [limpeza à mão](../aws-test-role.md#limpar-sobras).
 - O que só a AWS recusa aparece depois do push. Na máquina, o retorno vem do gate, que dispensa credencial.
 - Uma permissão que falte ao papel custa um login do mantenedor: o agente corrige o template e o reaplica ([`docs/aws-test-role.md`](../aws-test-role.md)).
 - Enquanto a sessão está aberta, o agente pode o que o usuário do mantenedor pode. O que limita isso é a regra do `AGENTS.md`, e não o IAM.
