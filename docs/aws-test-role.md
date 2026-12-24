@@ -65,7 +65,7 @@ A política tem o limite de 6144 caracteres do IAM, sem contar espaços.
 
 - Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch Logs, EventBridge, ECS e IAM.
 - Não chama as APIs que leem mensagens, itens de tabela ou eventos de log, nem as que invocam função. Não cria chave KMS.
-- No ECS, só cria, altera e apaga clusters. Não executa contêiner: não cria serviço, não registra task definition, não roda task nem abre sessão num contêiner.
+- No ECS, só age sobre clusters de teste, e não executa contêiner: não cria serviço, não registra task definition, não roda task nem abre sessão num contêiner.
 - Toda role que ele cria leva o boundary, que ele não consegue remover. A exceção é a service-linked role do ECS, a única desse tipo que ele pode criar: as permissões dela são fixadas pela AWS, e só o ECS a assume. Só passa roles de teste, e só ao Lambda.
 - Não altera a si mesmo, a própria política nem o boundary.
 - Só é assumido por este repositório, pelo environment `aws-test`, que só aceita a branch `feature/improving-modules`.
