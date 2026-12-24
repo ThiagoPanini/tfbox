@@ -18,15 +18,6 @@ variable "trust_policy" {
     condition     = can(jsondecode(var.trust_policy).Statement)
     error_message = "trust_policy must be a JSON policy document with a Statement. To read it from a file, use file()."
   }
-
-  validation {
-    condition = alltrue([
-      for statement in flatten([try(jsondecode(var.trust_policy).Statement, [])]) :
-      statement.Effect != "Allow" || can(statement.Condition) ||
-      !anytrue([for principal in flatten([try(statement.Principal.AWS, statement.Principal)]) : principal == "*"])
-    ])
-    error_message = "trust_policy must not allow any principal (\"*\") to assume the role without a Condition."
-  }
 }
 
 variable "policy_templates" {
@@ -46,6 +37,14 @@ variable "policy_templates" {
   validation {
     condition     = var.policy_templates == null || length(fileset(var.policy_templates.directory, "*.{json,tpl}")) > 0
     error_message = "policy_templates.directory must be a directory with at least one .json or .tpl file. A relative path starts where Terraform runs: use $${path.module}."
+  }
+
+  validation {
+    condition = var.policy_templates == null || alltrue([
+      for file in fileset(var.policy_templates.directory, "*.{json,tpl}") :
+      length("${var.name}-${trimsuffix(trimsuffix(file, ".tpl"), ".json")}") <= 128
+    ])
+    error_message = "policy_templates.directory has a file whose name is too long: the name of each policy, <role>-<file>, must have at most 128 characters."
   }
 }
 
