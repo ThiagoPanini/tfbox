@@ -37,10 +37,10 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
 6. **Sub-recurso opcional é um objeto.** Uma única variável do tipo `object`, que vale `null` quando o sub-recurso está desligado. Não há booleano `create_*` com uma família de variáveis prefixadas.
    Cobrado por revisão.
 
-7. **Nada é gravado no disco de quem chama.** O módulo pode ler arquivos de quem o chama. Shell só é permitido quando construir um artefato é o propósito do módulo, o que hoje vale só para `modules/aws/lambda-layer`: nesse caso usa-se `terraform_data`, o comentário de abertura documenta o que a máquina precisa ter e o segundo `plan` do [apply real](#apply-real) prova a idempotência.
+7. **Nada é gravado entre os arquivos de quem chama.** O módulo pode ler arquivos de quem o chama. Um artefato de que o módulo precisa só pode ser gravado em `.terraform`, no diretório raiz de quem chama ou no do próprio módulo. Shell só é permitido quando construir um artefato é o propósito do módulo, o que hoje vale só para `modules/aws/lambda-layer`: nesse caso usa-se `terraform_data`, o comentário de abertura documenta o que a máquina precisa ter e o segundo `plan` do [apply real](#apply-real) prova a idempotência.
    O shell é cobrado por `check:standard`. Os providers que gravam arquivos ou executam comandos (`local`, `null`, `external`) não estão disponíveis, o que é cobrado por `check:unit`. O resto, por revisão.
 
-8. **Nome e tags passam sem transformação.** A convenção de nomes é de quem consome. Só se acrescenta o sufixo que a AWS exige, como `.fifo`. Todo nome que o módulo deriva começa com o nome do recurso principal (`<nome>-trigger`, nunca `trigger-<nome>`), e o teste unitário confere isso com `startswith`: o [papel de teste](aws-test-role.md#regras-para-exemplos-e-testes) nega o que foge do prefixo.
+8. **Nome e tags passam sem transformação.** A convenção de nomes é de quem consome. Só se acrescenta o sufixo que a AWS exige, como `.fifo`. Todo nome que o módulo deriva começa com o nome do recurso principal (`<nome>-trigger`, nunca `trigger-<nome>`), e o teste unitário confere isso, comparando o nome inteiro ou, no mínimo, com `startswith`: o [papel de teste](aws-test-role.md#regras-para-exemplos-e-testes) nega o que foge do prefixo.
    Cobrado por revisão.
 
 9. **Interface descrita e testada.** Toda variável e todo output têm descrição, e toda variável tem tipo. Cada bloco `validation` tem um `run` próprio que espera a falha dele (`expect_failures`).
@@ -55,10 +55,11 @@ Declaração sem uso, provider usado e não declarado e formatação fora do pad
 
 O que `modules/aws/sqs-queue` resolve e nenhum check cobra:
 
-- **`null` tem um só sentido.** Num objeto opcional, é "desligado". Nas outras variáveis com default, `nullable = false` faz o `null` de quem repassa variáveis cair no default, e não no default da AWS.
+- **`null` tem um só sentido, "desligado".** Vale num objeto opcional e num ARN opcional, como o do permissions boundary. Nas outras variáveis com default, `nullable = false` faz o `null` de quem repassa variáveis cair no default, e não no default da AWS.
+- **Documento opcional vai num objeto** (`{ json, file }`), e o obrigatório é uma string. O `count` que liga o recurso compara a variável com `null`, e o Terraform recusa o `plan` quando essa comparação só se resolve no apply, como a de um documento que cita o ARN de um recurso ainda não criado. O objeto é conhecido mesmo quando o conteúdo dele não é.
 - **Desligar um default seguro é um atributo com nome** (`encryption = { enabled = false }`), nunca um `null`, que poderia vir de um descuido.
 - **Os atributos de um objeto são descritos na `description` da variável**, um por item de lista. É o que a Wiki mostra.
-- **A mensagem de validação diz o caminho do atributo e os valores aceitos.** Em atributo opcional, a condição fica em `try(<condição>, true)`: comparar `null` é erro, e o `try` o aceita. Ele aceita também um nome digitado errado, e é o teste de falha esperada que denuncia isso.
+- **A mensagem de validação diz o caminho do atributo e os valores aceitos.** Avaliar a condição sobre `null` é erro. Por isso, em objeto ou atributo opcional, ela fica em `<objeto> == null ? true : <condição>` ou em `try(<condição>, true)`. O `try` aceita também um nome digitado errado, e é o teste de falha esperada que denuncia isso.
 - **Política que cita o recurso fica num recurso separado** (`aws_sqs_queue_policy`), e não no argumento do recurso principal. Assim quem chama pode usar o ARN que o módulo devolve sem criar um ciclo, e desligar a política a remove de fato.
 
 ## Testes
