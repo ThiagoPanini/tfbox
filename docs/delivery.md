@@ -2,7 +2,7 @@
 
 Como uma spec vai da branch de trabalho, `feature/improving-modules`, até a `main`. Cada spec é entregue por um único PR, e há uma implementação por vez ([ADR-0005](adr/0005-single-work-branch.md)).
 
-Ficam fora deste protocolo os PRs do Renovate (`gh pr list --app renovate`), que atualizam ferramentas, providers e actions: minor e patch entram sozinhos com o gate verde, e major espera o merge do mantenedor.
+Ficam fora deste protocolo os PRs do Renovate (`gh pr list --app renovate`), que atualizam ferramentas, providers e actions: minor e patch entram sozinhos com o gate verde, e major espera o merge do mantenedor. Eles abrem às segundas-feiras, com versões lançadas há pelo menos 7 dias. A correção de um alerta de segurança abre na hora.
 
 ## 1. Abrir a branch de trabalho
 

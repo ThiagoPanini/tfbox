@@ -2,7 +2,8 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
     "includePaths lists every file whose versions Renovate updates. The version floors, in the versions.tf of the modules and of their examples, stay out of it.",
-    "ignorePaths is empty because config:recommended would ignore tests/, where the exact provider versions are."
+    "ignorePaths is empty because config:recommended would ignore tests/, where the exact provider versions are.",
+    "minimumReleaseAge gives a broken or tampered release time to be withdrawn. The schedule takes the whole Monday, in UTC, because Renovate opens at most two PRs an hour. A fix for a vulnerability alert waits for neither."
   ],
   "extends": ["config:recommended"],
   "enabledManagers": ["mise", "tflint-plugin", "github-actions", "terraform"],
@@ -10,6 +11,8 @@
   "ignorePaths": [],
   "branchPrefix": "renovate/",
   "semanticCommits": "enabled",
+  "minimumReleaseAge": "7 days",
+  "schedule": ["* * * * 1"],
   "packageRules": [
     {
       "description": "Merged as soon as the gate is green. A major waits for the maintainer to merge its PR.",
