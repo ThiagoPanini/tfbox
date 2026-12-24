@@ -521,6 +521,19 @@ new_pending_case "failed listing of proofs"
 rm "$FAKE_GITHUB/artifacts"
 expect fails "" ci/pending
 
+# --- ci:watch ---
+
+new_pending_case "run that succeeded"
+expect passes "success    62s  check / aws/alpha" ci/watch
+
+new_pending_case "run that failed"
+jobs 51 "failure 1 check / aws/alpha" "success 1 check / aws/beta" "skipped 1 apply"
+expect fails "log of check / aws/alpha" ci/watch
+
+new_pending_case "commit that was not pushed"
+rm "$FAKE_GITHUB/run-51"
+usage_timeout=0 expect fails "was it pushed?" ci/watch
+
 # --- ci:apply ---
 
 # Starts a case with a complete module and an empty account.

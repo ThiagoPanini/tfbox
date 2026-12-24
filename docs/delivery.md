@@ -48,7 +48,7 @@ git branch -d <branch>
 - Um por spec, da branch de trabalho para a `main`, em rascunho enquanto faltar ticket.
 - O título, em português, segue o formato dos commits, porque vira o título do commit de squash na `main`.
 - O corpo traz um `Closes #<n>` para cada ticket entregue. A spec fica de fora: ela só fecha no passo 4.
-- Acompanhe a CI com `gh pr checks --watch` até `gate` ficar verde. Se falhar, corrija na branch de trabalho.
+- Acompanhe a CI de cada push com `mise run ci:watch`, que também serve antes de o PR existir. Ele espera a execução terminar, resume os jobs e, se algum falhar, mostra o log dele: corrija na branch de trabalho.
 - Confira o comentário do plano de release: ele lista cada módulo alterado e a versão que vai sair. Mudança só em testes ou exemplos não gera versão. Módulo ou versão inesperada se corrige nos commits, antes do merge.
 - Com todos os tickets entregues, rode `gh pr ready` e `gh pr merge --auto --squash`. O PR entra sozinho quando `gate` ficar verde.
 
