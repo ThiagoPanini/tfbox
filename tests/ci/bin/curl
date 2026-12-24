@@ -1,8 +1,0 @@
-#!/usr/bin/env bash
-# The endpoint where GitHub gives a job its OIDC token.
-request="$*"
-if [[ $request != *"bearer token-of-the-job"* ]]; then
-  echo "curl: (22) The requested URL returned error: 403" >&2
-  exit 22
-fi
-echo "{\"count\": 1, \"value\": \"token-for-${request##*audience=}\"}"
