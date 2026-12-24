@@ -1,6 +1,0 @@
-#!/usr/bin/env bash
-#MISE description="Run cfn-lint on the CloudFormation template of the AWS test role"
-#MISE hide=true
-set -euo pipefail
-
-cfn-lint infra/test-role/template.yaml
