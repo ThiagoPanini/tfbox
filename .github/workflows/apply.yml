@@ -1,3 +1,4 @@
+# The part of ci.yml that reaches AWS: the real apply of the modules that changed.
 name: Apply
 
 on:

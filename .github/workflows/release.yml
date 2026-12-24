@@ -1,3 +1,5 @@
+# Publishes the modules: when the PR is merged, creates their versions, which it
+# announces on the PR while it is open. Whether the work is right is up to ci.yml.
 name: Release
 
 on:

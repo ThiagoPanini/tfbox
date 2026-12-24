@@ -1,3 +1,5 @@
+# Tells whether the work is right: on every push, checks what the branch changed
+# and applies it for real. Publishing is up to release.yml.
 name: CI
 
 on:
