@@ -1,6 +1,6 @@
 # tfbox
 
-Biblioteca de módulos Terraform para AWS, com o arnês que os verifica, entrega e publica.
+Biblioteca de módulos Terraform para AWS, com o harness que os verifica, entrega e publica.
 
 ## Linguagem
 
@@ -20,9 +20,9 @@ _Evite_: guia de estilo, convenções
 
 ### Verificação e entrega
 
-**Arnês**:
+**Harness**:
 Tudo no repositório que não é módulo e existe para verificar, entregar e publicar módulos.
-_Evite_: harness, tooling
+_Evite_: arnês, ferramental, tooling
 
 **Gate**:
 O conjunto de checks executado por um único comando. É a definição de pronto.

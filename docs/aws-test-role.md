@@ -43,14 +43,16 @@ O que foge disto recebe `AccessDenied`:
 
 Se a CI falhar com `AccessDenied`, a correção é no template, nunca no teste.
 
-Antes de escrever a permissão, confira as duas fontes:
+Antes de escrever a permissão, confira as fontes:
 
 - **Referência de autorização**, em `https://servicereference.us-east-1.amazonaws.com/v1/<serviço>/<serviço>.json`: uma ação sem `Resources` só aceita `Resource: "*"`, e `ActionConditionKeys` lista as condições que ela aceita.
-- **Código do provider AWS**: mostra o que um recurso chama de fato, inclusive em outro serviço (a tabela DynamoDB consulta o KMS). As chamadas se dividem entre o arquivo do recurso, o `find.go` e o `tags_gen.go` do serviço:
+- **Código do provider AWS**: mostra o que um recurso chama de fato, inclusive em outro serviço (a tabela DynamoDB consulta o KMS). As chamadas se dividem entre o arquivo do recurso, o `tags_gen.go` e, nos serviços que o têm, o `find.go`:
 
   ```bash
   gh api 'repos/hashicorp/terraform-provider-aws/contents/internal/service/<serviço>/<recurso>.go?ref=v<versão>' -H 'Accept: application/vnd.github.raw'
   ```
+
+- **Documentação da AWS**: troque `.html` por `.md` na URL da página. As páginas de cada guia estão no `llms.txt` dele, como em `https://docs.aws.amazon.com/AmazonECS/latest/developerguide/llms.txt`.
 
 Para um serviço novo:
 
@@ -59,7 +61,7 @@ Para um serviço novo:
 - acrescente à declaração `DenyDataAccessInvocationAndNewKeys` as ações que leem dados ou executam código;
 - ensine a limpeza, em `mise-tasks/ci/sweep`, a listar e apagar os recursos dele, com o caso em `mise-tasks/test/ci`.
 
-A política tem o limite de 6144 caracteres do IAM, sem contar espaços.
+`mise run check:test-role` mostra o tamanho da política. Ele recusa a que passa do limite do IAM, de 6144 caracteres sem contar espaços, e a que permite algo fora do prefixo. As exceções estão em `.cfn-lint/test_role_policy.py`, e acrescentar uma é mudar a fronteira de segurança.
 
 ## O que o papel pode e não pode
 

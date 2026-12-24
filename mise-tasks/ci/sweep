@@ -82,16 +82,19 @@ def delete_layer(name):
         aws("lambda", "delete-layer-version", layer_name=name, version_number=str(version["Version"]))
 
 
+# The ones in the last listing, to be told in the log.
+inactive_clusters = set()
+
+
 def clusters():
     found = of_tests(aws("ecs", "list-clusters").get("clusterArns", []))
+    inactive_clusters.clear()
     # ECS describes up to 100 clusters at a time. One that it fails to describe still counts.
-    inactive = {
-        cluster["clusterArn"]
-        for batch in batched(found, 100)
-        for cluster in aws("ecs", "describe-clusters", clusters=list(batch)).get("clusters", [])
-        if cluster["status"] == "INACTIVE"
-    }
-    return [arn for arn in found if arn not in inactive]
+    for batch in batched(found, 100):
+        for cluster in aws("ecs", "describe-clusters", clusters=list(batch)).get("clusters", []):
+            if cluster["status"] == "INACTIVE":
+                inactive_clusters.add(cluster["clusterArn"])
+    return [arn for arn in found if arn not in inactive_clusters]
 
 
 def log_groups():
@@ -216,5 +219,7 @@ if strangers:
 if problems:
     sys.exit("\n".join(problems))
 # With nothing remaining, all that was found is queues already deleted.
-exception = f", except queues that SQS agreed to delete and still lists: {len(found)}" if found else ""
-print(f"nothing left with the prefix {PREFIX}{exception}")
+exceptions = f", except queues that SQS agreed to delete and still lists: {len(found)}" if found else ""
+if inactive_clusters:
+    exceptions += f", except clusters that ECS still lists as inactive: {len(inactive_clusters)}"
+print(f"nothing left with the prefix {PREFIX}{exceptions}")

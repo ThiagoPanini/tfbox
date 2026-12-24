@@ -216,6 +216,28 @@ sed -i 's/^  required_providers {$/&\n    random = {\n      source  = "hashicorp
 defect invalid-example example 'Unsupported argument' complete
 sed -i 's/dead_letter_queue =/dlq               =/' "$copy/examples/complete/main.tf"
 
+# --- test-role ---
+
+# The same as defect, for the template of the test role.
+template_defect() {
+  copy=$work/$1.yaml
+  names+=("$1")
+  runs+=("check:test-role $copy")
+  messages+=("$2")
+  cp infra/test-role/template.yaml "$copy"
+}
+
+template_defect oversized-policy 'more than the 6144 that IAM accepts'
+# shellcheck disable=SC2016 # expanded by CloudFormation, not here
+arns=$(printf '              - !Sub arn:${AWS::Partition}:sqs:ca-central-1:${AWS::AccountId}:%s/tfbox-test-*\n' {01..40})
+sed -i "/^ \{14\}- !Sub .*:sqs:/r "<(echo "$arns") "$copy"
+
+template_defect resource-beyond-the-tests 'TestResources allows ecs:* on arn:aws:ecs:ca-central-1:123456789012:cluster/*'
+sed -i 's|:cluster/tfbox-test-\*$|:cluster/*|' "$copy"
+
+template_defect action-beyond-the-tests 'List allows lambda:GetFunction on *'
+sed -i 's/^\( *- \)lambda:ListFunctions$/&\n\1lambda:GetFunction/' "$copy"
+
 # --- run ---
 
 output=$work/output.txt

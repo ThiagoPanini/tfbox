@@ -72,6 +72,17 @@ expect() {
   fi
 }
 
+# Checks that the last script did not print a text, which may have a * in the middle.
+expect_absent() {
+  local text=$1
+  if [[ $output == *$text* ]]; then
+    echo "FAIL output: $name: it must not print $text: $output" >&2
+    status=1
+  else
+    echo "ok   output: $name: no $text"
+  fi
+}
+
 # --- check:commits ---
 
 new_case "branch without commits"
@@ -91,6 +102,11 @@ new_case "message without a type"
 commit "changes the harness" mise-tasks/check/unit
 commit "chore: changes it again" mise-tasks/check/unit
 expect fails "changes the harness" check/commits
+
+new_case "fixup that was not folded"
+commit "chore: changes the harness" mise-tasks/check/unit
+commit "fixup! chore: changes the harness" mise-tasks/check/unit
+expect fails "fixup! chore: changes the harness" check/commits
 
 new_case "two modules in one commit"
 commit "feat(alpha): changes two modules" modules/aws/alpha/main.tf modules/aws/beta/main.tf
@@ -143,6 +159,32 @@ expect fails "fetch the full history first" check/commits
 new_case "unknown base"
 in_repo update-ref -d refs/remotes/origin/main
 expect fails "no common history with origin/main" check/commits
+
+# --- commit-msg hook ---
+
+new_case "commit message"
+cp lefthook.yml "$repo"
+# cog wants an author in the global configuration, which the CI does not have.
+mkdir "$work/home"
+printf '[user]\n  name = test\n  email = test@example.com\n' >"$work/home/.gitconfig"
+
+# Runs the hook on a message. It must exit as expected and print the text.
+expect_hook() {
+  local outcome=$1 text=$2 message=$3 actual=passes
+  echo "$message" >"$repo/message"
+  output=$(cd "$repo" && HOME=$work/home XDG_CONFIG_HOME=$work/home lefthook run commit-msg --no-auto-install message 2>&1) || actual=fails
+  if [[ $actual == "$outcome" && $output == *"$text"* ]]; then
+    echo "ok   commit-msg: $message"
+  else
+    echo "FAIL commit-msg: $message: expected that it $outcome with: $text" >&2
+    echo "$output" >&2
+    status=1
+  fi
+}
+
+expect_hook passes "1 passed" "fix(alpha): corrects the module"
+expect_hook passes "1 passed" "fixup! fix(alpha): corrects the module"
+expect_hook fails "Missing commit type" "wip"
 
 # --- ci:changes ---
 
@@ -496,6 +538,20 @@ new_pending_case "failed listing of proofs"
 rm "$FAKE_GITHUB/artifacts"
 expect fails "" ci/pending
 
+# --- ci:watch ---
+
+new_pending_case "run that succeeded"
+expect passes "success    62s  check / aws/alpha" ci/watch
+
+new_pending_case "run that failed"
+jobs 51 "failure 1 check / aws/alpha" "success 1 check / aws/beta" "skipped 1 apply"
+expect fails "FAIL in check / aws/alpha" ci/watch
+expect_absent "a line that is not about the failure"
+
+new_pending_case "commit that was not pushed"
+rm "$FAKE_GITHUB/run-51"
+usage_timeout=0 expect fails "was it pushed?" ci/watch
+
 # --- ci:apply ---
 
 # Starts a case with a complete module and an empty account.
@@ -556,17 +612,6 @@ expect_account() {
   fi
 }
 
-# Checks that the last script did not print a text, which may have a * in the middle.
-expect_absent() {
-  local text=$1
-  if [[ $output == *$text* ]]; then
-    echo "FAIL output: $name: it must not print $text: $output" >&2
-    status=1
-  else
-    echo "ok   output: $name: no $text"
-  fi
-}
-
 new_case "leftovers of every kind"
 cat >"$FAKE_AWS" <<'JSON'
 {
@@ -619,7 +664,7 @@ expect_account '{"fading_clusters": ["tfbox-test-7-a"]}'
 new_case "more inactive clusters than ECS describes at a time"
 inactive=$(seq --format='"tfbox-test-%g"' --separator=, 101)
 echo "{\"fading_clusters\": [$inactive]}" >"$FAKE_AWS"
-expect passes "nothing left" "${sweep[@]}"
+expect passes "nothing left with the prefix tfbox-test-, except clusters that ECS still lists as inactive: 101" "${sweep[@]}"
 
 new_case "refused deletion"
 echo '{"queues": ["tfbox-test-7-a"], "tables": ["tfbox-test-7-a"], "broken": ["delete-queue"]}' >"$FAKE_AWS"
