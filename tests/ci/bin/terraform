@@ -6,7 +6,6 @@ set -euo pipefail
 directory=${1#-chdir=}
 command=$2
 name=${directory##*/}
-resource=$FAKE_RESOURCES/${TF_VAR_name_prefix:?}$name
 
 case $command in
   init)
@@ -14,8 +13,8 @@ case $command in
     ;;
   apply)
     [[ -f $directory/initialized && $* == *"-auto-approve"* ]]
-    touch "$resource"
-    echo "$resource" | tee -a "$FAKE_RESOURCES.created" >"$directory/terraform.tfstate"
+    touch "$FAKE_RESOURCES/${TF_VAR_name_prefix:?}$name"
+    echo "$name" >"$directory/terraform.tfstate"
     touch "$directory/artifact.zip" "$TMPDIR/artifact.zip"
     ;;
   plan)
@@ -27,12 +26,6 @@ case $command in
     if [[ ${BREAK:-} == "plan $name" ]]; then
       echo "Plan: 0 to add, 1 to change, 0 to destroy."
       exit 2
-    fi
-    ;;
-  destroy)
-    [[ -f $directory/terraform.tfstate && $* == *"-auto-approve"* ]]
-    if [[ ${BREAK:-} != "destroy $name" ]]; then
-      rm "$resource"
     fi
     ;;
   *)

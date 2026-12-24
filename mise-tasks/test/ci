@@ -298,7 +298,7 @@ expect_download fails
 
 # From here on, the AWS CLI and the like are the fakes in tests/ci/bin.
 export PATH=$root/tests/ci/bin:$PATH
-export GITHUB_ACTIONS=true GITHUB_RUN_NUMBER=7 FAKE_AWS=$work/account.json
+export GITHUB_ACTIONS=true GITHUB_RUN_NUMBER=7 GITHUB_RUN_ATTEMPT=1 FAKE_AWS=$work/account.json
 echo '{}' >"$FAKE_AWS"
 # The fake AWS CLI only accepts the region of the policy of the test role.
 AWS_REGION=$(sed -n 's/^  AWS_REGION: //p' .github/workflows/apply.yml)
@@ -379,39 +379,38 @@ new_apply_case() {
   commit "feat(alpha): completes the module" modules/aws/alpha/examples/basic/main.tf \
     modules/aws/alpha/examples/complete/main.tf
   export FAKE_RESOURCES=$work/resources
-  rm -rf "$FAKE_RESOURCES" "$FAKE_RESOURCES.created"
+  rm -rf "$FAKE_RESOURCES"
   mkdir "$FAKE_RESOURCES"
-  touch "$FAKE_RESOURCES.created"
 }
 
-# Checks that the examples were applied, and what is left of them.
+# Checks that both examples were applied, under the names that ci:sweep looks for.
 expect_resources() {
-  local expected=$1 created left
-  created=$(sort "$FAKE_RESOURCES.created" | sed 's|.*/||' | paste -sd ' ')
-  left=$(ls "$FAKE_RESOURCES")
-  if [[ $created == "tfbox-test-7-alpha-basic tfbox-test-7-alpha-complete" && $left == "$expected" ]]; then
+  local prefix=$1 created
+  created=$(cd "$FAKE_RESOURCES" && echo *)
+  if [[ $created == "${prefix}basic ${prefix}complete" ]]; then
     echo "ok   resources: $name"
   else
-    echo "FAIL resources: $name: created [$created], left [$left], expected to leave [$expected]" >&2
+    echo "FAIL resources: $name: found [$created], expected both examples with $prefix" >&2
     status=1
   fi
 }
 
 new_apply_case "module that applies"
 expect passes "[complete] planning again" ci/apply modules/aws/alpha
-expect_resources ""
+expect_resources tfbox-test-7-1-alpha-
 
 new_apply_case "example that the second plan would change"
 BREAK="plan complete" expect fails "[complete] Plan: 0 to add, 1 to change" ci/apply modules/aws/alpha
-expect_resources ""
+expect_resources tfbox-test-7-1-alpha-
 
 new_apply_case "example that fails halfway"
 BREAK="apply basic" expect fails "[basic] Error: broken apply" ci/apply modules/aws/alpha
-expect_resources ""
+expect_resources tfbox-test-7-1-alpha-
 
-new_apply_case "example that is not destroyed"
-BREAK="destroy basic" expect fails "[basic] Error: broken destroy" ci/apply modules/aws/alpha
-expect_resources "tfbox-test-7-alpha-basic"
+# SQS refuses for a minute the name of a queue that was deleted.
+new_apply_case "run started again"
+GITHUB_RUN_ATTEMPT=2 expect passes "[complete] planning again" ci/apply modules/aws/alpha
+expect_resources tfbox-test-7-2-alpha-
 
 new_apply_case "apply outside the CI"
 GITHUB_RUN_NUMBER='' expect fails "only the CI" ci/apply modules/aws/alpha

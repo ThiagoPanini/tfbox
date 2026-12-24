@@ -3,15 +3,17 @@
 #MISE hide=true
 #USAGE arg "<module>"
 #
-# Destroys what it creates, even after a failure. If it is killed, ci:sweep
-# deletes the rest.
+# Leaves what it creates for ci:sweep to delete: the provider takes minutes to
+# destroy a single queue.
 set -euo pipefail
 
 module=${1:?module directory, such as modules/aws/sqs-queue}
 : "${GITHUB_RUN_NUMBER:?is not set: only the CI applies a module}"
 
-# With the module in it, the modules can be applied at the same time.
-export TF_VAR_name_prefix=tfbox-test-$GITHUB_RUN_NUMBER-${module#modules/aws/}-
+# With the module in it, the modules can be applied at the same time. With the
+# attempt, a run started again does not ask for the name of a queue that it has
+# just deleted, which SQS refuses for a minute.
+export TF_VAR_name_prefix=tfbox-test-$GITHUB_RUN_NUMBER-${GITHUB_RUN_ATTEMPT:?}-${module#modules/aws/}-
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -24,14 +26,12 @@ checkout() {
 }
 
 prove_example() {
-  code=0
   directory=$work/$1
   example=$directory/$module/examples/$1
   export TMPDIR=$directory/tmp
 
   checkout "$directory"
   terraform -chdir="$example" init -no-color -input=false >/dev/null
-  trap 'code=$?; terraform -chdir="$example" destroy -no-color -input=false -auto-approve || code=1; exit "$code"' EXIT
   echo "applying"
   terraform -chdir="$example" apply -no-color -input=false -auto-approve
 
@@ -52,13 +52,13 @@ label() {
 status=0
 # Waited for in the background: before a `||` or inside an `if`, a function goes
 # on after a command that fails.
-proofs=()
+pids=()
 for example in "$module"/examples/*/; do
   name=$(basename "$example")
   { prove_example "$name" 2>&1 | label "$name"; } &
-  proofs+=("$!")
+  pids+=("$!")
 done
-for proof in "${proofs[@]}"; do
-  wait "$proof" || status=1
+for pid in "${pids[@]}"; do
+  wait "$pid" || status=1
 done
 exit "$status"
