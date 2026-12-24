@@ -151,23 +151,29 @@ expect fails "no common history with origin/main" check/commits
 
 # --- commit-msg hook ---
 
-# Checks what the hook of this checkout says of a message.
+new_case "commit message"
+cp lefthook.yml "$repo"
+# cog wants an author in the global configuration, which the CI does not have.
+mkdir "$work/home"
+printf '[user]\n  name = test\n  email = test@example.com\n' >"$work/home/.gitconfig"
+
+# Runs the hook on a message. It must exit as expected and print the text.
 expect_hook() {
-  local outcome=$1 message=$2 actual=passes
-  echo "$message" >"$work/message"
-  output=$(lefthook run commit-msg --no-auto-install "$work/message" 2>&1) || actual=fails
-  if [[ $actual == "$outcome" ]]; then
+  local outcome=$1 text=$2 message=$3 actual=passes
+  echo "$message" >"$repo/message"
+  output=$(cd "$repo" && HOME=$work/home XDG_CONFIG_HOME=$work/home lefthook run commit-msg --no-auto-install message 2>&1) || actual=fails
+  if [[ $actual == "$outcome" && $output == *"$text"* ]]; then
     echo "ok   commit-msg: $message"
   else
-    echo "FAIL commit-msg: expected that it $outcome: $message" >&2
+    echo "FAIL commit-msg: $message: expected that it $outcome with: $text" >&2
     echo "$output" >&2
     status=1
   fi
 }
 
-expect_hook passes "fix(alpha): corrects the module"
-expect_hook passes "fixup! fix(alpha): corrects the module"
-expect_hook fails "wip"
+expect_hook passes "1 passed" "fix(alpha): corrects the module"
+expect_hook passes "1 passed" "fixup! fix(alpha): corrects the module"
+expect_hook fails "Missing commit type" "wip"
 
 # --- ci:changes ---
 
