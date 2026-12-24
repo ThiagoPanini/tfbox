@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
-#MISE description="Run cfn-lint on the CloudFormation template of the AWS test role"
+#MISE description="Run cfn-lint on the CloudFormation template of the AWS test role, and check the size and the reach of its policies"
 #MISE hide=true
+#USAGE arg "[template]" help="Template to check; none means the one of the test role"
 set -euo pipefail
 
-cfn-lint infra/test-role/template.yaml
+# Python would leave the compiled rule next to it.
+PYTHONDONTWRITEBYTECODE=1 cfn-lint "${usage_template:-infra/test-role/template.yaml}" --append-rules .cfn-lint

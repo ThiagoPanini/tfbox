@@ -59,7 +59,7 @@ Para um serviço novo:
 - acrescente à declaração `DenyDataAccessInvocationAndNewKeys` as ações que leem dados ou executam código;
 - ensine a limpeza, em `mise-tasks/ci/sweep`, a listar e apagar os recursos dele, com o caso em `mise-tasks/test/ci`.
 
-A política tem o limite de 6144 caracteres do IAM, sem contar espaços.
+`mise run check:test-role` mostra o tamanho da política. Ele recusa a que passa do limite do IAM, de 6144 caracteres sem contar espaços, e a que permite algo fora do prefixo. As exceções estão em `.cfn-lint/test_role_policy.py`, e acrescentar uma é mudar a fronteira de segurança.
 
 ## O que o papel pode e não pode
 
