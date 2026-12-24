@@ -644,7 +644,7 @@ expect_account '{"fading_clusters": ["tfbox-test-7-a"]}'
 new_case "more inactive clusters than ECS describes at a time"
 inactive=$(seq --format='"tfbox-test-%g"' --separator=, 101)
 echo "{\"fading_clusters\": [$inactive]}" >"$FAKE_AWS"
-expect passes "nothing left" "${sweep[@]}"
+expect passes "nothing left with the prefix tfbox-test-, except clusters that ECS still lists as inactive: 101" "${sweep[@]}"
 
 new_case "refused deletion"
 echo '{"queues": ["tfbox-test-7-a"], "tables": ["tfbox-test-7-a"], "broken": ["delete-queue"]}' >"$FAKE_AWS"
