@@ -85,7 +85,7 @@ jobs:
       - name: Install the providers
         run: mise run providers
       - name: Apply the module
-        run: mise exec -- mise-tasks/ci/session mise-tasks/ci/apply "$MODULE"
+        run: mise exec -- mise-tasks/ci/session mise-tasks/ci/apply "modules/$MODULE"
         env:
           AWS_TEST_ROLE_ARN: ${{ secrets.AWS_TEST_ROLE_ARN }}
           MODULE: ${{ matrix.module }}
@@ -97,7 +97,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: ${{ matrix.proof }}
-          path: ${{ matrix.module }}
+          path: modules/${{ matrix.module }}
           if-no-files-found: error
           overwrite: true
 

@@ -29,66 +29,20 @@ jobs:
         id: changes
         run: mise-tasks/ci/changes | tee -a "$GITHUB_OUTPUT"
 
-  repository:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-      - name: Check the repository and the commits of the branch
-        run: >-
-          mise run --continue-on-error --output summary
-          check:lock ::: check:scripts ::: check:test-role ::: check:commits
-          ::: check:secrets origin/main..HEAD ::: test:github-settings
-
-  harness:
+  check:
     needs: changes
-    if: needs.changes.outputs.harness == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    # Per job and not for the whole workflow: a new push only cancels jobs that
-    # leave nothing behind.
+    # Only here, and not for the whole workflow: a new push may cancel these jobs,
+    # which leave nothing behind.
     concurrency:
-      group: harness-${{ github.ref }}
+      group: check-${{ github.ref }}
       cancel-in-progress: true
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-      - name: Prove that the CI scripts refuse what they should
-        run: mise run test:ci
-      - name: Prove that the checks turn red
-        run: mise run test:gate
-
-  modules:
-    name: ${{ matrix.module }}
-    needs: changes
-    if: needs.changes.outputs.modules != '[]'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        module: ${{ fromJSON(needs.changes.outputs.modules) }}
-    concurrency:
-      group: ${{ matrix.module }}-${{ github.ref }}
-      cancel-in-progress: true
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup
-      - name: Run the gate
-        run: mise run check "$MODULE"
-        env:
-          MODULE: ${{ matrix.module }}
+    uses: ./.github/workflows/check.yml
+    with:
+      harness: ${{ needs.changes.outputs.harness == 'true' }}
+      modules: ${{ needs.changes.outputs.modules }}
 
   apply:
-    needs: [changes, modules]
+    needs: [changes, check]
     # always(), so that a module is applied even when the gate of another one
     # fails, and so that a cancelled run still cleans what it created.
     if: >-
@@ -110,10 +64,10 @@ jobs:
       AWS_TEST_ROLE_ARN: ${{ secrets.AWS_TEST_ROLE_ARN }}
 
   # The ruleset of main, in infra/github/settings.json, requires this check by
-  # its name, and only this one. A new job goes into needs, and into ci:verdict
-  # if it may be skipped.
+  # its name, and only this one. A new job goes into needs or into check.yml,
+  # and into ci:verdict if it may be skipped.
   gate:
-    needs: [changes, repository, harness, modules, apply]
+    needs: [changes, check, apply]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

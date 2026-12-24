@@ -151,7 +151,7 @@ expect passes $'harness=false\nmodules=[]' ci/changes
 
 new_case "one module"
 commit "feat(alpha): changes a module" modules/aws/alpha/tests/unit.tftest.hcl
-expect passes $'harness=false\nmodules=["modules/aws/alpha"]' ci/changes
+expect passes $'harness=false\nmodules=["aws/alpha"]' ci/changes
 
 new_case "documentation only"
 commit "docs: changes the documentation" docs/guide.md README.md LICENSE infra/test-role/template.yaml
@@ -159,23 +159,23 @@ expect passes $'harness=false\nmodules=[]' ci/changes
 
 new_case "shared configuration"
 commit "chore: changes the harness" mise-tasks/check/unit
-expect passes $'harness=true\nmodules=["modules/aws/alpha", "modules/aws/beta"]' ci/changes
+expect passes $'harness=true\nmodules=["aws/alpha", "aws/beta"]' ci/changes
 
 new_case "path that no rule knows"
 commit "chore: adds a file" .new-tool.yml
-expect passes $'harness=true\nmodules=["modules/aws/alpha", "modules/aws/beta"]' ci/changes
+expect passes $'harness=true\nmodules=["aws/alpha", "aws/beta"]' ci/changes
 
 new_case "removed module"
 in_repo rm --quiet -r modules/aws/alpha
 in_repo commit --quiet --message "feat(alpha)!: removes the module"
 expect passes $'harness=false\nmodules=[]' ci/changes
 commit "chore: changes the harness" mise-tasks/check/unit
-expect passes $'harness=true\nmodules=["modules/aws/beta"]' ci/changes
+expect passes $'harness=true\nmodules=["aws/beta"]' ci/changes
 
 new_case "file taken from a module"
 in_repo mv modules/aws/alpha/main.tf modules/aws/beta/moved.tf
 commit "feat: moves a file" modules/aws/alpha/versions.tf
-expect passes $'harness=false\nmodules=["modules/aws/alpha", "modules/aws/beta"]' ci/changes
+expect passes $'harness=false\nmodules=["aws/alpha", "aws/beta"]' ci/changes
 
 new_case "main ahead of the branch"
 commit "feat(alpha): changes a module" modules/aws/alpha/main.tf
@@ -183,7 +183,7 @@ in_repo switch --quiet --create main-ahead origin/main
 commit "feat(beta): changes another module on main" modules/aws/beta/main.tf
 in_repo update-ref refs/remotes/origin/main main-ahead
 in_repo switch --quiet feature/work
-expect passes $'harness=false\nmodules=["modules/aws/alpha"]' ci/changes
+expect passes $'harness=false\nmodules=["aws/alpha"]' ci/changes
 
 new_case "comparison without a base"
 in_repo update-ref -d refs/remotes/origin/main
@@ -194,18 +194,24 @@ expect fails "origin/main" ci/changes
 export GITHUB_REF_NAME=feature/improving-modules
 
 # The needs context of the aggregator job, from the two outputs of the changes
-# job, the result of each job, in the order of the workflow, and the modules
-# that were applied.
+# job, its result, the ones of the jobs repository, harness and modules, in
+# check.yml, the one of the apply job, and the modules that were applied. As
+# GitHub does, check only fails if one of its jobs did.
 needs() {
-  local modules=$1 harness=$2 changes=$3
+  local modules=$1 harness=$2 changes=$3 check=success
+  shift 3
+  case " $1 $2 $3 " in
+    *" cancelled "*) check=cancelled ;;
+    *" failure "*) check=failure ;;
+    " skipped skipped skipped ") check=skipped ;;
+    *) ;;
+  esac
   NEEDS=$(
     cat <<JSON
 {
   "changes": {"result": "$changes", "outputs": {"modules": "$modules", "harness": "$harness"}},
-  "repository": {"result": "$4", "outputs": {}},
-  "harness": {"result": "$5", "outputs": {}},
-  "modules": {"result": "$6", "outputs": {}},
-  "apply": {"result": "$7", "outputs": {${8+"\"modules\": \"$8\""}}}
+  "check": {"result": "$check", "outputs": {"repository": "$1", "harness": "$2", "modules": "$3"}},
+  "apply": {"result": "$4", "outputs": {${5+"\"modules\": \"$5\""}}}
 }
 JSON
   )
@@ -213,55 +219,63 @@ JSON
 }
 
 new_case "every job succeeded"
-needs '[\"modules/aws/alpha\"]' true success success success success success '[\"modules/aws/alpha\"]'
-expect passes "modules: success" ci/verdict
+needs '[\"aws/alpha\"]' true success success success success success '[\"aws/alpha\"]'
+expect passes "check / modules: success" ci/verdict
 
 new_case "nothing to check in the harness or in a module"
 needs '[]' false success success skipped skipped skipped
-expect passes "modules: skipped" ci/verdict
+expect passes "check / modules: skipped" ci/verdict
 
 new_case "failed job"
-needs '[\"modules/aws/alpha\"]' false success success skipped failure success '[]'
-expect fails "modules: failure" ci/verdict
+needs '[\"aws/alpha\"]' false success success skipped failure success '[]'
+expect fails "check / modules: failure" ci/verdict
 
 new_case "cancelled job"
-needs '[\"modules/aws/alpha\"]' false success cancelled skipped success success '[\"modules/aws/alpha\"]'
-expect fails "repository: cancelled" ci/verdict
+needs '[\"aws/alpha\"]' false success cancelled skipped success success '[\"aws/alpha\"]'
+expect fails "check / repository: cancelled" ci/verdict
 
 new_case "changed module that was not checked"
-needs '[\"modules/aws/alpha\"]' false success success skipped skipped success '[\"modules/aws/alpha\"]'
-expect fails "modules: skipped, but it had to run" ci/verdict
+needs '[\"aws/alpha\"]' false success success skipped skipped success '[\"aws/alpha\"]'
+expect fails "check / modules: skipped, but it had to run" ci/verdict
 
 new_case "changed harness that was not checked"
-needs '[\"modules/aws/alpha\"]' true success success skipped success success '[\"modules/aws/alpha\"]'
-expect fails "harness: skipped, but it had to run" ci/verdict
+needs '[\"aws/alpha\"]' true success success skipped success success '[\"aws/alpha\"]'
+expect fails "check / harness: skipped, but it had to run" ci/verdict
 
 new_case "failed detection"
-needs '' '' failure success skipped skipped skipped
+needs '' '' failure skipped skipped skipped skipped
 expect fails "changes: failure" ci/verdict
-expect fails "modules: skipped, but it had to run" ci/verdict
+expect fails "check: skipped, but it had to run" ci/verdict
 
 new_case "job without a rule that was skipped"
-needs '[]' false success skipped skipped skipped skipped
-expect fails "repository: skipped, but it had to run" ci/verdict
+needs '[]' false success skipped success skipped skipped
+expect fails "check / repository: skipped, but it had to run" ci/verdict
+
+new_case "job of the group that has no result"
+needs '[]' false success "" skipped skipped skipped
+expect fails "check / repository: no result" ci/verdict
+
+new_case "group that failed with every result of its jobs right"
+needs '[\"aws/alpha\"]' true success success success success success '[\"aws/alpha\"]'
+NEEDS=${NEEDS/\"check\": \{\"result\": \"success\"/\"check\": \{\"result\": \"failure\"} expect fails "check: failure" ci/verdict
 
 new_case "failed apply"
-needs '[\"modules/aws/alpha\"]' false success success skipped success failure '[\"modules/aws/alpha\"]'
+needs '[\"aws/alpha\"]' false success success skipped success failure '[\"aws/alpha\"]'
 expect fails "apply: failure" ci/verdict
 
 new_case "changed module that was not applied"
-needs '[\"modules/aws/alpha\"]' false success success skipped success skipped
+needs '[\"aws/alpha\"]' false success success skipped success skipped
 expect fails "apply: skipped, but it had to run" ci/verdict
 
 new_case "apply that left a changed module out"
-needs '[\"modules/aws/alpha\", \"modules/aws/beta\"]' false success success skipped success success '[\"modules/aws/beta\"]'
-expect fails "apply: left out modules/aws/alpha" ci/verdict
+needs '[\"aws/alpha\", \"aws/beta\"]' false success success skipped success success '[\"aws/beta\"]'
+expect fails "apply: left out aws/alpha" ci/verdict
 
 new_case "branch of Renovate, which gets no credentials"
-needs '[\"modules/aws/alpha\"]' true success success success success skipped
+needs '[\"aws/alpha\"]' true success success success success skipped
 GITHUB_REF_NAME=renovate/terraform-1.x expect passes "apply: skipped" ci/verdict
-needs '[\"modules/aws/alpha\"]' true success success success failure skipped
-GITHUB_REF_NAME=renovate/terraform-1.x expect fails "modules: failure" ci/verdict
+needs '[\"aws/alpha\"]' true success success success failure skipped
+GITHUB_REF_NAME=renovate/terraform-1.x expect fails "check / modules: failure" ci/verdict
 
 # --- ci:terraform-docs ---
 
@@ -347,10 +361,10 @@ ACTIONS_ID_TOKEN_REQUEST_URL='' expect fails "ACTIONS_ID_TOKEN_REQUEST_URL" ci/s
 
 # --- ci:pending ---
 
-export GITHUB_REPOSITORY=owner/repo GITHUB_RUN_ID=51 MODULES='["modules/aws/alpha", "modules/aws/beta"]'
+export GITHUB_REPOSITORY=owner/repo GITHUB_RUN_ID=51 MODULES='["aws/alpha", "aws/beta"]'
 export FAKE_GITHUB=$work/github
 
-# The jobs of a run, from arguments such as "success 1 modules/aws/alpha".
+# The jobs of a run, from arguments such as "success 1 check / aws/alpha".
 jobs() {
   local run=$1 job conclusion attempt title
   shift
@@ -369,7 +383,7 @@ new_pending_case() {
   rm -rf "$FAKE_GITHUB"
   mkdir "$FAKE_GITHUB"
   touch "$FAKE_GITHUB/artifacts"
-  jobs 51 "success 1 modules/aws/alpha" "success 1 modules/aws/beta"
+  jobs 51 "success 1 check / aws/alpha" "success 1 check / aws/beta"
 }
 
 # Records on GitHub the proof of alpha, left by run 40, in which alpha was
@@ -378,16 +392,16 @@ prove_alpha() {
   local branch=feature/improving-modules repository=1 expired=false cleanup=success module=success proof
   local "$@"
   expect passes "pending=" ci/pending
-  proof=$(sed -n 's/^pending=.*"modules\/aws\/alpha", "proof": "\([^"]*\)".*/\1/p' <<<"$output")
+  proof=$(sed -n 's/^pending=.*"aws\/alpha", "proof": "\([^"]*\)".*/\1/p' <<<"$output")
   printf '{"name": "%s", "expired": %s, "workflow_run": {"id": 40, "repository_id": 1, "head_repository_id": %s, "head_branch": "%s"}}\n' \
     "$proof" "$expired" "$repository" "$branch" >>"$FAKE_GITHUB/artifacts"
-  jobs 40 "$module 1 apply / modules/aws/alpha" "$cleanup 1 apply / cleanup"
+  jobs 40 "$module 1 apply / aws/alpha" "$cleanup 1 apply / cleanup"
 }
 
 # Checks which modules are left to apply. Those and the proven ones are always both.
 expect_pending() {
   local expected=$1 pending
-  expect passes 'modules=["modules/aws/alpha", "modules/aws/beta"]' ci/pending
+  expect passes 'modules=["aws/alpha", "aws/beta"]' ci/pending
   pending=$(sed -n '/^pending=/{s/, "proof": "[^"]*"//g;p}' <<<"$output")
   if [[ $pending == "pending=[$expected]" ]]; then
     echo "ok   pending: $name"
@@ -396,8 +410,8 @@ expect_pending() {
     status=1
   fi
 }
-alpha='{"module": "modules/aws/alpha"}'
-beta='{"module": "modules/aws/beta"}'
+alpha='{"module": "aws/alpha"}'
+beta='{"module": "aws/beta"}'
 
 new_pending_case "modules never applied"
 expect_pending "$alpha, $beta"
@@ -456,15 +470,15 @@ expect_pending "$alpha, $beta"
 
 new_pending_case "module whose gate failed"
 prove_alpha
-jobs 51 "success 1 changes" "failure 1 modules/aws/alpha" "success 1 modules/aws/beta"
-expect passes 'modules=["modules/aws/beta"]' ci/pending
+jobs 51 "success 1 changes" "failure 1 check / aws/alpha" "success 1 check / aws/beta"
+expect passes 'modules=["aws/beta"]' ci/pending
 
 new_pending_case "module that passes when its job is run again"
-jobs 51 "success 2 modules/aws/alpha" "failure 1 modules/aws/alpha" "cancelled 1 modules/aws/beta"
-expect passes 'modules=["modules/aws/alpha"]' ci/pending
+jobs 51 "success 2 check / aws/alpha" "failure 1 check / aws/alpha" "cancelled 1 check / aws/beta"
+expect passes 'modules=["aws/alpha"]' ci/pending
 
 new_pending_case "module that no job checked"
-jobs 51 "success 1 changes" "success 1 modules/aws/alpha-two"
+jobs 51 "success 1 changes" "success 1 check / aws/alpha-two" "success 1 apply / aws/alpha"
 expect passes $'pending=[]\nmodules=[]' ci/pending
 
 new_pending_case "failed listing of jobs"
@@ -605,6 +619,17 @@ if [[ -n $other_jobs && ${needed//,/} == "$other_jobs" ]]; then
   echo "ok   ci.yml: the gate job needs every other job"
 else
   echo "FAIL ci.yml: the gate job needs [$needed], and the other jobs are: $other_jobs" >&2
+  status=1
+fi
+
+# A job left out of any of the three would be skipped without turning the gate red.
+grouped=$(sed -n '/^jobs:/,$s/^  \([^ #]*\):$/\1/p' .github/workflows/check.yml | paste -sd ' ')
+outputs=$(sed -n '/^    outputs:/,/^permissions:/s/^        value: .* jobs\.\(.*\)\.result .*$/\1/p' .github/workflows/check.yml | paste -sd ' ')
+judged=$(sed -n 's/^CHECKS = (\(.*\))$/\1/p' mise-tasks/ci/verdict | tr -d '",')
+if [[ -n $grouped && $outputs == "$grouped" && $judged == "$grouped" ]]; then
+  echo "ok   check.yml: the gate job sees the result of every job"
+else
+  echo "FAIL check.yml: has the jobs [$grouped], outputs of [$outputs], and ci:verdict reads [$judged]" >&2
   status=1
 fi
 

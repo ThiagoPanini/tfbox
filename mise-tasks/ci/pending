@@ -58,7 +58,8 @@ def tools():
 
 
 def proof_of(module):
-    content = [f"{path} {output_of('git', 'rev-parse', f'HEAD:{path}').strip()}" for path in (module, *MECHANISM)]
+    paths = (f"modules/{module}", *MECHANISM)
+    content = [f"{path} {output_of('git', 'rev-parse', f'HEAD:{path}').strip()}" for path in paths]
     fingerprint = hashlib.sha256("\n".join(content + tools()).encode()).hexdigest()
     return f"apply-{Path(module).name}-{fingerprint}"
 
@@ -78,9 +79,9 @@ def proven(module, proof):
 
 
 # The matrix that runs the gate has a single result for all of its jobs, so each
-# one is looked up by the name that ci.yml gives to it.
+# one is looked up by its name.
 gate = conclusions(os.environ["GITHUB_RUN_ID"])
-modules = [module for module in json.loads(os.environ["MODULES"]) if gate.get(module) == "success"]
+modules = [module for module in json.loads(os.environ["MODULES"]) if gate.get(f"check / {module}") == "success"]
 proofs = [proof_of(module) for module in modules]
 with ThreadPoolExecutor() as pool:
     done = list(pool.map(proven, modules, proofs))
