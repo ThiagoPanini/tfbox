@@ -19,7 +19,7 @@ plugin "aws" {
 }
 
 # It rejects the /** ... */ opening comment that terraform-docs publishes.
-# check:structure keeps the rest of the rule: only # comments elsewhere.
+# check:standard keeps the rest of the rule: only # comments elsewhere.
 rule "terraform_comment_syntax" {
   enabled = false
 }
