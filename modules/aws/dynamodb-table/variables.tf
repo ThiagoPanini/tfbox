@@ -1,75 +1,111 @@
-/* -----------------------------------------------------------------------------
-  FILE: variables.tf
-  MODULE: aws/dynamodb-table
-
-  DESCRIPTION:
-    Variables for configuring DynamoDB table resources, including table name,
-    keys, attribute definitions, and billing mode. These variables enable
-    flexible and validated creation of DynamoDB tables within the
-    aws/dynamodb-table Terraform module.
------------------------------------------------------------------------------ */
-
 variable "name" {
-  description = "Name of the table to be created in DynamoDB"
+  description = "Table name."
   type        = string
-}
-
-variable "hash_key" {
-  description = "Attribute name to be used as primary key (hash key) of the table"
-  type        = string
-}
-
-variable "range_key" {
-  description = "Attribute name to be used as second part of the secondary key (range key) of the table"
-  type        = string
-  default     = null
-}
-
-variable "attributes" {
-  description = "Information about attributes used in index (hash and range key) of the table in the format [{'name': 'field_name', 'type': 'field_type'}]. All indexes defined for the table (hash key and range key) must mandatorily be contained as elements of this attribute list."
-  type        = list(map(string))
-  default     = []
+  nullable    = false
 
   validation {
-    condition = alltrue([
-      for type in distinct([
-        for attribute_map in var.attributes : attribute_map.type
-      ]) : contains(["S", "N", "B"], type)
-    ])
-    error_message = "DynamoDB table attributes need to be defined with primitive types that refer to: 'S' for strings, 'N' for numeric and 'B' for binary."
+    condition     = can(regex("^[0-9A-Za-z_.-]{3,255}$", var.name))
+    error_message = "name must have from 3 to 255 characters, only letters, digits, hyphens, underscores and dots."
   }
 }
 
-variable "billing_mode" {
-  description = "Type of billing associated with consumption of items from the created table"
-  type        = string
-  default     = "PAY_PER_REQUEST"
+variable "partition_key" {
+  description = <<-EOT
+    Partition key.
+
+    - `name`: name of the attribute.
+    - `type`: `S` for string, `N` for number or `B` for binary. Defaults to `S`.
+  EOT
+  type = object({
+    name = string
+    type = optional(string, "S")
+  })
+  nullable = false
 
   validation {
-    condition     = var.billing_mode == "PROVISIONED" || var.billing_mode == "PAY_PER_REQUEST"
-    error_message = "The variable value must be 'PROVISIONED' or 'PAY_PER_REQUEST'."
+    condition     = length(var.partition_key.name) >= 1 && length(var.partition_key.name) <= 255
+    error_message = "partition_key.name must have from 1 to 255 characters."
+  }
+
+  validation {
+    condition     = contains(["S", "N", "B"], var.partition_key.type)
+    error_message = "partition_key.type must be \"S\", \"N\" or \"B\"."
   }
 }
 
-variable "stream_enabled" {
-  description = "Indicates whether DynamoDB Streams is to be enabled (true) or disabled (false)."
-  type        = bool
-  default     = false
-}
+variable "sort_key" {
+  description = <<-EOT
+    Sort key, or null when the partition key alone identifies an item.
 
-variable "stream_view_type" {
-  description = "When an item in the table is modified, StreamViewType determines what information is written to the stream for this table. Valid values are: 'NEW_IMAGE', 'OLD_IMAGE', 'NEW_AND_OLD_IMAGES', 'KEYS_ONLY'."
-  type        = string
-  default     = null
+    - `name`: name of the attribute.
+    - `type`: `S` for string, `N` for number or `B` for binary. Defaults to `S`.
+  EOT
+  type = object({
+    name = string
+    type = optional(string, "S")
+  })
+  default = null
 
   validation {
-    condition     = var.stream_view_type == null || contains(["NEW_IMAGE", "OLD_IMAGE", "NEW_AND_OLD_IMAGES", "KEYS_ONLY"], var.stream_view_type)
-    error_message = "The variable value must be 'NEW_IMAGE', 'OLD_IMAGE', 'NEW_AND_OLD_IMAGES', or 'KEYS_ONLY'."
+    condition     = var.sort_key == null ? true : length(var.sort_key.name) >= 1 && length(var.sort_key.name) <= 255
+    error_message = "sort_key.name must have from 1 to 255 characters."
+  }
+
+  validation {
+    condition     = var.sort_key == null ? true : var.sort_key.name != var.partition_key.name
+    error_message = "sort_key.name must not be the attribute of the partition key."
+  }
+
+  validation {
+    condition     = var.sort_key == null ? true : contains(["S", "N", "B"], var.sort_key.type)
+    error_message = "sort_key.type must be \"S\", \"N\" or \"B\"."
+  }
+}
+
+variable "provisioned_capacity" {
+  description = <<-EOT
+    Capacity to reserve and pay for by the hour, or null to pay per request.
+
+    - `read_units`: read capacity units, at least 1.
+    - `write_units`: write capacity units, at least 1.
+  EOT
+  type = object({
+    read_units  = number
+    write_units = number
+  })
+  default = null
+
+  validation {
+    condition     = var.provisioned_capacity == null ? true : var.provisioned_capacity.read_units >= 1
+    error_message = "provisioned_capacity.read_units must be at least 1. To pay per request, set provisioned_capacity to null."
+  }
+
+  validation {
+    condition     = var.provisioned_capacity == null ? true : var.provisioned_capacity.write_units >= 1
+    error_message = "provisioned_capacity.write_units must be at least 1. To pay per request, set provisioned_capacity to null."
+  }
+}
+
+variable "stream" {
+  description = <<-EOT
+    Stream with the changes of the items, or null to have none.
+
+    - `view_type`: what a record carries. `KEYS_ONLY`, `NEW_IMAGE` for the item after the change, `OLD_IMAGE` for the item before it, or `NEW_AND_OLD_IMAGES`. Changing it replaces the stream, which gets another ARN.
+  EOT
+  type = object({
+    view_type = string
+  })
+  default = null
+
+  validation {
+    condition     = var.stream == null ? true : contains(["KEYS_ONLY", "NEW_IMAGE", "OLD_IMAGE", "NEW_AND_OLD_IMAGES"], var.stream.view_type)
+    error_message = "stream.view_type must be \"KEYS_ONLY\", \"NEW_IMAGE\", \"OLD_IMAGE\" or \"NEW_AND_OLD_IMAGES\"."
   }
 }
 
 variable "tags" {
-  description = "Tags to apply to the DynamoDB table."
+  description = "Tags of the table."
   type        = map(string)
   default     = {}
+  nullable    = false
 }

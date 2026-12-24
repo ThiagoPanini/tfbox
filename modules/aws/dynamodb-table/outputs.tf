@@ -1,27 +1,20 @@
-/* -----------------------------------------------------------------------------
-  FILE: outputs.tf
-  MODULE: aws/dynamodb-table
-
-  DESCRIPTION:
-    Outputs for the DynamoDB table module, including table name, ARN, and ID.
------------------------------------------------------------------------------ */
-
-output "table_name" {
-  description = "Name of the DynamoDB table."
+output "name" {
+  description = "Table name."
   value       = aws_dynamodb_table.this.name
 }
 
-output "table_arn" {
-  description = "ARN of the DynamoDB table."
+output "arn" {
+  description = "Table ARN."
   value       = aws_dynamodb_table.this.arn
 }
 
-output "table_id" {
-  description = "ID of the DynamoDB table."
+output "id" {
+  description = "Table ID, which is the table name."
   value       = aws_dynamodb_table.this.id
 }
 
 output "stream_arn" {
-  description = "ARN of the DynamoDB table stream."
-  value       = aws_dynamodb_table.this.stream_arn
+  description = "Stream ARN, or null when there is none."
+  # DynamoDB keeps reporting the last stream for a while after it is turned off.
+  value = var.stream == null ? null : aws_dynamodb_table.this.stream_arn
 }
