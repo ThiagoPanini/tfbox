@@ -10,6 +10,9 @@ What is left when the time is up makes it fail.
 Only for a queue it is enough that AWS accepts the deletion, which cannot be
 undone: SQS may go on listing the queue for a minute.
 
+A cluster that is inactive counts as deleted: ECS may go on returning it, and AWS
+does not say for how long.
+
 It also fails when the region has a Lambda function that is not from the tests:
 the region is reserved for them, and listing functions exposes the environment
 variables of each one. Only the number of functions is printed.
@@ -25,6 +28,7 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from itertools import batched
 
 PREFIX = "tfbox-test-"
 
@@ -47,7 +51,7 @@ def aws(service, operation, **options):
 
 def name_of(identifier):
     """The name in an ARN or in a queue URL, without the account ID they carry."""
-    return re.sub(r"^(arn:.*:|https:.*/)", "", identifier).removeprefix("policy/")
+    return re.sub(r"^(arn:.*:|https:.*/)", "", identifier).removeprefix("policy/").removeprefix("cluster/")
 
 
 def of_tests(identifiers):
@@ -78,10 +82,22 @@ def delete_layer(name):
         aws("lambda", "delete-layer-version", layer_name=name, version_number=str(version["Version"]))
 
 
+def clusters():
+    found = of_tests(aws("ecs", "list-clusters").get("clusterArns", []))
+    # ECS describes up to 100 clusters at a time. One that it fails to describe still counts.
+    inactive = {
+        cluster["clusterArn"]
+        for batch in batched(found, 100)
+        for cluster in aws("ecs", "describe-clusters", clusters=list(batch)).get("clusters", [])
+        if cluster["status"] == "INACTIVE"
+    }
+    return [arn for arn in found if arn not in inactive]
+
+
 def log_groups():
     return [
         group["logGroupName"]
-        for prefix in (PREFIX, f"/aws/lambda/{PREFIX}")
+        for prefix in (PREFIX, f"/aws/lambda/{PREFIX}", f"/aws/ecs/containerinsights/{PREFIX}")
         for group in aws("logs", "describe-log-groups", log_group_name_prefix=prefix).get("logGroups", [])
     ]
 
@@ -129,11 +145,12 @@ def delete_policy(arn):
     aws("iam", "delete-policy", policy_arn=arn)
 
 
-# What refers to a resource comes before it. The functions are listed apart.
+# What refers to a resource, or writes to it, comes before it. The functions are listed apart.
 KINDS = {
     "event rule": (rules, delete_rule),
     "function": (None, lambda name: aws("lambda", "delete-function", function_name=name)),
     "layer": (layers, delete_layer),
+    "cluster": (clusters, lambda arn: aws("ecs", "delete-cluster", cluster=arn)),
     "log group": (log_groups, lambda name: aws("logs", "delete-log-group", log_group_name=name)),
     "topic": (topics, delete_topic),
     "queue": (queues, lambda url: aws("sqs", "delete-queue", queue_url=url)),

@@ -2,11 +2,15 @@
 """The AWS CLI, over an account kept in the JSON file $FAKE_AWS.
 
 It refuses what AWS refuses because something else depends on the resource, and
-what the policy in infra/test-role/template.yaml does not allow.
+what the policy in infra/test-role/template.yaml does not allow, by action and by
+resource. Of the conditions of the policy, it only knows the region, and it
+ignores the statement with NotResource, about passing a role.
 
 The keys of the account are the kinds of resource below, and:
 - busy: names whose first deletion is refused;
-- slow: queues and tables that are still listed after being deleted;
+- slow: queues, tables and clusters that are still listed after being deleted;
+- fading_queues, fading_tables and fading_clusters: the slow ones already deleted.
+  The clusters are listed as inactive;
 - broken: operations that always fail.
 """
 
@@ -19,10 +23,12 @@ import sys
 from pathlib import Path
 
 ARN = "arn:aws:{}:ca-central-1:123456789012:{}"
-TARGETS = (
-    "rule", "name", "function-name", "layer-name", "log-group-name", "subscription-arn", "topic-arn",
-    "queue-url", "table-name", "role-name", "policy-arn",
-)
+# The options that name a resource, and what comes before the name in its ARN.
+TARGETS = {
+    "rule": "rule/", "name": "rule/", "function-name": "function:", "layer-name": "layer:", "cluster": "cluster/",
+    "clusters": "cluster/", "log-group-name": "log-group:", "subscription-arn": "", "topic-arn": "", "queue-url": "",
+    "table-name": "table/", "role-name": "role/", "policy-arn": "policy/",
+}
 
 path = Path(os.environ["FAKE_AWS"])
 # One process at a time, until this one ends.
@@ -37,34 +43,45 @@ for argument in arguments:
         values = options.setdefault(argument[2:], [])
     else:
         values.append(argument)
-target = next((options[name][0] for name in TARGETS if name in options), None)
+targets, before_name = next(((options[name], TARGETS[name]) for name in TARGETS if name in options), ([], ""))
+target = targets[0] if targets else None
 
 
 def fail(code, message):
     sys.exit(f"\nAn error occurred ({code}) when calling the {operation} operation: {message}")
 
 
+def arn_of(name):
+    if name.startswith("arn:"):
+        return name
+    arn = ARN.format(service, before_name + re.sub(r"^https:.*/", "", name))
+    return arn.replace(":ca-central-1:", "::") if service == "iam" else arn
+
+
 def check_permission():
     template = Path(__file__).parents[3].joinpath("infra/test-role/template.yaml").read_text()
+    policy = re.search(r"^  TestRolePolicy:\n(.*?)^  \w+:\n", template, re.S | re.M)[1]
+    policy = re.sub(r"^ *#.*\n", "", policy, flags=re.M)
+    policy = policy.replace("${AWS::Partition}", "aws").replace("${AWS::AccountId}", "123456789012")
+    statements = [
+        statement.partition(" Resource:") for statement in policy.split("- Sid: ")[1:] if "Condition:" not in statement
+    ]
 
-    def matches(sid):
-        statement = re.search(rf"- Sid: {sid}\n(.*?)\n +(- Sid|#)", template, re.S)[1]
-        actions = re.findall(r"(?:-|Action:) ([a-z]+:[A-Za-z*]+)$", statement, re.M)
-        return any(fnmatch.fnmatchcase(f"{service}:{operation}", action) for action in actions)
+    def listed(value, lines):
+        return any(fnmatch.fnmatchcase(value, pattern) for pattern in re.findall(r'[^\s"]+(?="?$)', lines, re.M))
+
+    def matches(effect, resource):
+        return any(
+            f"Effect: {effect}\n" in actions and listed(f"{service}:{operation}", actions) and listed(resource, resources)
+            for actions, _, resources in statements
+        )
 
     if service != "iam" and f":{os.environ.get('AWS_REGION')}:" not in template:
         fail("AccessDenied", "the policy does not allow this region")
-    if target is None:
-        allowed = matches("List")
-    else:
-        allowed = (
-            (matches("TestResources") or matches("TestRolesAndPolicies"))
-            and not matches("DenyDataAccessInvocationAndNewKeys")
-            and not matches("DenyBoundaryRemoval")
-            and re.search(r"(^|[:/])tfbox-test-", target)
-        )
-    if not allowed:
-        fail("AccessDenied", f"not authorized to perform: {service}:{operation} on {target or '*'}")
+    # An operation that names no resource needs a permission for all of them.
+    for resource in [arn_of(name) for name in targets] or ["*"]:
+        if not matches("Allow", resource) or matches("Deny", resource):
+            fail("AccessDenied", f"not authorized to perform: {service}:{operation} on {resource}")
 
 
 def names(kind):
@@ -105,6 +122,22 @@ def queue_urls():
     return {"QueueUrls": urls} if urls else None
 
 
+def cluster_statuses():
+    return dict.fromkeys(names("clusters"), "ACTIVE") | dict.fromkeys(names("fading_clusters"), "INACTIVE")
+
+
+def describe_clusters():
+    if len(targets) > 100:
+        fail("InvalidParameterException", "at most 100 clusters at a time")
+    statuses = cluster_statuses()
+    return {
+        "clusters": [
+            {"clusterArn": arn, "status": statuses[last_part(arn)]} for arn in targets if last_part(arn) in statuses
+        ],
+        "failures": [{"arn": arn, "reason": "MISSING"} for arn in targets if last_part(arn) not in statuses],
+    }
+
+
 def assume_role():
     if options["web-identity-token"] != ["token-for-sts.amazonaws.com"]:
         fail("InvalidIdentityToken", "the token is not valid")
@@ -143,6 +176,11 @@ OPERATIONS = {
         account["layers"][target].remove(int(options["version-number"][0])),
         account["layers"][target] or delete("layers", target),
     ),
+    "ecs list-clusters": lambda: {
+        "clusterArns": [ARN.format("ecs", f"cluster/{name}") for name in cluster_statuses()]
+    },
+    "ecs describe-clusters": describe_clusters,
+    "ecs delete-cluster": lambda: delete("clusters", last_part(target)),
     "logs describe-log-groups": lambda: {
         "logGroups": [{"logGroupName": name} for name in starting_with("log-group-name-prefix", "log_groups")]
     },
