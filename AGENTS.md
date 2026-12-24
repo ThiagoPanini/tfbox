@@ -1,6 +1,6 @@
 # tfbox
 
-Biblioteca de módulos Terraform para AWS. Cada diretório sob `modules/aws/` é um **módulo**, com versão própria. O resto é o **arnês**, que existe para verificar, entregar e publicar os módulos.
+Biblioteca de módulos Terraform para AWS. Cada diretório sob `modules/aws/` é um **módulo**, com versão própria. O resto é o **harness**, que existe para verificar, entregar e publicar os módulos.
 
 ## Preparação
 
@@ -20,7 +20,7 @@ O trabalho está pronto quando o gate fica verde para o que você mudou.
 # um módulo
 mise run check modules/aws/<módulo>
 
-# o arnês: o repositório inteiro e a prova de que cada check acusa
+# o harness: o repositório inteiro e a prova de que cada check acusa
 mise run check
 mise run test:gate
 mise run test:ci
