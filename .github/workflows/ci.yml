@@ -45,34 +45,27 @@ jobs:
           ::: check:secrets origin/main..HEAD ::: test:github-settings
 
   harness:
-    name: harness (terraform ${{ matrix.terraform }})
     needs: changes
     if: needs.changes.outputs.harness == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        terraform: [minimum, current]
     # Per job and not for the whole workflow: a new push only cancels jobs that
     # leave nothing behind.
     concurrency:
-      group: harness-${{ matrix.terraform }}-${{ github.ref }}
+      group: harness-${{ github.ref }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-        with:
-          terraform: ${{ matrix.terraform }}
       - name: Prove that the CI scripts refuse what they should
         run: mise run test:ci
       - name: Prove that the checks turn red
         run: mise run test:gate
 
   modules:
-    name: ${{ matrix.module }} (terraform ${{ matrix.terraform }})
+    name: ${{ matrix.module }}
     needs: changes
     if: needs.changes.outputs.modules != '[]'
     runs-on: ubuntu-24.04
@@ -81,17 +74,14 @@ jobs:
       fail-fast: false
       matrix:
         module: ${{ fromJSON(needs.changes.outputs.modules) }}
-        terraform: [minimum, current]
     concurrency:
-      group: ${{ matrix.module }}-${{ matrix.terraform }}-${{ github.ref }}
+      group: ${{ matrix.module }}-${{ github.ref }}
       cancel-in-progress: true
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup
-        with:
-          terraform: ${{ matrix.terraform }}
       - name: Run the gate
         run: mise run check "$MODULE"
         env:

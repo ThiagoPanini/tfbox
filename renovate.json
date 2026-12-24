@@ -1,7 +1,7 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "description": [
-    "includePaths lists every file whose versions Renovate updates. The version floors stay out of it: mise.tfmin.toml and the versions.tf of the modules and of their examples.",
+    "includePaths lists every file whose versions Renovate updates. The version floors, in the versions.tf of the modules and of their examples, stay out of it.",
     "ignorePaths is empty because config:recommended would ignore tests/, where the exact provider versions are."
   ],
   "extends": ["config:recommended"],

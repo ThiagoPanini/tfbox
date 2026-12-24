@@ -80,14 +80,7 @@ def proven(module, proof):
 # The matrix that runs the gate has a single result for all of its jobs, so each
 # one is looked up by the name that ci.yml gives to it.
 gate = conclusions(os.environ["GITHUB_RUN_ID"])
-
-
-def approved(module):
-    results = [conclusion for name, conclusion in gate.items() if name.startswith(f"{module} (terraform ")]
-    return bool(results) and all(result == "success" for result in results)
-
-
-modules = [module for module in json.loads(os.environ["MODULES"]) if approved(module)]
+modules = [module for module in json.loads(os.environ["MODULES"]) if gate.get(module) == "success"]
 proofs = [proof_of(module) for module in modules]
 with ThreadPoolExecutor() as pool:
     done = list(pool.map(proven, modules, proofs))

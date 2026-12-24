@@ -349,10 +349,8 @@ ACTIONS_ID_TOKEN_REQUEST_URL='' expect fails "ACTIONS_ID_TOKEN_REQUEST_URL" ci/s
 
 export GITHUB_REPOSITORY=owner/repo GITHUB_RUN_ID=51 MODULES='["modules/aws/alpha", "modules/aws/beta"]'
 export FAKE_GITHUB=$work/github
-gate_passed=("success 1 modules/aws/alpha (terraform minimum)" "success 1 modules/aws/alpha (terraform current)"
-  "success 1 modules/aws/beta (terraform minimum)" "success 1 modules/aws/beta (terraform current)")
 
-# The jobs of a run, from arguments such as "success 1 modules/aws/alpha (terraform current)".
+# The jobs of a run, from arguments such as "success 1 modules/aws/alpha".
 jobs() {
   local run=$1 job conclusion attempt title
   shift
@@ -371,7 +369,7 @@ new_pending_case() {
   rm -rf "$FAKE_GITHUB"
   mkdir "$FAKE_GITHUB"
   touch "$FAKE_GITHUB/artifacts"
-  jobs 51 "${gate_passed[@]}"
+  jobs 51 "success 1 modules/aws/alpha" "success 1 modules/aws/beta"
 }
 
 # Records on GitHub the proof of alpha, left by run 40, in which alpha was
@@ -456,19 +454,17 @@ new_pending_case "proof of a longer name"
 echo '{"name": "apply-alpha", "expired": false, "workflow_run": {"id": 40, "repository_id": 1, "head_repository_id": 1, "head_branch": "feature/improving-modules"}}' >"$FAKE_GITHUB/artifacts"
 expect_pending "$alpha, $beta"
 
-new_pending_case "module that fails in one of the versions of Terraform"
+new_pending_case "module whose gate failed"
 prove_alpha
-jobs 51 "success 1 changes" "success 1 modules/aws/alpha (terraform minimum)" "failure 1 modules/aws/alpha (terraform current)" \
-  "success 1 modules/aws/beta (terraform minimum)" "success 1 modules/aws/beta (terraform current)"
+jobs 51 "success 1 changes" "failure 1 modules/aws/alpha" "success 1 modules/aws/beta"
 expect passes 'modules=["modules/aws/beta"]' ci/pending
 
 new_pending_case "module that passes when its job is run again"
-jobs 51 "success 2 modules/aws/alpha (terraform current)" "success 1 modules/aws/alpha (terraform minimum)" \
-  "failure 1 modules/aws/alpha (terraform current)" "cancelled 1 modules/aws/beta (terraform current)"
+jobs 51 "success 2 modules/aws/alpha" "failure 1 modules/aws/alpha" "cancelled 1 modules/aws/beta"
 expect passes 'modules=["modules/aws/alpha"]' ci/pending
 
 new_pending_case "module that no job checked"
-jobs 51 "success 1 changes" "success 1 modules/aws/alpha-two (terraform current)"
+jobs 51 "success 1 changes" "success 1 modules/aws/alpha-two"
 expect passes $'pending=[]\nmodules=[]' ci/pending
 
 new_pending_case "failed listing of jobs"

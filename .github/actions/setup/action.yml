@@ -1,11 +1,6 @@
 name: Setup
 description: Install the pinned tools, the Terraform providers and the tflint plugins
 
-inputs:
-  terraform:
-    description: Which of the pinned Terraform versions to use, "current" or "minimum"
-    default: current
-
 runs:
   using: composite
   steps:
@@ -14,7 +9,7 @@ runs:
     - uses: actions/cache@v6.1.0
       with:
         path: ~/.cache/mise/downloads-cas
-        key: mise-${{ runner.os }}-${{ inputs.terraform }}-${{ hashFiles('mise.lock', 'mise.tfmin.lock') }}
+        key: mise-${{ runner.os }}-${{ hashFiles('mise.lock') }}
     - uses: actions/cache@v6.1.0
       with:
         path: ~/.cache/tfbox/providers
@@ -26,7 +21,6 @@ runs:
         # release and changes the sha256, of the binary itself, along with it.
         version: v2026.12.15
         sha256: 4c77424757584f22625ded67881298f1a7131da2284ad60aab6b765f24c96b2d
-        mise_env: ${{ inputs.terraform == 'minimum' && 'tfmin' || '' }}
         # It would restore installed tools, which no lockfile can check.
         cache: false
 

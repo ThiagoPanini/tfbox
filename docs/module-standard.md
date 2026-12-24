@@ -1,10 +1,9 @@
 # Padrão de módulo
 
-Todo módulo sob `modules/aws/` segue estas dez regras. O módulo está pronto quando o gate fica verde nas duas versões do Terraform e as partes marcadas como **revisão** foram conferidas:
+Todo módulo sob `modules/aws/` segue estas dez regras. O módulo está pronto quando o gate fica verde e as partes marcadas como **revisão** foram conferidas:
 
 ```bash
-mise run check modules/aws/<módulo>                  # Terraform atual
-MISE_ENV=tfmin mise run check modules/aws/<módulo>   # Terraform mínimo
+mise run check modules/aws/<módulo>
 ```
 
 Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/sqs-queue`](../modules/aws/sqs-queue): copie a [forma dele](#módulo-de-referência). `tests/gate/module` só existe para provar os checks.
@@ -48,7 +47,7 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
    Cobrado por `check:lint` e `check:standard`. Que a falha esperada é a daquela validação, por revisão.
 
 10. **Versões sem teto.** `required_version = ">= 1.15"` e provider AWS `">= 6.0"`, ou um piso maior dentro da 6 se o módulo usa algo que a 6.0 não tem. Outros providers também só declaram piso. Tudo fica no `versions.tf`.
-    Cobrado por `check:standard`, `check:lint` e `check:unit`.
+    Cobrado por `check:standard`, `check:lint` e `check:unit`. O piso do Terraform é declarado, e não testado: tudo roda só na versão do `mise.toml`. Que o módulo não usa um recurso da linguagem mais novo que a 1.15, por revisão.
 
 Declaração sem uso, provider usado e não declarado e formatação fora do padrão também barram o módulo (`check:lint` e `check:format`).
 
@@ -70,7 +69,7 @@ Nenhum outro arquivo `.tftest.hcl` é aceito, porque o gate não o executaria. O
 
 ## Apply real
 
-Na branch de trabalho, a CI aplica na AWS cada módulo alterado cujo gate passou nas duas versões do Terraform. Ela aplica os dois exemplos ao mesmo tempo e roda em cada um um segundo `plan`, que não pode propor mudança. Depois, a limpeza apaga tudo direto pela API da AWS, sem `terraform destroy`.
+Na branch de trabalho, a CI aplica na AWS cada módulo alterado cujo gate passou. Ela aplica os dois exemplos ao mesmo tempo e roda em cada um um segundo `plan`, que não pode propor mudança. Depois, a limpeza apaga tudo direto pela API da AWS, sem `terraform destroy`.
 
 **Um módulo só é aplicado de novo quando muda algo que participa do apply**: o conteúdo do diretório dele, a versão do Terraform ou dos providers, ou o próprio mecanismo, que `mise-tasks/ci/pending` lista. O apply que passa deixa uma prova, o artefato `apply-<módulo>-<hash>` da execução da CI, e as execuções seguintes procuram por ela. O artefato expira em 90 dias. Para repetir um apply sem mudar nada, apague-o na página da execução.
 

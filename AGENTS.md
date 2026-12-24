@@ -17,9 +17,8 @@ O pré-requisito é o [mise](https://mise.jdx.dev), em Linux x64: ele instala as
 O trabalho está pronto quando o gate fica verde para o que você mudou.
 
 ```bash
-# um módulo: no Terraform atual e no mínimo
+# um módulo
 mise run check modules/aws/<módulo>
-MISE_ENV=tfmin mise run check modules/aws/<módulo>
 
 # o arnês: o repositório inteiro e a prova de que cada check acusa
 mise run check
