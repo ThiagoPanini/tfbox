@@ -7,7 +7,9 @@ lefthook: mise exec -- lefthook
 commit-msg:
   jobs:
     - name: conventional-commit
-      run: cog verify --file {1}
+      # A fixup is folded before the push, where check:commits refuses it.
+      run: cog verify --ignore-fixup-commits --file {1}
+      fail_text: "for a temporary commit, use git commit --fixup=<commit>, and fold it with git rebase --autosquash"
 
 pre-push:
   jobs:

@@ -92,6 +92,11 @@ commit "changes the harness" mise-tasks/check/unit
 commit "chore: changes it again" mise-tasks/check/unit
 expect fails "changes the harness" check/commits
 
+new_case "fixup that was not folded"
+commit "chore: changes the harness" mise-tasks/check/unit
+commit "fixup! chore: changes the harness" mise-tasks/check/unit
+expect fails "fixup! chore: changes the harness" check/commits
+
 new_case "two modules in one commit"
 commit "feat(alpha): changes two modules" modules/aws/alpha/main.tf modules/aws/beta/main.tf
 expect fails "touches 2 modules (alpha, beta)" check/commits
@@ -143,6 +148,26 @@ expect fails "fetch the full history first" check/commits
 new_case "unknown base"
 in_repo update-ref -d refs/remotes/origin/main
 expect fails "no common history with origin/main" check/commits
+
+# --- commit-msg hook ---
+
+# Checks what the hook of this checkout says of a message.
+expect_hook() {
+  local outcome=$1 message=$2 actual=passes
+  echo "$message" >"$work/message"
+  output=$(lefthook run commit-msg --no-auto-install "$work/message" 2>&1) || actual=fails
+  if [[ $actual == "$outcome" ]]; then
+    echo "ok   commit-msg: $message"
+  else
+    echo "FAIL commit-msg: expected that it $outcome: $message" >&2
+    echo "$output" >&2
+    status=1
+  fi
+}
+
+expect_hook passes "fix(alpha): corrects the module"
+expect_hook passes "fixup! fix(alpha): corrects the module"
+expect_hook fails "wip"
 
 # --- ci:changes ---
 
