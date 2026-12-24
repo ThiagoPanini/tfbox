@@ -18,3 +18,7 @@ Os testes usam a conta principal, e o confinamento está na política do papel d
 - A limpeza falha se restar na região uma função Lambda sem o prefixo `tfbox-test-`: é o sinal de que a região deixou de ser só dos testes.
 - Mudança em `infra/test-role/` é mudança na fronteira de segurança do projeto, e só chega à conta com uma sessão aberta pelo mantenedor ([ADR-0001](0001-real-apply-only-in-ci.md)).
 - Reabra esta decisão quando um módulo exigir um serviço que o papel ainda não cobre, ou se houver dados de terceiros na conta.
+
+## Reaberturas
+
+- **24/12/2026, por causa do ECS: mantida.** Clusters não executam código e aceitam confinamento por prefixo. O papel também pode criar a service-linked role do ECS, a única role sem o permissions boundary: a AWS fixa as permissões dela, e só o ECS a assume. Um módulo que execute contêiner exige reabrir de novo.
