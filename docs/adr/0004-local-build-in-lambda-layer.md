@@ -6,7 +6,7 @@ Os módulos não rodam shell na máquina de quem os chama ([regra 7 do padrão](
 
 ## Decisão
 
-`modules/aws/lambda-layer` pode construir o artefato com shell, na máquina que roda o Terraform, porque construir é o propósito do módulo. É o único. As condições da exceção estão na regra 7: `terraform_data`, requisito de host documentado e idempotência provada pelo teste de integração.
+`modules/aws/lambda-layer` pode construir o artefato com shell, na máquina que roda o Terraform, porque construir é o propósito do módulo. É o único. As condições da exceção estão na regra 7: `terraform_data`, requisito de host documentado e idempotência provada pelo segundo `plan` do apply real.
 
 ## Consequências
 
