@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Apply a module for real: its integration test and then its examples"
+#MISE description="Apply the examples of a module for real"
 #MISE hide=true
 #USAGE arg "<module>"
 #
@@ -21,18 +21,6 @@ checkout() {
   rm -rf "$1"
   mkdir -p "$1/tmp"
   git archive HEAD "$module" | tar -x -C "$1"
-}
-
-run_integration_test() {
-  local directory=$work/integration
-  checkout "$directory"
-  terraform -chdir="$directory/$module" init -no-color -input=false >/dev/null
-  terraform -chdir="$directory/$module" test -no-color -filter=tests/integration.tftest.hcl | tee "$work/integration.log"
-  # Terraform reports success when the filter matches nothing.
-  if ! grep -qE '^Success! [1-9][0-9]* passed, 0 failed' "$work/integration.log"; then
-    echo "no integration test ran" >&2
-    return 1
-  fi
 }
 
 prove_example() {
@@ -64,10 +52,6 @@ label() {
 status=0
 # Waited for in the background: before a `||` or inside an `if`, a function goes
 # on after a command that fails.
-{ run_integration_test 2>&1 | label integration; } &
-wait "$!" || status=1
-
-# They come second because the test applies the same examples, with the same names.
 proofs=()
 for example in "$module"/examples/*/; do
   name=$(basename "$example")

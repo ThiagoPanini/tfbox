@@ -18,7 +18,6 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
    examples/basic/     main.tf  variables.tf  outputs.tf  versions.tf
    examples/complete/  main.tf  variables.tf  outputs.tf  versions.tf
    tests/unit.tftest.hcl
-   tests/integration.tftest.hcl
    ```
 
    Outros arquivos `.tf` agrupam recursos por assunto, como no guia de estilo da HashiCorp. Os exemplos são só esses dois, aplicáveis sem edição, e todo nome de recurso neles começa com a variável `name_prefix`. Os testes estão descritos [abaixo](#testes).
@@ -39,7 +38,7 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
 6. **Sub-recurso opcional é um objeto.** Uma única variável do tipo `object`, que vale `null` quando o sub-recurso está desligado. Não há booleano `create_*` com uma família de variáveis prefixadas.
    Cobrado por revisão.
 
-7. **Nada é gravado no disco de quem chama.** O módulo pode ler arquivos de quem o chama. Shell só é permitido quando construir um artefato é o propósito do módulo, o que hoje vale só para `modules/aws/lambda-layer`: nesse caso usa-se `terraform_data`, o comentário de abertura documenta o que a máquina precisa ter e o teste de integração prova a idempotência.
+7. **Nada é gravado no disco de quem chama.** O módulo pode ler arquivos de quem o chama. Shell só é permitido quando construir um artefato é o propósito do módulo, o que hoje vale só para `modules/aws/lambda-layer`: nesse caso usa-se `terraform_data`, o comentário de abertura documenta o que a máquina precisa ter e o segundo `plan` do [apply real](#apply-real) prova a idempotência.
    O shell é cobrado por `check:standard`. Os providers que gravam arquivos ou executam comandos (`local`, `null`, `external`) não estão disponíveis, o que é cobrado por `check:unit`. O resto, por revisão.
 
 8. **Nome e tags passam sem transformação.** A convenção de nomes é de quem consome. Só se acrescenta o sufixo que a AWS exige, como `.fifo`. Todo nome que o módulo deriva começa com o nome do recurso principal (`<nome>-trigger`, nunca `trigger-<nome>`), e o teste unitário confere isso com `startswith`: o [papel de teste](aws-test-role.md#regras-para-exemplos-e-testes) nega o que foge do prefixo.
@@ -65,27 +64,23 @@ O que `modules/aws/sqs-queue` resolve e nenhum check cobra:
 
 ## Testes
 
-- **Unitários** (`tests/unit.tftest.hcl`): `mock_provider "aws" {}` e `command = plan` em todo `run`. Rodam sem credencial, cobrem a lógica condicional e cada validação, e conferem o comportamento pela interface do módulo. No `plan`, ARN e URL ainda são desconhecidos: para conferi-los, use `override_during = plan`. Um `run` que planeja um exemplo só é simulado se o `versions.tf` do exemplo declara o provider.
-- **Integração** (`tests/integration.tftest.hcl`): aplica os exemplos com `command = apply` e confere os outputs, sem simular nada. Os atributos que nenhum output mostra são conferidos num `run` sem bloco `module`, que aplica o próprio módulo. Só a CI o executa, com [as variáveis do apply real](#apply-real). `test { parallel = true }` roda ao mesmo tempo os `run` que não dependem um do outro, o que poupa minutos quando o provider espera a AWS.
+`tests/unit.tftest.hcl` leva `mock_provider "aws" {}` e `command = plan` em todo `run`. Roda sem credencial, cobre a lógica condicional e cada validação, e confere o comportamento pela interface do módulo. No `plan`, ARN e URL ainda são desconhecidos: para conferi-los, use `override_during = plan`. Um `run` que planeja um exemplo só é simulado se o `versions.tf` do exemplo declara o provider.
 
-Nenhum outro arquivo `.tftest.hcl` é aceito, porque o gate não o executaria.
+Nenhum outro arquivo `.tftest.hcl` é aceito, porque o gate não o executaria. O que só a AWS sabe responder é provado pelos exemplos, no [apply real](#apply-real). Por isso o `complete` usa toda opção que cria um recurso ou que a AWS pode recusar.
 
 ## Apply real
 
-Na branch de trabalho, a CI aplica na AWS cada módulo alterado cujo gate passou nas duas versões do Terraform:
-
-1. roda o teste de integração;
-2. aplica cada exemplo, roda um segundo `plan`, que não pode propor mudança, e destrói tudo. Os dois exemplos rodam ao mesmo tempo.
+Na branch de trabalho, a CI aplica na AWS cada módulo alterado cujo gate passou nas duas versões do Terraform. Ela aplica os dois exemplos ao mesmo tempo, roda em cada um um segundo `plan`, que não pode propor mudança, e destrói tudo.
 
 Ela entrega três variáveis pelo ambiente:
 
 | Variável | Valor | Quem a usa |
 | --- | --- | --- |
 | `AWS_REGION` | a região dos testes | o provider, que a lê sozinho |
-| `TF_VAR_name_prefix` | `tfbox-test-<número da execução>-<módulo>-` | todo exemplo, no nome de todo recurso, e o teste de integração |
-| `TF_VAR_permissions_boundary_arn` | o ARN do permissions boundary | só o exemplo ou teste que cria role; no exemplo, com `default = null` |
+| `TF_VAR_name_prefix` | `tfbox-test-<número da execução>-<módulo>-` | todo exemplo, no nome de todo recurso |
+| `TF_VAR_permissions_boundary_arn` | o ARN do permissions boundary | só o exemplo que cria role, com `default = null` |
 
-- **Nem exemplo nem teste dá valor a elas.** O teste de integração declara as variáveis que usa e não as define: o valor do arquivo venceria, em silêncio, o da CI. Quem não usa uma variável não a declara, e o Terraform a ignora. Cobrado por `check:standard`.
+- **O exemplo declara só as variáveis que usa.** O Terraform ignora as outras. Que a região não aparece no exemplo é cobrado por `check:standard`.
 - **Sobram 31 caracteres para o nome** depois do prefixo, numa execução de número com cinco dígitos e contando os sufixos do módulo (`-trigger`, `-dlq.fifo`). É a folga da função, da role e da regra do EventBridge em `lambda-function`, que a AWS limita a 64. A role tem 38 em `iam-role`, e a fila tem 53 em `sqs-queue`.
 - **O segundo `plan` é o de uma máquina limpa**: tem o state, mas nada do que o `apply` gravou no diretório do módulo, no do exemplo ou no temporário (`TMPDIR`). Um módulo que constrói um artefato local passa por ele se o `plan` não depende de o artefato existir.
 

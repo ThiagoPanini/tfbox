@@ -12,14 +12,6 @@ case $command in
   init)
     touch "$directory/initialized"
     ;;
-  test)
-    [[ -f $directory/initialized && $* == *"-filter=tests/integration.tftest.hcl"* ]]
-    if [[ ${BREAK:-} == "find tests" ]]; then
-      echo "Success! 0 passed, 0 failed."
-    else
-      echo "Success! 3 passed, 0 failed."
-    fi
-    ;;
   apply)
     [[ -f $directory/initialized && $* == *"-auto-approve"* ]]
     touch "$resource"

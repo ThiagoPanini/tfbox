@@ -19,12 +19,10 @@ SHELL_MODULES = {"modules/aws/lambda-layer"}
 EXAMPLES = {"basic", "complete"}
 CONFIGURATION_FILES = ("main.tf", "variables.tf", "outputs.tf", "versions.tf")
 UNIT_TESTS = "tests/unit.tftest.hcl"
-INTEGRATION_TESTS = "tests/integration.tftest.hcl"
 REQUIRED_FILES = [
     *CONFIGURATION_FILES,
     *(f"examples/{example}/{name}" for example in sorted(EXAMPLES) for name in CONFIGURATION_FILES),
     UNIT_TESTS,
-    INTEGRATION_TESTS,
 ]
 
 EXCEPTION = re.compile(r"(trivy|tfsec):ignore|tflint-ignore")
@@ -66,7 +64,7 @@ def check_layout():
     for example in sorted(examples - EXAMPLES):
         report(f"examples/{example}", "only basic and complete are allowed (rule 1)")
     for name in files:
-        if re.search(r"\.tftest\.(hcl|json)$", name) and name not in (UNIT_TESTS, INTEGRATION_TESTS):
+        if re.search(r"\.tftest\.(hcl|json)$", name) and name != UNIT_TESTS:
             report(name, "the gate would never run it (rule 1)")
         if Path(name).name.lower().startswith("readme"):
             report(name, "the documentation is generated from the code (rule 1)")
@@ -156,20 +154,6 @@ def check_unit_tests():
                 )
 
 
-def check_integration_tests():
-    if INTEGRATION_TESTS not in texts:
-        return
-    text = without_comments(texts[INTEGRATION_TESTS])
-    if not blocks("run", text):
-        report(INTEGRATION_TESTS, "has no run block (rule 1)")
-    if re.search(r"^\s*(mock_|override_)\w+", text, re.M):
-        report(INTEGRATION_TESTS, "must not mock anything (rule 1)")
-    # A value set in the file silently wins over the one the CI gives in TF_VAR_<name>.
-    for variable in ("name_prefix", "permissions_boundary_arn"):
-        if re.search(rf"^\s*{variable}\s*=", text, re.M):
-            report(INTEGRATION_TESTS, f"must not set {variable}, which comes from the environment (rule 1)")
-
-
 def check_region():
     for name, text in texts.items():
         if name.startswith(("examples/", "tests/")) and re.search(r"^\s*region\s*=", text, re.M):
@@ -196,7 +180,6 @@ check_provider_blocks()
 check_shell()
 check_versions()
 check_unit_tests()
-check_integration_tests()
 check_region()
 check_exceptions()
 

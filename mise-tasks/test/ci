@@ -376,8 +376,8 @@ GITHUB_RUN_ID=52 expect fails "" ci/approved
 # Starts a case with a complete module and an empty account.
 new_apply_case() {
   new_case "$1"
-  commit "feat(alpha): completes the module" modules/aws/alpha/tests/integration.tftest.hcl \
-    modules/aws/alpha/examples/basic/main.tf modules/aws/alpha/examples/complete/main.tf
+  commit "feat(alpha): completes the module" modules/aws/alpha/examples/basic/main.tf \
+    modules/aws/alpha/examples/complete/main.tf
   export FAKE_RESOURCES=$work/resources
   rm -rf "$FAKE_RESOURCES" "$FAKE_RESOURCES.created"
   mkdir "$FAKE_RESOURCES"
@@ -398,7 +398,7 @@ expect_resources() {
 }
 
 new_apply_case "module that applies"
-expect passes "[integration] Success! 3 passed" ci/apply modules/aws/alpha
+expect passes "[complete] planning again" ci/apply modules/aws/alpha
 expect_resources ""
 
 new_apply_case "example that the second plan would change"
@@ -412,13 +412,6 @@ expect_resources ""
 new_apply_case "example that is not destroyed"
 BREAK="destroy basic" expect fails "[basic] Error: broken destroy" ci/apply modules/aws/alpha
 expect_resources "tfbox-test-7-alpha-basic"
-
-new_apply_case "integration test that fails"
-BREAK="test alpha" expect fails "[integration] Error: broken test" ci/apply modules/aws/alpha
-expect_resources ""
-
-new_apply_case "integration test that does not run"
-BREAK="find tests" expect fails "no integration test ran" ci/apply modules/aws/alpha
 
 new_apply_case "apply outside the CI"
 GITHUB_RUN_NUMBER='' expect fails "only the CI" ci/apply modules/aws/alpha
