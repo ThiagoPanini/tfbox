@@ -220,13 +220,13 @@ sed -i 's/dead_letter_queue =/dlq               =/' "$copy/examples/complete/mai
 
 # --- test-role ---
 
-# The same as defect, for the template of the test role.
+# The same as defect, for a template: the one of the test role, or another.
 template_defect() {
   copy=$work/$1.yaml
   names+=("$1")
   runs+=("check:test-role $copy")
   messages+=("$2")
-  cp infra/test-role/template.yaml "$copy"
+  cp "${3:-infra/test-role/template.yaml}" "$copy"
 }
 
 template_defect oversized-policy 'more than the 6144 that IAM accepts'
@@ -239,6 +239,53 @@ sed -i 's|:cluster/tfbox-test-\*$|:cluster/*|' "$copy"
 
 template_defect action-beyond-the-tests 'List allows lambda:GetFunction on *'
 sed -i 's/^\( *- \)lambda:ListFunctions$/&\n\1lambda:GetFunction/' "$copy"
+
+# Confinement by the Name tag, in the second policy of a throwaway template. As it
+# is, the template must pass.
+tagged=tests/test-role/template.yaml
+template_defect confined-by-tag '] passed' "$tagged"
+
+# Drops from a statement of $copy what goes from a line of its condition to
+# another: all of the condition, or an operator with its key.
+drop() {
+  sed -i "/Sid: $1$/,/Sid: /{/^ *$2:/,\\#^ *$3:#d}" "$copy"
+}
+
+template_defect untagged-creation 'CreateSecurityGroups allows ec2:CreateSecurityGroup on' "$tagged"
+drop CreateSecurityGroups Condition aws:TagKeys
+
+template_defect creation-with-any-spelling 'CreateSecurityGroups allows ec2:CreateSecurityGroup on' "$tagged"
+drop CreateSecurityGroups ForAnyValue:StringEquals aws:TagKeys
+
+template_defect creation-with-another-tag 'CreateSecurityGroups allows ec2:CreateSecurityGroup on' "$tagged"
+sed -i 's|aws:RequestTag/Name|aws:RequestTag/Owner|' "$copy"
+
+template_defect creation-with-more-values 'CreateSecurityGroups allows ec2:CreateSecurityGroup on' "$tagged"
+sed -i 's|aws:RequestTag/Name: \(.*\)|aws:RequestTag/Name: [\1, shop-*]|' "$copy"
+
+template_defect creation-of-another-type 'CreateSecurityGroups allows ec2:CreateSecurityGroup on arn:aws:ec2:ca-central-1:123456789012:subnet/*' "$tagged"
+sed -i '/Sid: CreateSecurityGroups$/,/Resource:/s|security-group/|subnet/|' "$copy"
+
+template_defect tag-written-at-any-time 'TagSecurityGroupsOnCreation allows ec2:CreateTags on' "$tagged"
+drop TagSecurityGroupsOnCreation Condition ec2:CreateAction
+
+template_defect change-without-the-tag 'ChangeSecurityGroups allows ec2:DeleteSecurityGroup on' "$tagged"
+drop ChangeSecurityGroups Condition aws:ResourceTag/Name
+
+template_defect change-with-another-value 'ChangeSecurityGroups allows ec2:DeleteSecurityGroup on' "$tagged"
+sed -i 's|aws:ResourceTag/Name: tfbox-test-\*|aws:ResourceTag/Name: tfbox-*|' "$copy"
+
+template_defect change-by-the-tag-of-the-request 'ChangeSecurityGroups allows ec2:DeleteSecurityGroup on' "$tagged"
+sed -i 's|aws:ResourceTag/Name: tfbox|aws:RequestTag/Name: tfbox|' "$copy"
+
+template_defect removal-of-the-tag 'ChangeSecurityGroups allows ec2:DeleteTags on' "$tagged"
+sed -i 's|ec2:DeleteSecurityGroup|ec2:DeleteTags|' "$copy"
+
+template_defect wildcard-by-tag 'ChangeSecurityGroups allows ec2:* on' "$tagged"
+sed -i 's|ec2:DeleteSecurityGroup|ec2:*|' "$copy"
+
+template_defect target-of-someone-else 'RegisterScalableTargets allows application-autoscaling:TagResource on' "$tagged"
+drop RegisterScalableTargets '"Null"' aws:ResourceTag/Name
 
 # --- run ---
 

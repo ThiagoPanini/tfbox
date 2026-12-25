@@ -21,10 +21,54 @@ ALLOWED = (
         rf"arn:aws:iam::{ACCOUNT}:role/aws-service-role/ecs\.amazonaws\.com/AWSServiceRoleForECS\*",
     ),
 )
+# A security group and a scalable target have no name in their ARN, and are
+# confined by the Name tag, as AWS documents it: asked for in the creation, looked
+# at in every later action, and never written again. The key of a condition is not
+# case-sensitive, so aws:TagKeys refuses a tag called "name".
+GIVES_THE_NAME = {
+    "StringLike": {"aws:RequestTag/Name": "tfbox-test-*"},
+    "ForAnyValue:StringEquals": {"aws:TagKeys": "Name"},
+}
+HAS_THE_NAME = {"StringLike": {"aws:ResourceTag/Name": "tfbox-test-*"}}
+# What an Allow may give by tag, as triples of action, resource and the condition
+# that the statement must have.
+ALLOWED_BY_TAG = (
+    (r"ec2:CreateSecurityGroup", r".+:security-group/\*", GIVES_THE_NAME),
+    # AWS also checks the creation against the VPC, without the tags of the request.
+    # This gives nothing by itself: the check against the group is still there.
+    (r"ec2:CreateSecurityGroup", r".+:vpc/\*", {}),
+    # Only as part of the creation. Otherwise it would take over any group.
+    (r"ec2:CreateTags", r".+:security-group/\*", {"StringEquals": {"ec2:CreateAction": "CreateSecurityGroup"}}),
+    # Both also reach a target that exists, and no key tells a creation apart: a
+    # target that has a name already is refused.
+    (
+        r"application-autoscaling:(RegisterScalableTarget|TagResource)",
+        r".+:scalable-target/\*",
+        GIVES_THE_NAME | {"Null": {"aws:ResourceTag/Name": "true"}},
+    ),
+    # No wildcard, which could include an action that writes tags.
+    (r"(ec2|application-autoscaling):(?!Create|(?i:\w*tag))[A-Za-z]+", r".+", HAS_THE_NAME),
+)
 
 
 def as_list(value):
     return value if isinstance(value, list) else [value]
+
+
+def requires(condition, required):
+    """Whether a condition has all that is required. More operators and keys only narrow it, and more values open it."""
+    return all(
+        as_list(condition.get(operator, {}).get(key)) == [value]
+        for operator, keys in required.items()
+        for key, value in keys.items()
+    )
+
+
+def is_confined(action, arn, condition):
+    return any(re.fullmatch(a, action) and re.fullmatch(r, arn) for a, r in ALLOWED) or any(
+        re.fullmatch(a, action) and re.fullmatch(r, arn) and requires(condition, required)
+        for a, r, required in ALLOWED_BY_TAG
+    )
 
 
 class TestRolePolicies(CloudFormationLintRule):
@@ -48,7 +92,7 @@ class TestRolePolicies(CloudFormationLintRule):
                 # NotAction and NotResource give everything but what they list.
                 pairs = product(as_list(statement.get("Action", "*")), as_list(statement.get("Resource", "*")))
                 for action, arn in pairs:
-                    if not any(re.fullmatch(a, action) and re.fullmatch(r, arn) for a, r in ALLOWED):
+                    if not is_confined(action, arn, statement.get("Condition", {})):
                         message = f"{statement['Sid']} allows {action} on {arn}, which is not only of the tests"
                         matches.append(RuleMatch([*path, "Statement", index], message))
         return matches
