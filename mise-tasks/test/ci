@@ -895,6 +895,101 @@ expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
 
 unset FAKE_AWS_TEMPLATE
 
+# --- the build of an image in ecs-service ---
+
+export FAKE_DOCKER=$work/docker.json
+image=123456789012.dkr.ecr.ca-central-1.amazonaws.com/orders:4f5e
+# Made up in each run, to be the password that ECR gives and the fake docker expects.
+FAKE_ECR_PASSWORD=$(od -An -N 16 -t x1 /dev/urandom | tr -d ' \n')
+export FAKE_ECR_PASSWORD
+
+# Runs the steps of the build as Terraform does: the way build.tf calls them, one
+# after the other, until one fails. An expression without a value here is an error.
+cat >"$work/build-steps" <<'PYTHON'
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+module, image = sys.argv[1:]
+values = {
+    "self.input": image,
+    "var.build.source_dir": "app",
+    "var.build.dockerfile": "docker/Dockerfile",
+    "jsonencode(var.build.args)": json.dumps({"NOTE": "$HOME; a = b", "VERSION": "1.4.0"}),
+    "var.cpu_architecture": "ARM64",
+    "ephemeral.aws_ecr_authorization_token.this[0].password": os.environ["FAKE_ECR_PASSWORD"],
+}
+steps = re.findall(r'^  provisioner "local-exec" \{\n(.*?)^  \}', Path(module, "build.tf").read_text(), re.M | re.S)
+# Terraform hides what a step with a secret prints, and the log of the build has to be seen.
+assert len(steps) == 2 and "ephemeral" not in steps[0], steps
+for step in steps:
+    settings, environment = re.fullmatch(r"(.*)    environment = \{\n(.*)    \}\n", step, re.S).groups()
+    interpreter, command = re.fullmatch(r" +interpreter = (.*)\n +command +=(.*)\n", settings).groups()
+    arguments = [*json.loads(interpreter.replace("${path.module}", module)), values[command.strip()]]
+    variables = {name: values[value] for name, value in re.findall(r"^ +(\w+) += (.*)$", environment, re.M)}
+    if code := subprocess.run(arguments, env=os.environ | variables).returncode:
+        sys.exit(code)
+PYTHON
+
+# Builds the image over the machine given in JSON. It must end as expected, print
+# the message and leave the machine as in the other JSON, with the password nowhere.
+expect_build() {
+  local outcome=$1 message=$2 machine=$3 expected=$4 actual=passes left
+  mkdir -p "$repo/app/docker" "$repo/tmp"
+  touch "$repo/app/docker/Dockerfile"
+  echo "$machine" >"$FAKE_DOCKER"
+  # Another builder in use is what a job of a CI that builds images usually has.
+  output=$(cd "$repo" && TMPDIR=$repo/tmp BUILDX_BUILDER=other PATH=${BUILD_PATH:-$root/tests/ci/bin:$PATH} \
+    python3 "$work/build-steps" "$root/modules/aws/ecs-service" "$image" 2>&1) || actual=fails
+  left=$(ls -A "$repo/tmp")
+  machine=$(<"$FAKE_DOCKER")
+  if [[ $actual == "$outcome" && $output == *"$message"* && $machine == "$expected" && -z $left ]]; then
+    echo "ok   build of an image: $name"
+  else
+    echo "FAIL build of an image: $name: expected that it $outcome with: $message" >&2
+    echo "machine: $machine, expected: $expected, left in the temporary directory: [$left]" >&2
+    echo "$output" >&2
+    status=1
+  fi
+  expect_absent "$FAKE_ECR_PASSWORD"
+}
+
+# shellcheck disable=SC2016 # no shell may expand it on its way to docker
+built='{"args": ["NOTE=$HOME; a = b", "VERSION=1.4.0"], "attestations": [], "base image": "of the registry", "platform": "linux/arm64"}'
+
+new_case "new tag"
+expect_build passes "load build definition" '{}' \
+  "{\"built\": {\"$image\": $built}, \"logins\": 1, \"sent\": {\"$image\": $built}}"
+
+# ECR refuses it, and it is what goes back to a recent version of the code.
+new_case "tag that is already in the repository"
+expect_build passes "not sent again" "{\"sent\": {\"$image\": \"an earlier build\"}}" \
+  "{\"built\": {\"$image\": $built}, \"logins\": 1, \"sent\": {\"$image\": \"an earlier build\"}}"
+
+new_case "build that fails"
+expect_build fails "docker could not build the image" '{"broken": ["build"]}' '{"broken": ["build"]}'
+
+new_case "refused login"
+expect_build fails "ERROR: broken login" '{"broken": ["login"]}' \
+  "{\"broken\": [\"login\"], \"built\": {\"$image\": $built}}"
+
+new_case "push that fails"
+expect_build fails "ERROR: broken push" '{"broken": ["push"]}' \
+  "{\"broken\": [\"push\"], \"built\": {\"$image\": $built}, \"logins\": 1}"
+
+new_case "apply terminated in the middle of the push"
+expect_build fails "terminated" '{"interrupted": ["push"]}' \
+  "{\"built\": {\"$image\": $built}, \"interrupted\": [\"push\"], \"logins\": 1}"
+
+new_case "machine without docker"
+python=$(command -v python3)
+mkdir "$repo/bin"
+ln -s "$python" "$repo/bin/python3"
+BUILD_PATH=$repo/bin expect_build fails "docker did not run" '{}' '{}'
+
 # --- workflows ---
 
 other_jobs=$(sed -n '/^jobs:/,$s/^  \([^ #]*\):$/\1/p' .github/workflows/ci.yml | grep -vx gate | paste -sd ' ')
