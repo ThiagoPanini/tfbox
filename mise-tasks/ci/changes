@@ -3,8 +3,8 @@
 # USAGE arg "[base]" help="Branch to compare with; none means origin/main"
 """Two lines, in the format of GITHUB_OUTPUT:
 
-harness=<whether something shared by the modules changed>
-modules=<the modules to check, as JSON: the changed ones, or all if the harness changed>
+harness=<whether to prove the harness: something shared by the modules changed, or what test:ci proves>
+modules=<the modules to check, as JSON: the changed ones, or all if something shared changed>
 
 A module goes by its path below modules/, which is also how its tags start.
 
@@ -20,6 +20,11 @@ MODULE = re.compile(r"modules/(aws/[^/]+)/")
 # What no check of a module reads. Any other path outside a module counts as
 # harness, so that a new file is never left out by mistake.
 NOT_HARNESS = re.compile(r"docs/.*|infra/.*|[^/]+\.md|LICENSE")
+# Files of a module that only test:ci runs. The gate of the module never builds the image.
+PROVED_BY_TEST_CI = {
+    "modules/aws/ecs-service/build.tf",
+    "modules/aws/ecs-service/image.py",
+}
 
 
 def git(*arguments):
@@ -32,9 +37,10 @@ base = os.environ.get("usage_base") or "origin/main"
 # Without --no-renames, a file moved out of a module would not count for it.
 paths = git("diff", "-z", "--name-only", "--no-renames", f"{base}...HEAD")
 changed = {match[1] for path in paths if (match := MODULE.match(path))}
-harness = any(not MODULE.match(path) and not NOT_HARNESS.fullmatch(path) for path in paths)
+shared = any(not MODULE.match(path) and not NOT_HARNESS.fullmatch(path) for path in paths)
+harness = shared or not PROVED_BY_TEST_CI.isdisjoint(paths)
 # A module the branch removes has nothing left to check.
 existing = [path.removeprefix("modules/") for path in git("ls-tree", "-z", "-d", "--name-only", "HEAD", "modules/aws/")]
 
 print(f"harness={json.dumps(harness)}")
-print(f"modules={json.dumps([module for module in existing if harness or module in changed])}")
+print(f"modules={json.dumps([module for module in existing if shared or module in changed])}")

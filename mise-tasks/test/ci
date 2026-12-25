@@ -203,6 +203,13 @@ new_case "shared configuration"
 commit "chore: changes the harness" mise-tasks/check/unit
 expect passes $'harness=true\nmodules=["aws/alpha", "aws/beta"]' ci/changes
 
+proved_here=$(sed -n '/^PROVED_BY_TEST_CI/,/^}/s/^    "\(.*\)",$/\1/p' mise-tasks/ci/changes | sort | paste -sd ' ')
+for file in $proved_here; do
+  new_case "only $file"
+  commit "fix(ecs-service): changes the build" "$file"
+  expect passes $'harness=true\nmodules=["aws/ecs-service"]' ci/changes
+done
+
 new_case "path that no rule knows"
 commit "chore: adds a file" .new-tool.yml
 expect passes $'harness=true\nmodules=["aws/alpha", "aws/beta"]' ci/changes
@@ -991,6 +998,21 @@ expect_build() {
   fi
   expect_absent "$FAKE_ECR_PASSWORD"
 }
+
+# Under a name that ci:changes does not know, one of them would change without these cases.
+# shellcheck disable=SC2016 # an expression of Terraform, and not of the shell
+runs_here=$(
+  {
+    echo build.tf
+    sed -n 's|.*"${path.module}/\([^"]*\)".*|\1|p' modules/aws/ecs-service/build.tf
+  } | sed 's|^|modules/aws/ecs-service/|' | sort -u | paste -sd ' '
+)
+if [[ $runs_here == "$proved_here" ]]; then
+  echo "ok   ci/changes: names what these cases run"
+else
+  echo "FAIL ci/changes: PROVED_BY_TEST_CI has [$proved_here], and these cases run [$runs_here]" >&2
+  status=1
+fi
 
 # shellcheck disable=SC2016 # no shell may expand it on its way to docker
 built='{"args": ["NOTE=$HOME; a = b", "VERSION=1.4.0"], "attestations": [], "base image": "of the registry", "platform": "linux/arm64"}'
