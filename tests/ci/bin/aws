@@ -43,7 +43,7 @@ TARGETS = {
     "task-definitions": "task-definition/", "repository-name": "repository/",
     "log-group-name": "log-group:", "subscription-arn": "", "topic-arn": "", "queue-url": "",
     "table-name": "table/", "role-name": "role/", "policy-arn": "policy/", "group-id": "security-group/",
-    "resources": "security-group/", "resource-id": "scalable-target/", "alarm-names": "alarm:",
+    "resources": "security-group/", "resource-id": "scalable-target/", "resource-arn": "", "alarm-names": "alarm:",
 }
 BOUNDARY = "arn:aws:iam::123456789012:policy/tfbox-ci-test-boundary"
 # The kinds of resource that have tags here, by what comes before the identifier in their ARN.
@@ -79,7 +79,10 @@ if "service" in options:
 targets, before_name = next(((options[name], TARGETS[name]) for name in TARGETS if name in options), ([], ""))
 target = targets[0] if targets else None
 request_tags = dict(
-    re.findall(r"Key=([^,}]+),Value=([^,}]*)", " ".join(options.get("tag-specifications", []) + options.get("tags", [])))
+    re.findall(
+        r"([^,=]+)=([^,]*)" if service == "application-autoscaling" else r"Key=([^,}]+),Value=([^,}]*)",
+        " ".join(options.get("tag-specifications", []) + options.get("tags", [])),
+    )
 )
 
 
@@ -141,7 +144,9 @@ def role_statements():
     def resolve(value):
         match value:
             case {"!Sub": text}:
-                return text.replace("${AWS::Partition}", "aws").replace("${AWS::AccountId}", "123456789012")
+                text = text.replace("${AWS::Partition}", "aws").replace("${AWS::AccountId}", "123456789012")
+                # What CloudFormation leaves for IAM to read.
+                return text.replace("${!", "${")
             case {"!Ref": name}:
                 return f"arn:aws:iam::123456789012:policy/{resources[name]['Properties']['ManagedPolicyName']}"
             case dict() if not any(key.startswith("!") for key in value):
@@ -166,7 +171,10 @@ def values_of(key, resource, part_of):
         return [BOUNDARY]
     if name == "ec2:CreateAction":
         return [part_of] if part_of else []
-    # EC2 does not tell the tags of the request when it checks a VPC, which has none here.
+    # AWS checks the tag of a new scalable target without telling the tags of the request.
+    if identifier == "*" and name in ("aws:TagKeys", "aws:RequestTag"):
+        return []
+    # EC2 does not tell them when it checks a VPC, which has none here.
     if kind in TAGGED and name == "aws:TagKeys":
         return list(request_tags)
     if kind in TAGGED and name in ("aws:RequestTag", "aws:ResourceTag"):
@@ -203,6 +211,9 @@ def authorizations():
         group, vpc = ARN.format("ec2", "security-group/new"), ARN.format("ec2", f"vpc/{options['vpc-id'][0]}")
         tagging = [("CreateTags", group, operation)] if request_tags else []
         return [(operation, group, None), (operation, vpc, None), *tagging]
+    if command == "register-scalable-target" and request_tags:
+        # AWS checks the tag as another action, on an asterisk in the place of the ID.
+        return [(operation, arn_of(target), None), ("TagResource", ARN.format(service, "scalable-target/*"), None)]
     # An operation that names no resource needs a permission for all of them.
     named = [] if command in UNSCOPED else [arn_of(name) for name in targets]
     return [(operation, resource, None) for resource in named or ["*"]]
@@ -210,7 +221,8 @@ def authorizations():
 
 def check_permission():
     def covers(statement, element, value):
-        patterns = as_list(statement.get(element) or statement[f"Not{element}"])
+        # To IAM, ${*} is an asterisk and not a wildcard.
+        patterns = [item.replace("${*}", "[*]") for item in as_list(statement.get(element) or statement[f"Not{element}"])]
         return any(fnmatch.fnmatchcase(value, pattern) for pattern in patterns) == (element in statement)
 
     statements = role_statements()
@@ -357,6 +369,11 @@ def delete_scaling_policy(policy):
     delete("scaling_policies", policy)
 
 
+def register_scalable_target():
+    # The tags are only for a new one.
+    account.setdefault("scalable_targets", {}).setdefault(target, request_tags)
+
+
 def deregister_scalable_target():
     for policy in names("scaling_policies"):
         if policy.startswith(f"{target}/"):
@@ -440,6 +457,7 @@ OPERATIONS = {
             {"ResourceId": name} for name in names("scalable_targets") + names("fading_scalable_targets")
         ]
     },
+    "application-autoscaling register-scalable-target": register_scalable_target,
     "application-autoscaling deregister-scalable-target": deregister_scalable_target,
     "application-autoscaling describe-scaling-policies": describe_scaling_policies,
     "application-autoscaling delete-scaling-policy": lambda: delete_scaling_policy(scaling),
@@ -500,7 +518,7 @@ OPERATIONS = {
 # A scaling policy goes by its target and by its own name. One that does not exist, or
 # a target, has no tag to check, and AWS does not say what it answers first.
 scaling = "/".join(targets + options.get("policy-name", []))
-if service == "application-autoscaling" and target:
+if service == "application-autoscaling" and target and command not in ("register-scalable-target", "tag-resource"):
     if scaling not in names("scalable_targets") + names("scaling_policies"):
         fail("ObjectNotFoundException", f"{scaling} does not exist")
 if service != "sts":

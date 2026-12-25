@@ -47,13 +47,17 @@ ALLOWED_BY_TAG = (
     (r"ec2:CreateSecurityGroup", r".+:vpc/\*", {}),
     # Only as part of the creation. Otherwise it would take over any group.
     (r"ec2:CreateTags", r".+:security-group/\*", {"StringEquals": {"ec2:CreateAction": "CreateSecurityGroup"}}),
-    # Both also reach a target that exists, and no key tells a creation apart: a
+    # It also changes a target that exists, and no key tells a creation apart: a
     # target that has a name already is refused.
     (
-        r"application-autoscaling:(RegisterScalableTarget|TagResource)",
+        r"application-autoscaling:RegisterScalableTarget",
         r".+:scalable-target/\*",
         GIVES_THE_NAME | {"Null": {"aws:ResourceTag/Name": "true"}},
     ),
+    # AWS checks the tag of a new target apart, on an asterisk in the place of its id
+    # and without the tags of the request. To IAM, ${*} is that asterisk and not a
+    # wildcard, so this gives no tag to a target that exists.
+    (r"application-autoscaling:TagResource", r".+:scalable-target/\$\{\*\}", {}),
     # No wildcard, which could include an action that writes tags.
     (r"(ec2|application-autoscaling):(?!Create|(?i:\w*tag))[A-Za-z]+", r".+", HAS_THE_NAME),
 )
@@ -112,7 +116,9 @@ class TestRolePolicies(CloudFormationLintRule):
         if not isinstance(node, dict):
             return node
         if "Fn::Sub" in node:
-            return node["Fn::Sub"].replace("${AWS::Partition}", "aws").replace("${AWS::AccountId}", ACCOUNT)
+            text = node["Fn::Sub"].replace("${AWS::Partition}", "aws").replace("${AWS::AccountId}", ACCOUNT)
+            # What CloudFormation leaves for IAM to read.
+            return text.replace("${!", "${")
         if "Ref" in node:
             policy = cfn.get_resources("AWS::IAM::ManagedPolicy")[node["Ref"]]
             return f"arn:aws:iam::{ACCOUNT}:policy/{policy['Properties']['ManagedPolicyName']}"

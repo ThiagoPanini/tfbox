@@ -57,13 +57,11 @@ Resources:
             Condition:
               StringLike:
                 aws:ResourceTag/Name: tfbox-test-*
-          # No key tells a creation apart, as ec2:CreateAction does, and both actions
-          # also reach a target that exists. This refuses one that has a name.
+          # No key tells a creation apart, as ec2:CreateAction does, and the action
+          # also changes a target that exists. This refuses one that has a name.
           - Sid: RegisterScalableTargets
             Effect: Allow
-            Action:
-              - application-autoscaling:RegisterScalableTarget
-              - application-autoscaling:TagResource
+            Action: application-autoscaling:RegisterScalableTarget
             Resource: !Sub arn:${AWS::Partition}:application-autoscaling:ca-central-1:${AWS::AccountId}:scalable-target/*
             Condition:
               StringLike:
@@ -72,6 +70,12 @@ Resources:
                 aws:TagKeys: Name
               "Null":
                 aws:ResourceTag/Name: "true"
+          # AWS checks the tag of a new target on scalable-target/*. To IAM, ${*} is
+          # that asterisk and not a wildcard.
+          - Sid: TagScalableTargetsOnCreation
+            Effect: Allow
+            Action: application-autoscaling:TagResource
+            Resource: !Sub arn:${AWS::Partition}:application-autoscaling:ca-central-1:${AWS::AccountId}:scalable-target/${!*}
           - Sid: ChangeScalableTargets
             Effect: Allow
             Action:

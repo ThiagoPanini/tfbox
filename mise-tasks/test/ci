@@ -893,6 +893,41 @@ expect passes "" "${delete_group[@]}"
 echo "$other_group" >"$FAKE_AWS"
 expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
 
+# AWS also checks the tag of a new scalable target by itself, without its id and
+# without the tags of the request.
+target_of_the_tests='{"scalable_targets": {"service/tfbox-test-7-a/b": {"Name": "tfbox-test-7-a"}}}'
+other_target='{"scalable_targets": {"service/tfbox-test-7-a/b": {"Name": "shop"}}}'
+register_target=(ci/session aws application-autoscaling register-scalable-target --service-namespace ecs
+  --resource-id service/tfbox-test-7-a/b --scalable-dimension ecs:service:DesiredCount --max-capacity 2)
+tag_of_any_target="application-autoscaling:TagResource on arn:aws:application-autoscaling:ca-central-1:123456789012:scalable-target/*"
+
+new_policy_case "scalable target created with the tag of the tests"
+for FAKE_AWS_TEMPLATE in "$FAKE_AWS_TEMPLATE" "$root/infra/test-role/template.yaml"; do
+  echo '{}' >"$FAKE_AWS"
+  expect passes "" "${register_target[@]}" --tags Name=tfbox-test-7-a
+  expect_account "$target_of_the_tests"
+done
+
+new_policy_case "scalable target created without the tag of the tests"
+echo '{}' >"$FAKE_AWS"
+for tags in "" Name=shop Owner=tfbox-test-7-a name=tfbox-test-7-a; do
+  expect fails "not authorized to perform: application-autoscaling:RegisterScalableTarget" "${register_target[@]}" --tags "$tags"
+done
+expect_account '{}'
+
+new_policy_case "scalable target whose tag depends on the tags of the request"
+echo '{}' >"$FAKE_AWS"
+sed -i '/Sid: TagScalableTargetsOnCreation$/,/Resource:/s|^\( *\)Resource:.*|&\n\1Condition:\n\1  StringLike:\n\1    aws:RequestTag/Name: tfbox-test-*|' "$FAKE_AWS_TEMPLATE"
+expect fails "$tag_of_any_target" "${register_target[@]}" --tags Name=tfbox-test-7-a
+expect_account '{}'
+
+new_policy_case "scalable target of someone else"
+echo "$other_target" >"$FAKE_AWS"
+expect fails "$denied RegisterScalableTarget" "${register_target[@]}" --tags Name=tfbox-test-7-a
+expect fails "$denied TagResource" ci/session aws application-autoscaling tag-resource \
+  --resource-arn arn:aws:application-autoscaling:ca-central-1:123456789012:scalable-target/0a1b --tags Name=tfbox-test-7-a
+expect_account "$other_target"
+
 unset FAKE_AWS_TEMPLATE
 
 # --- the build of an image in ecs-service ---

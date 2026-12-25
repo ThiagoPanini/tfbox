@@ -290,8 +290,11 @@ sed -i 's|ec2:DeleteSecurityGroup|ec2:DeleteTags|' "$copy"
 template_defect wildcard-by-tag 'ChangeSecurityGroups allows ec2:* on' "$tagged"
 sed -i 's|ec2:DeleteSecurityGroup|ec2:*|' "$copy"
 
-template_defect target-of-someone-else 'RegisterScalableTargets allows application-autoscaling:TagResource on' "$tagged"
+template_defect target-of-someone-else 'RegisterScalableTargets allows application-autoscaling:RegisterScalableTarget on' "$tagged"
 drop RegisterScalableTargets '"Null"' aws:ResourceTag/Name
+
+template_defect tag-of-any-target 'TagScalableTargetsOnCreation allows application-autoscaling:TagResource on' "$tagged"
+sed -i '/Sid: TagScalableTargetsOnCreation$/,/Resource:/s|scalable-target/.*|scalable-target/*|' "$copy"
 
 # --- run ---
 
