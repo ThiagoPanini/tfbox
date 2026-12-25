@@ -427,6 +427,15 @@ jobs() {
   done >"$FAKE_GITHUB/run-$run"
 }
 
+# The Docker of the runner, which ci:pending asks only for its version.
+runner=$work/runner
+mkdir "$runner"
+export PATH=$runner:$PATH
+install_docker() {
+  printf '#!/bin/sh\n[ "$*" = --version ] && echo "Docker version %s, build 1f0c2ab"\n' "$1" >"$runner/docker"
+  chmod +x "$runner/docker"
+}
+
 # Starts a case with everything that takes part in an apply, and with nothing
 # recorded on GitHub but the gate of this run.
 new_pending_case() {
@@ -437,6 +446,7 @@ new_pending_case() {
   mkdir "$FAKE_GITHUB"
   touch "$FAKE_GITHUB/artifacts"
   jobs 51 "success 1 check / aws/alpha" "success 1 check / aws/beta"
+  install_docker 28.0.4
 }
 
 # Records on GitHub the proof of alpha, left by run 40, in which alpha was
@@ -482,6 +492,11 @@ expect_pending "$beta"
 new_pending_case "module applied with another version of Terraform"
 prove_alpha
 sed -i 's/^terraform = .*/terraform = "0.0.1"/' "$repo/mise.toml"
+expect_pending "$alpha, $beta"
+
+new_pending_case "module applied with another version of Docker"
+prove_alpha
+install_docker 28.0.5
 expect_pending "$alpha, $beta"
 
 for changed in modules/aws/alpha/examples/basic/main.tf tests/providers/.terraform.lock.hcl mise-tasks/ci/apply \
@@ -540,6 +555,8 @@ GITHUB_RUN_ID=52 expect fails "" ci/pending
 new_pending_case "failed listing of proofs"
 rm "$FAKE_GITHUB/artifacts"
 expect fails "" ci/pending
+
+PATH=${PATH#"$runner:"}
 
 # --- ci:watch ---
 
@@ -827,6 +844,16 @@ if [[ $used == *mise-tasks/ci/apply* && -z $missing ]]; then
   echo "ok   ci/pending: a proof names everything that applies a module"
 else
   echo "FAIL ci/pending: apply.yml uses what a proof does not name: $missing" >&2
+  status=1
+fi
+
+# The version of Docker in the proof is the one of the job that names it, and another
+# job applies.
+images=$(sed -n 's/^    runs-on: //p' .github/workflows/apply.yml | sort -u)
+if [[ -n $images && $images != *$'\n'* ]]; then
+  echo "ok   apply.yml: every job runs on the same image"
+else
+  echo "FAIL apply.yml: every job must run on the same image, or the proof names another Docker: $images" >&2
   status=1
 fi
 

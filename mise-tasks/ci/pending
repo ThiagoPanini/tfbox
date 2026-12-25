@@ -22,9 +22,10 @@ import re
 import subprocess
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
+from functools import cache
 from pathlib import Path
 
-# What applies a module, besides the tools that setup-apply installs.
+# What applies a module, besides the tools that setup-apply installs and Docker.
 MECHANISM = (
     ".github/actions/setup-apply",
     ".github/workflows/apply.yml",
@@ -51,10 +52,13 @@ def conclusions(run):
     return {job["name"]: job["conclusion"] for job in sorted(jobs, key=lambda job: job["run_attempt"])}
 
 
+@cache
 def tools():
     installed = re.search(r"install_args: (.+)", Path(".github/actions/setup-apply/action.yml").read_text())[1]
     versions = tomllib.loads(Path("mise.toml").read_text())["tools"]
-    return [f"{tool} {versions[tool]}" for tool in installed.split()]
+    # Docker, which builds the image of a service, comes with the runner. This job
+    # and the one that applies are different ones, on the same image.
+    return [*(f"{tool} {versions[tool]}" for tool in installed.split()), output_of("docker", "--version").strip()]
 
 
 def proof_of(module):
