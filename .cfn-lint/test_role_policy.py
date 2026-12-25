@@ -16,10 +16,18 @@ ALLOWED = (
     (r".+", r"[^*?]*[:/]tfbox-test-\*"),
     (r"[a-z0-9-]+:(List|Describe)[A-Za-z]+", r".+"),
     (r"iam:GetPolicy(Version)?", r"arn:aws:iam::aws:policy/\*"),
+    # AWS fixes what these two can do, and only its service assumes them.
     (
         r"iam:CreateServiceLinkedRole",
-        rf"arn:aws:iam::{ACCOUNT}:role/aws-service-role/ecs\.amazonaws\.com/AWSServiceRoleForECS\*",
+        rf"arn:aws:iam::{ACCOUNT}:role/aws-service-role/(ecs\.amazonaws\.com/AWSServiceRoleForECS\*"
+        r"|ecs\.application-autoscaling\.amazonaws\.com/AWSServiceRoleForApplicationAutoScaling_ECSService)",
     ),
+    # Neither takes a resource or a condition. The provider deregisters a task
+    # definition to delete it or to replace it.
+    (r"ecs:DeregisterTaskDefinition", r"\*"),
+    # Without the token there is no login in the registry. It opens nothing that the
+    # rest of the policy does not allow.
+    (r"ecr:GetAuthorizationToken", r"\*"),
 )
 # A security group and a scalable target have no name in their ARN, and are
 # confined by the Name tag, as AWS documents it: asked for in the creation, looked

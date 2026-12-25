@@ -240,6 +240,12 @@ sed -i 's|:cluster/tfbox-test-\*$|:cluster/*|' "$copy"
 template_defect action-beyond-the-tests 'List allows lambda:GetFunction on *'
 sed -i 's/^\( *- \)lambda:ListFunctions$/&\n\1lambda:GetFunction/' "$copy"
 
+template_defect action-next-to-an-exception 'allows ecs:DeleteTaskDefinitions on *'
+sed -i 's/ecs:DeregisterTaskDefinition$/ecs:DeleteTaskDefinitions/' "$copy"
+
+template_defect another-service-linked-role 'CreateScalingServiceLinkedRole allows iam:CreateServiceLinkedRole on'
+sed -i 's|:role/aws-service-role/ecs.application-autoscaling|:role/aws-service-role/rds.application-autoscaling|' "$copy"
+
 # Confinement by the Name tag, in the second policy of a throwaway template. As it
 # is, the template must pass.
 tagged=tests/test-role/template.yaml
