@@ -1,5 +1,6 @@
 locals {
-  image = var.image
+  # The output is unknown while a build is pending, which is what registers a new revision after it.
+  image = var.build == null ? var.image : terraform_data.image[0].output
 
   # A disk that is already writable needs no mount over it.
   tmpfs = var.readonly_root_filesystem ? [

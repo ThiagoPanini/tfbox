@@ -1,5 +1,5 @@
 variable "name" {
-  description = "Name of the service, of the task definition family and of the container, with up to 255 letters, digits, hyphens and underscores. It must be unique in the account and region."
+  description = "Name of the service, of the task definition family, of the container and, with `build`, of the image repository, with up to 255 letters, digits, hyphens and underscores. With `build`, letters must be lowercase. It must be unique in the account and region."
   type        = string
   nullable    = false
 
@@ -11,6 +11,11 @@ variable "name" {
   validation {
     condition     = length(var.name) >= 1 && length(var.name) <= 255
     error_message = "name must have from 1 to 255 characters."
+  }
+
+  validation {
+    condition     = var.build == null ? true : length(var.name) >= 2 && can(regex("^[a-z0-9]+((_|__|-+)[a-z0-9]+)*$", var.name))
+    error_message = "name must also be the name of an ECR repository when build is given: 2 or more lowercase letters, digits, hyphens and underscores, with a letter or digit at both ends and at most two underscores in a row."
   }
 }
 
@@ -59,13 +64,67 @@ variable "task_role_arn" {
 }
 
 variable "image" {
-  description = "Reference of the image the container runs, such as `123456789012.dkr.ecr.us-east-1.amazonaws.com/orders:1.4.0`. Only a new reference is a change: an image sent again under the same tag is not deployed."
+  description = "Reference of the image the container runs, such as `123456789012.dkr.ecr.us-east-1.amazonaws.com/orders:1.4.0`, or null to build one with `build`. Only a new reference is a change: an image sent again under the same tag is not deployed."
   type        = string
   default     = null
 
   validation {
-    condition     = var.image != null && var.image != ""
-    error_message = "image must be the reference of an image, such as \"123456789012.dkr.ecr.us-east-1.amazonaws.com/orders:1.4.0\"."
+    condition     = (var.image == null) != (var.build == null)
+    error_message = "Exactly one of image and build must be given: the reference of a ready image, or the directory to build one from."
+  }
+
+  validation {
+    condition     = var.image != ""
+    error_message = "image must be the reference of an image, such as \"123456789012.dkr.ecr.us-east-1.amazonaws.com/orders:1.4.0\", or null."
+  }
+}
+
+variable "build" {
+  description = <<-EOT
+    Builds the image from a directory with a Dockerfile, on the machine that runs `terraform apply`, and sends it to an ECR repository that the module creates with the name of the service. Null runs the one in `image`.
+
+    - `source_dir`: path of the directory with the code, which is also the context of the build. A path relative to the calling module starts with `path.module`.
+    - `dockerfile`: path of the Dockerfile, relative to `source_dir`. Defaults to `Dockerfile`.
+    - `exclude_patterns`: glob patterns of the files that may change without a new image, relative to `source_dir`, such as `**/*.md`. They still go into the image: what stays out of it is up to the `.dockerignore` file of the directory. A list given here replaces the default one, which only has what editors, git and Python leave behind, and `.env` files.
+    - `args`: values of the `ARG` instructions of the Dockerfile. They are visible in the plan and may stay in the image, so none can be a secret.
+    - `keep_images`: number of images to keep in the repository, counted from the last one sent. An older one is deleted, and a deployment can no longer go back to it. Defaults to 10. Set to 0 to keep all of them.
+    - `kms_key_arn`: ARN of an existing KMS key that encrypts the images, or null to use the encryption of ECR. A repository never changes its key, so a change here recreates it. ECR refuses a second repository of the same name: delete the current one yourself, with its images, right before the apply that changes the key, which builds and sends the image again.
+  EOT
+  type = object({
+    source_dir = string
+    dockerfile = optional(string, "Dockerfile")
+    exclude_patterns = optional(list(string), [
+      "**/.env*",
+      "**/.git/**",
+      "**/.gitignore",
+      "**/.DS_Store",
+      "**/Thumbs.db",
+      "**/.idea/**",
+      "**/.vscode/**",
+      "**/__pycache__/**",
+      "**/*.pyc",
+      "**/*.pyo",
+      "**/.pytest_cache/**",
+    ])
+    args        = optional(map(string), {})
+    keep_images = optional(number, 10)
+    kms_key_arn = optional(string)
+  })
+  default = null
+
+  validation {
+    condition     = var.build == null ? true : length(fileset(var.build.source_dir, var.build.dockerfile)) == 1
+    error_message = "build.source_dir must be a directory that has the file of build.dockerfile, \"Dockerfile\" by default. A path relative to the calling module starts with path.module."
+  }
+
+  validation {
+    condition     = var.build == null ? true : var.build.keep_images >= 0 && floor(var.build.keep_images) == var.build.keep_images
+    error_message = "build.keep_images must be a whole number of 1 or more, or 0 to keep every image."
+  }
+
+  validation {
+    condition     = try(var.build.kms_key_arn, null) == null ? true : can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/.+$", var.build.kms_key_arn))
+    error_message = "build.kms_key_arn must be the ARN of a KMS key, such as \"arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab\", and not of an alias, or null."
   }
 }
 
@@ -115,7 +174,7 @@ variable "memory" {
 }
 
 variable "cpu_architecture" {
-  description = "Architecture the image was built for: `X86_64` or `ARM64`."
+  description = "Architecture of the tasks: `X86_64` or `ARM64`. A ready image must support it, and `build` builds the image for it."
   type        = string
   default     = "X86_64"
   nullable    = false
@@ -545,7 +604,7 @@ variable "wait_for_steady_state" {
 }
 
 variable "tags" {
-  description = "Tags of the service, of its task definition, of its log group, of its security group and of its scaling target, but not of the rules of the group. ECS copies them to the tasks."
+  description = "Tags of the service, of its task definition, of its log group, of its image repository, of its security group and of its scaling target, but not of the rules of the group. ECS copies them to the tasks."
   type        = map(string)
   default     = {}
   nullable    = false

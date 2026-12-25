@@ -28,6 +28,16 @@ output "security_group_id" {
   value       = module.service.security_group_id
 }
 
+output "repository_url" {
+  description = "URL of the ECR repository of the image."
+  value       = module.service.repository_url
+}
+
+output "repository_arn" {
+  description = "ARN of the ECR repository of the image."
+  value       = module.service.repository_arn
+}
+
 output "image" {
   description = "Reference of the image the container runs."
   value       = module.service.image

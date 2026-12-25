@@ -28,6 +28,16 @@ output "security_group_id" {
   value       = one(aws_security_group.this[*].id)
 }
 
+output "repository_url" {
+  description = "URL of the ECR repository of the image, or null when the image is a ready one."
+  value       = one(aws_ecr_repository.this[*].repository_url)
+}
+
+output "repository_arn" {
+  description = "ARN of the ECR repository of the image, or null when the image is a ready one."
+  value       = one(aws_ecr_repository.this[*].arn)
+}
+
 output "image" {
   description = "Reference of the image the container runs."
   value       = local.image

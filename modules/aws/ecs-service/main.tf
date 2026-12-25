@@ -1,7 +1,31 @@
 /**
  * Creates an ECS service on Fargate, with the task definition of its single
- * container and its log group, and optionally a security group. The cluster, the
- * subnets, the roles and the image come from outside.
+ * container and its log group, and optionally the image and a security group. The
+ * cluster, the subnets and the roles come from outside.
+ *
+ * `image` runs a ready image, and nothing else is needed. `build` takes a directory
+ * with a Dockerfile: the module creates an ECR repository with the name of the
+ * service, builds the image on the machine that runs `terraform apply` and sends it.
+ * The repository goes away with the service, along with every image in it, and it
+ * never changes its encryption key: choose `build.kms_key_arn` from the start.
+ *
+ * To build, that machine needs Docker with Buildx and a running daemon, `python3`,
+ * and access to ECR and to the registries the Dockerfile pulls from. A Dockerfile
+ * with `RUN` also needs emulation when the machine is of another architecture than
+ * `cpu_architecture`. The module logs in to ECR by itself, with a password that never
+ * reaches the state. A plan does not need Docker, only the permission
+ * `ecr:GetAuthorizationToken`.
+ *
+ * The image is only built again when what it is made from changes: the Dockerfile,
+ * the build arguments, the architecture, or the files of the directory, except the
+ * ones in `build.exclude_patterns`. The permissions of a file do not count, and
+ * neither does a new release of the base image. For the base image, pin its digest
+ * in the `FROM` and update it there, or change a value in `build.args`, which builds
+ * again from the current release.
+ *
+ * If an image disappears from the repository, send it again with the option
+ * `-replace='module.<name>.terraform_data.image[0]'`. That does not update an image
+ * that is still there.
  *
  * Terraform owns the deployment. A change to the image or to a setting of the
  * task registers a new revision of the task definition and deploys it. The new
@@ -39,7 +63,8 @@
  * Parameter Store, plus `kms:Decrypt` when they are encrypted with a key of yours.
  *
  * The name must be unique in the account and region, and not only in the cluster:
- * the task definition and the log group, `/ecs/<name>`, do not belong to a cluster.
+ * the task definition, the log group, `/ecs/<name>`, and the image repository do not
+ * belong to a cluster. With `build`, it must also be lowercase, as ECR requires.
  *
  * The container has a read-only disk and a writable `/tmp`, which takes its space
  * from the memory of the task. `writable_paths` changes what is writable.

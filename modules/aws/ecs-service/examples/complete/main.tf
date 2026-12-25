@@ -7,7 +7,12 @@ module "service" {
   execution_role_arn = aws_iam_role.this["execution"].arn
   task_role_arn      = aws_iam_role.this["task"].arn
 
-  image            = "public.ecr.aws/docker/library/busybox:1.37"
+  build = {
+    source_dir  = "${path.module}/app"
+    args        = { VERSION = "1.4.0" }
+    keep_images = 5
+  }
+
   cpu              = 512
   memory           = 1024
   cpu_architecture = "ARM64"
@@ -19,7 +24,7 @@ module "service" {
     { capacity_provider = "FARGATE_SPOT", weight = 3 },
   ]
 
-  command      = ["sleep", "3600"]
+  command      = ["--port", "8080"]
   port         = 8080
   stop_timeout = 60
 
@@ -33,8 +38,9 @@ module "service" {
     API_TOKEN = local.api_token_arn
   }
 
+  # The image has no shell, which "CMD-SHELL" would need.
   health_check = {
-    command      = ["CMD-SHELL", "pidof sleep"]
+    command      = ["CMD", "/server", "health"]
     interval     = 10
     timeout      = 3
     retries      = 2
