@@ -264,7 +264,8 @@ while True:
     except AwsError as error:
         sys.exit(f"cannot tell what is in the region: {error}")
     remaining = [resource for resource in found if resource[0] != "queue" or resource not in accepted]
-    if not remaining or time.monotonic() > deadline:
+    # The time is to insist: it never gives up before a first round of deletions.
+    if not remaining or attempted and time.monotonic() > deadline:
         break
     for kind in KINDS:
         with ThreadPoolExecutor() as pool:

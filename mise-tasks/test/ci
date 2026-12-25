@@ -625,7 +625,10 @@ GITHUB_RUN_NUMBER='' expect fails "only the CI" ci/apply modules/aws/alpha
 
 # --- ci:sweep ---
 
-sweep=(ci/sweep --interval 0 --timeout 5)
+# The first never waits for the time to be up. The second does not insist: it lists,
+# deletes and lists again.
+sweep=(ci/sweep --interval 0 --timeout 30)
+sweep_once=(ci/sweep --interval 0 --timeout 0)
 broken="An error occurred (InternalError) when calling the"
 
 # Checks what the scripts left in the account.
@@ -691,7 +694,7 @@ expect passes "nothing left with the prefix tfbox-test-, except queues that SQS 
 
 new_case "deleted table that does not go away"
 echo '{"tables": ["tfbox-test-7-a"], "slow": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
-expect fails "cannot delete table tfbox-test-7-a" ci/sweep --interval 0 --timeout 1
+expect fails "cannot delete table tfbox-test-7-a" "${sweep_once[@]}"
 
 new_case "deleted cluster that ECS goes on listing as inactive"
 echo '{"clusters": ["tfbox-test-7-a"], "slow": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
@@ -716,12 +719,12 @@ expect_account '{"task_definitions": {"tfbox-test-7-a:1": "INACTIVE", "tfbox-tes
 
 new_case "refused deletion"
 echo '{"queues": ["tfbox-test-7-a"], "tables": ["tfbox-test-7-a"], "broken": ["delete-queue"]}' >"$FAKE_AWS"
-expect fails "cannot delete queue tfbox-test-7-a: An error occurred (InternalError)" ci/sweep --interval 0 --timeout 1
+expect fails "cannot delete queue tfbox-test-7-a: An error occurred (InternalError)" "${sweep_once[@]}"
 expect_account '{"broken": ["delete-queue"], "queues": ["tfbox-test-7-a"]}'
 
 new_case "refused deletion of a cluster"
 echo '{"clusters": ["tfbox-test-7-a"], "broken": ["delete-cluster"]}' >"$FAKE_AWS"
-expect fails "cannot delete cluster tfbox-test-7-a: An error occurred (InternalError)" ci/sweep --interval 0 --timeout 1
+expect fails "cannot delete cluster tfbox-test-7-a: An error occurred (InternalError)" "${sweep_once[@]}"
 expect_absent 123456789012
 
 new_case "refused deletion of what a service leaves"
@@ -740,12 +743,12 @@ cannot delete service tfbox-test-7-a/worker: $broken DeleteService operation: th
 cannot delete task definition tfbox-test-7-a:1: $broken DeregisterTaskDefinition operation: the service failed in the account <account>
 cannot delete repository tfbox-test-7-a: $broken DeleteRepository operation: the service failed in the account <account>
 cannot delete security group tfbox-test-7-a/sg-1: $broken DeleteSecurityGroup operation: the service failed in the account <account>
-cannot delete cluster tfbox-test-7-a: " ci/sweep --interval 0 --timeout 1
+cannot delete cluster tfbox-test-7-a: " "${sweep_once[@]}"
 expect_absent 123456789012
 
 new_case "cluster that ECS goes on listing and no longer finds"
 echo '{"vanished_clusters": ["tfbox-test-7-a"], "queues": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
-expect fails "cannot delete cluster tfbox-test-7-a: An error occurred (ResourceNotFoundException)" ci/sweep --interval 0 --timeout 1
+expect fails "cannot delete cluster tfbox-test-7-a: An error occurred (ResourceNotFoundException)" "${sweep_once[@]}"
 expect_account '{"vanished_clusters": ["tfbox-test-7-a"]}'
 
 new_case "failed listing"
