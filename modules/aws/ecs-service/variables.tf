@@ -350,13 +350,14 @@ variable "port" {
 }
 
 variable "stop_timeout" {
-  description = "Time the container has to end when its task is stopped, in seconds, from 2 to 120, or null for the 30 seconds of ECS. ECS asks it to end with a `SIGTERM`, and kills it when the time is over."
+  description = "Time the container has to end when its task is stopped, in seconds, from 2 to 120. ECS asks it to end with a `SIGTERM`, and kills it when the time is over."
   type        = number
-  default     = null
+  default     = 30
+  nullable    = false
 
   validation {
-    condition     = var.stop_timeout == null ? true : var.stop_timeout >= 2 && var.stop_timeout <= 120
-    error_message = "stop_timeout must be between 2 and 120 seconds, or null for the 30 seconds of ECS."
+    condition     = var.stop_timeout >= 2 && var.stop_timeout <= 120
+    error_message = "stop_timeout must be between 2 and 120 seconds."
   }
 }
 

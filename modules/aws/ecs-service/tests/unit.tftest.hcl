@@ -152,6 +152,7 @@ run "defines_a_read_only_container_with_a_writable_tmp_by_default" {
       name                   = "orders"
       image                  = "public.ecr.aws/docker/library/busybox:1.37"
       readonlyRootFilesystem = true
+      stopTimeout            = 30
       linuxParameters = {
         tmpfs = [{ containerPath = "/tmp", size = 64 }]
       }
@@ -1355,6 +1356,7 @@ run "null_takes_the_defaults" {
     command                    = null
     environment_variables      = null
     secrets                    = null
+    stop_timeout               = null
     readonly_root_filesystem   = null
     writable_paths             = null
     enable_execute_command     = null
@@ -1380,6 +1382,7 @@ run "null_takes_the_defaults" {
       aws_ecs_task_definition.this.cpu == "256" &&
       aws_ecs_task_definition.this.memory == "512" &&
       one(aws_ecs_task_definition.this.runtime_platform).cpu_architecture == "X86_64" &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].stopTimeout == 30 &&
       jsondecode(aws_ecs_task_definition.this.container_definitions)[0].readonlyRootFilesystem == true &&
       jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.tmpfs[0].size == 64
     )
