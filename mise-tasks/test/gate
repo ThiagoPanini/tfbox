@@ -321,6 +321,8 @@ for run in "${runs[@]}"; do
   tasks+=(::: "$task" "$directory")
 done
 mise run --skip-deps --continue-on-error --output summary "${tasks[@]:1}" >"$output" 2>&1 || true
+# In the CI, mise colors what it prints, and the codes would split a message.
+sed -i 's/\x1b\[[0-9;]*m//g' "$output"
 for i in "${!names[@]}"; do
   # mise leaves the directory out of the label when a check runs only once.
   reported=$(grep -F -e "[${runs[i]}]" -e "[${runs[i]%% *}]" "$output" || true)
