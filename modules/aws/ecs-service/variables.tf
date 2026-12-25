@@ -509,14 +509,19 @@ variable "security_group" {
 
 variable "autoscaling" {
   description = <<-EOT
-    Scales the number of tasks between a minimum and a maximum, or null to keep `desired_count`. It needs at least one target. With both, tasks are added when either one asks for it, and removed only when both allow it.
+    Scales the number of tasks between a minimum and a maximum, or null to keep `desired_count`. It follows the use of CPU and memory, or the size of an SQS queue. It needs at least one of `cpu_target`, `memory_target` and `queue_steps`. With both CPU and memory, tasks are added when either one asks for it, and removed only when both allow it.
 
-    - `min_capacity`: lowest number of tasks, of 0 or more. A new service starts with it. With 0, a service that gets to no tasks stays there, because without tasks there is no use to measure.
+    - `min_capacity`: lowest number of tasks, of 0 or more. A new service starts with it. With 0, only `queue_steps` starts a task again in a service that got to none, because without tasks there is no use to measure.
     - `max_capacity`: highest number of tasks, of 1 or more.
     - `cpu_target`: average CPU use to keep, as a percentage of `cpu`, from 1 to 100.
     - `memory_target`: average memory use to keep, as a percentage of `memory`, from 1 to 100.
+    - `queue_steps`: adds tasks in steps as a queue grows, and removes them when it is empty. It excludes the other targets, and is the one that lets a worker have no tasks while there is no work. Starting again takes a few minutes, or up to 15 if the queue went unused for more than six hours, because SQS stops measuring it.
+      - `name`: name of the queue, in the account and region of the service.
+      - `scale_out`: steps in ascending order of `messages`. When the messages that wait reach `messages`, the service gets `add` tasks, and gets them again after each `scale_out_cooldown` while the queue stays there. With a minimum of 0, a queue that never reaches the first step is never consumed.
     - `scale_in_cooldown`: seconds to wait after removing tasks before removing more. Defaults to 300.
     - `scale_out_cooldown`: seconds to wait after adding tasks before adding more. Defaults to 60.
+
+    With `queue_steps`, tasks are removed one at a time, once the queue has been empty for five minutes in a row, counting the messages in progress. A task can still be stopped in the middle of a message that has just arrived, and the message goes back to the queue. `stop_timeout` gives the task more time to finish.
 
     Turning the scaling on or off recreates a service that already exists, unless there is a `moved` block next to the call of the module. This one turns the scaling on. To turn it off, swap the two addresses:
 
@@ -530,10 +535,14 @@ variable "autoscaling" {
     Whoever applies the first scaling of an ECS service in an account needs permission for `iam:CreateServiceLinkedRole`.
   EOT
   type = object({
-    min_capacity       = number
-    max_capacity       = number
-    cpu_target         = optional(number)
-    memory_target      = optional(number)
+    min_capacity  = number
+    max_capacity  = number
+    cpu_target    = optional(number)
+    memory_target = optional(number)
+    queue_steps = optional(object({
+      name      = string
+      scale_out = list(object({ messages = number, add = number }))
+    }))
     scale_in_cooldown  = optional(number, 300)
     scale_out_cooldown = optional(number, 60)
   })
@@ -555,8 +564,8 @@ variable "autoscaling" {
   }
 
   validation {
-    condition     = var.autoscaling == null ? true : var.autoscaling.cpu_target != null || var.autoscaling.memory_target != null
-    error_message = "autoscaling must have at least one of cpu_target and memory_target."
+    condition     = var.autoscaling == null ? true : var.autoscaling.cpu_target != null || var.autoscaling.memory_target != null || var.autoscaling.queue_steps != null
+    error_message = "autoscaling must have cpu_target, memory_target or queue_steps."
   }
 
   validation {
@@ -567,6 +576,31 @@ variable "autoscaling" {
   validation {
     condition     = try(var.autoscaling.memory_target >= 1 && var.autoscaling.memory_target <= 100, true)
     error_message = "autoscaling.memory_target must be between 1 and 100, as a percentage."
+  }
+
+  validation {
+    condition     = try(var.autoscaling.queue_steps == null || (var.autoscaling.cpu_target == null && var.autoscaling.memory_target == null), true)
+    error_message = "autoscaling.queue_steps must be the only target: cpu_target and memory_target could remove tasks while the queue still has messages."
+  }
+
+  validation {
+    condition     = try(length(regexall("^[0-9A-Za-z_-]+(\\.fifo)?$", var.autoscaling.queue_steps.name)) == 1, true)
+    error_message = "autoscaling.queue_steps.name must be the name of an SQS queue, and not its URL or ARN."
+  }
+
+  validation {
+    condition     = try(length(var.autoscaling.queue_steps.scale_out) >= 1 && alltrue([for step in var.autoscaling.queue_steps.scale_out : step.messages >= 1 && floor(step.messages) == step.messages]), true)
+    error_message = "autoscaling.queue_steps.scale_out must have at least one step, with messages as a whole number of 1 or more in each one."
+  }
+
+  validation {
+    condition     = try(alltrue([for index, step in var.autoscaling.queue_steps.scale_out : index == 0 ? true : step.messages > var.autoscaling.queue_steps.scale_out[index - 1].messages]), true)
+    error_message = "autoscaling.queue_steps.scale_out[*].messages must grow from each step to the next."
+  }
+
+  validation {
+    condition     = try(alltrue([for step in var.autoscaling.queue_steps.scale_out : step.add >= 1 && floor(step.add) == step.add]), true)
+    error_message = "autoscaling.queue_steps.scale_out[*].add must be a whole number of tasks, of 1 or more."
   }
 }
 
@@ -604,7 +638,7 @@ variable "wait_for_steady_state" {
 }
 
 variable "tags" {
-  description = "Tags of the service, of its task definition, of its log group, of its image repository, of its security group and of its scaling target, but not of the rules of the group. ECS copies them to the tasks."
+  description = "Tags of the service, of its task definition, of its log group, of its image repository, of its security group, of its scaling target and of its alarms, but not of the rules of the group. ECS copies them to the tasks."
   type        = map(string)
   default     = {}
   nullable    = false

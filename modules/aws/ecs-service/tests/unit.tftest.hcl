@@ -902,6 +902,8 @@ run "leaves_the_number_of_tasks_to_the_scaling_on_request" {
   }
 }
 
+# Out of the real apply by exclusion: `complete` uses queue_steps, which excludes
+# the CPU and memory targets. The same goes for the next run.
 run "keeps_the_cpu_and_the_memory_of_the_service_at_their_targets" {
   command = plan
 
@@ -959,6 +961,153 @@ run "tracks_a_single_target_with_its_own_cooldowns" {
       one([for item in policy.target_tracking_scaling_policy_configuration : "${policy.name}, ${item.scale_in_cooldown}s in, ${item.scale_out_cooldown}s out"])
     ] == ["orders-memory, 900s in, 0s out"]
     error_message = "A target left out must have no policy, and the cooldowns must be the given ones."
+  }
+}
+
+run "adds_tasks_in_steps_as_the_queue_grows" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 10
+
+      queue_steps = {
+        name = "jobs"
+        scale_out = [
+          { messages = 1, add = 1 },
+          { messages = 100, add = 3 },
+          { messages = 500, add = 5 },
+        ]
+      }
+    }
+  }
+
+  override_resource {
+    target          = aws_appautoscaling_policy.queue_steps["out"]
+    override_during = plan
+    values          = { arn = "arn:aws:autoscaling:ca-central-1:123456789012:scalingPolicy:out" }
+  }
+
+  assert {
+    condition = (
+      aws_ecs_service.autoscaled[0].desired_count == 0 &&
+      aws_appautoscaling_target.this[0].min_capacity == 0 &&
+      length(aws_appautoscaling_policy.utilization) == 0
+    )
+    error_message = "The service must be able to have no tasks at all, and only follow the queue."
+  }
+
+  assert {
+    condition = (
+      aws_appautoscaling_policy.queue_steps["out"].name == "orders-queue-out" &&
+      aws_appautoscaling_policy.queue_steps["out"].policy_type == "StepScaling" &&
+      aws_appautoscaling_policy.queue_steps["out"].resource_id == "service/main/orders" &&
+      one(aws_appautoscaling_policy.queue_steps["out"].step_scaling_policy_configuration).adjustment_type == "ChangeInCapacity" &&
+      one(aws_appautoscaling_policy.queue_steps["out"].step_scaling_policy_configuration).metric_aggregation_type == "Maximum" &&
+      one(aws_appautoscaling_policy.queue_steps["out"].step_scaling_policy_configuration).cooldown == 60
+    )
+    error_message = "The policy must add tasks to the ones that run, and send what AWS would otherwise fill in by itself."
+  }
+
+  # The bounds are relative to the threshold of the alarm.
+  assert {
+    condition = toset([
+      for step in one(aws_appautoscaling_policy.queue_steps["out"].step_scaling_policy_configuration).step_adjustment :
+      "from ${step.metric_interval_lower_bound} to ${coalesce(step.metric_interval_upper_bound, "any")} add ${step.scaling_adjustment}"
+    ]) == toset(["from 0 to 99 add 1", "from 99 to 499 add 3", "from 499 to any add 5"])
+    error_message = "Each step must go up to the next one, with neither a gap nor an overlap, and the last one must have no end."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.queue_out[0].alarm_name == "orders-queue-out" &&
+      aws_cloudwatch_metric_alarm.queue_out[0].namespace == "AWS/SQS" &&
+      aws_cloudwatch_metric_alarm.queue_out[0].metric_name == "ApproximateNumberOfMessagesVisible" &&
+      aws_cloudwatch_metric_alarm.queue_out[0].dimensions == tomap({ QueueName = "jobs" }) &&
+      aws_cloudwatch_metric_alarm.queue_out[0].statistic == "Maximum" &&
+      aws_cloudwatch_metric_alarm.queue_out[0].period == 60 &&
+      aws_cloudwatch_metric_alarm.queue_out[0].evaluation_periods == 1 &&
+      aws_cloudwatch_metric_alarm.queue_out[0].comparison_operator == "GreaterThanOrEqualToThreshold" &&
+      aws_cloudwatch_metric_alarm.queue_out[0].threshold == 1 &&
+      aws_cloudwatch_metric_alarm.queue_out[0].alarm_actions == toset(["arn:aws:autoscaling:ca-central-1:123456789012:scalingPolicy:out"])
+    )
+    error_message = "The policy must run as soon as the queue has the messages of the first step."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_metric_alarm.queue_out[0].treat_missing_data == "notBreaching"
+    error_message = "A queue without metrics, unused for hours, must not start a task."
+  }
+}
+
+run "removes_one_task_at_a_time_while_the_queue_is_empty" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 10
+      queue_steps  = { name = "jobs", scale_out = [{ messages = 1, add = 1 }] }
+    }
+  }
+
+  override_resource {
+    target          = aws_appautoscaling_policy.queue_steps["in"]
+    override_during = plan
+    values          = { arn = "arn:aws:autoscaling:ca-central-1:123456789012:scalingPolicy:in" }
+  }
+
+  assert {
+    condition = (
+      aws_appautoscaling_policy.queue_steps["in"].name == "orders-queue-in" &&
+      aws_appautoscaling_policy.queue_steps["in"].policy_type == "StepScaling" &&
+      aws_appautoscaling_policy.queue_steps["in"].resource_id == "service/main/orders" &&
+      one(aws_appautoscaling_policy.queue_steps["in"].step_scaling_policy_configuration).adjustment_type == "ChangeInCapacity" &&
+      one(aws_appautoscaling_policy.queue_steps["in"].step_scaling_policy_configuration).metric_aggregation_type == "Maximum" &&
+      one(aws_appautoscaling_policy.queue_steps["in"].step_scaling_policy_configuration).cooldown == 300
+    )
+    error_message = "The policy must remove tasks slowly, and send what AWS would otherwise fill in by itself."
+  }
+
+  assert {
+    condition = [
+      for step in one(aws_appautoscaling_policy.queue_steps["in"].step_scaling_policy_configuration).step_adjustment :
+      "from ${coalesce(step.metric_interval_lower_bound, "any")} to ${step.metric_interval_upper_bound} add ${step.scaling_adjustment}"
+    ] == ["from any to 0 add -1"]
+    error_message = "The policy must remove a single task each time."
+  }
+
+  # A message leaves the visible ones as soon as a task receives it.
+  assert {
+    condition = {
+      for query in aws_cloudwatch_metric_alarm.queue_in[0].metric_query :
+      query.id => try("${one(query.metric).metric_name} of ${one(query.metric).dimensions.QueueName}, ${one(query.metric).stat} in ${one(query.metric).period}s", query.expression)
+      } == {
+      visible     = "ApproximateNumberOfMessagesVisible of jobs, Maximum in 60s"
+      in_progress = "ApproximateNumberOfMessagesNotVisible of jobs, Maximum in 60s"
+      unfinished  = "visible + in_progress"
+    }
+    error_message = "A message that a task is working on must count, or the task could be stopped in the middle of it."
+  }
+
+  assert {
+    condition = [
+      for query in aws_cloudwatch_metric_alarm.queue_in[0].metric_query : query.id if query.return_data
+    ] == ["unfinished"]
+    error_message = "The alarm must watch the sum of the messages."
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.queue_in[0].alarm_name == "orders-queue-in" &&
+      aws_cloudwatch_metric_alarm.queue_in[0].comparison_operator == "LessThanOrEqualToThreshold" &&
+      aws_cloudwatch_metric_alarm.queue_in[0].threshold == 0 &&
+      aws_cloudwatch_metric_alarm.queue_in[0].evaluation_periods == 5 &&
+      aws_cloudwatch_metric_alarm.queue_in[0].treat_missing_data == "notBreaching" &&
+      aws_cloudwatch_metric_alarm.queue_in[0].alarm_actions == toset(["arn:aws:autoscaling:ca-central-1:123456789012:scalingPolicy:in"])
+    )
+    error_message = "The policy must only run after five minutes in a row of an empty queue."
   }
 }
 
@@ -1107,6 +1256,27 @@ run "tags_the_scaling_target" {
   assert {
     condition     = aws_appautoscaling_target.this[0].tags == tomap({ team = "orders" })
     error_message = "The scaling target must have the given tags."
+  }
+}
+
+run "tags_the_alarms_of_the_queue" {
+  command = plan
+
+  variables {
+    tags = { team = "orders" }
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 2
+      queue_steps  = { name = "jobs", scale_out = [{ messages = 1, add = 1 }] }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_metric_alarm.queue_out[0].tags == tomap({ team = "orders" }) &&
+      aws_cloudwatch_metric_alarm.queue_in[0].tags == tomap({ team = "orders" })
+    )
+    error_message = "Both alarms must have the given tags."
   }
 }
 
@@ -1796,6 +1966,91 @@ run "rejects_a_memory_target_of_zero" {
 
   variables {
     autoscaling = { min_capacity = 1, max_capacity = 2, memory_target = 0 }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_queue_steps_along_with_another_target" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 2
+      cpu_target   = 60
+      queue_steps  = { name = "jobs", scale_out = [{ messages = 1, add = 1 }] }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_queue_steps_with_a_queue_arn" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 2
+      queue_steps  = { name = "arn:aws:sqs:ca-central-1:123456789012:jobs", scale_out = [{ messages = 1, add = 1 }] }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_queue_steps_without_a_step" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 2
+      queue_steps  = { name = "jobs", scale_out = [] }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_step_of_no_messages" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 2
+      queue_steps  = { name = "jobs", scale_out = [{ messages = 0, add = 1 }] }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_steps_out_of_order" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 2
+      queue_steps  = { name = "jobs", scale_out = [{ messages = 100, add = 1 }, { messages = 100, add = 5 }] }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_step_that_adds_no_task" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 2
+      queue_steps  = { name = "jobs", scale_out = [{ messages = 1, add = 0 }] }
+    }
   }
 
   expect_failures = [var.autoscaling]

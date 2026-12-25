@@ -78,13 +78,19 @@ module "service" {
     }
   }
 
-  # No task runs while this example is applied as a test. A real service needs a minimum of 1,
-  # because these targets never start a task when there is none.
+  # The service has no tasks until a message arrives. None does while this example is applied as a
+  # test, so no task runs.
   autoscaling = {
-    min_capacity  = 0
-    max_capacity  = 2
-    cpu_target    = 60
-    memory_target = 70
+    min_capacity = 0
+    max_capacity = 5
+
+    queue_steps = {
+      name = aws_sqs_queue.jobs.name
+      scale_out = [
+        { messages = 1, add = 1 },
+        { messages = 100, add = 3 },
+      ]
+    }
   }
 
   tags = {
@@ -113,6 +119,11 @@ data "aws_subnets" "default" {
     name   = "vpc-id"
     values = [data.aws_vpc.default.id]
   }
+}
+
+resource "aws_sqs_queue" "jobs" {
+  name                    = "${var.name_prefix}complete-jobs"
+  sqs_managed_sse_enabled = true
 }
 
 resource "aws_ecs_cluster" "main" {
