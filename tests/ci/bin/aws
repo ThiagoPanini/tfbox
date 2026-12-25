@@ -11,12 +11,17 @@ that it does not know never opens anything: an Allow with it is left out, and a
 Deny with it applies.
 
 The keys of the account are the kinds of resource below, where a security group
-goes with its tags, and:
+goes with its tags, a service with how many tasks it wants, a repository with its
+images and a revision of a task definition with its status, and:
 - busy: names whose first deletion is refused;
-- slow: queues, tables and clusters that are still listed after being deleted;
-- fading_queues, fading_tables and fading_clusters: the slow ones already deleted.
-  The clusters are listed as inactive;
-- broken: operations that always fail.
+- slow: queues, tables and clusters that are still listed after being deleted, and
+  services that drain before they go away;
+- fading_queues, fading_tables, fading_clusters and fading_services: the slow ones
+  already deleted. The clusters are listed as inactive. The services are not
+  listed, and make AWS refuse the first deletion of their cluster;
+- vanished_clusters: still listed, and no longer found by any other operation;
+- broken: operations that always fail, with a message that carries the account ID,
+  as some of AWS do.
 """
 
 import fcntl
@@ -31,14 +36,18 @@ from pathlib import Path
 ARN = "arn:aws:{}:ca-central-1:123456789012:{}"
 # The options that name a resource, and what comes before the name in its ARN.
 TARGETS = {
-    "rule": "rule/", "name": "rule/", "function-name": "function:", "layer-name": "layer:", "cluster": "cluster/",
-    "clusters": "cluster/", "log-group-name": "log-group:", "subscription-arn": "", "topic-arn": "", "queue-url": "",
+    "rule": "rule/", "name": "rule/", "function-name": "function:", "layer-name": "layer:", "service": "service/",
+    "cluster": "cluster/", "clusters": "cluster/", "task-definition": "task-definition/",
+    "task-definitions": "task-definition/", "repository-name": "repository/",
+    "log-group-name": "log-group:", "subscription-arn": "", "topic-arn": "", "queue-url": "",
     "table-name": "table/", "role-name": "role/", "policy-arn": "policy/", "group-id": "security-group/",
     "resources": "security-group/",
 }
 BOUNDARY = "arn:aws:iam::123456789012:policy/tfbox-ci-test-boundary"
 # The kinds of resource that have tags here, by what comes before the identifier in their ARN.
 TAGGED = {"security-group": "security_groups"}
+# The operations that AWS only authorizes for all the resources, although they name one.
+UNSCOPED = {"list-services", "deregister-task-definition"}
 # How each operator compares, and whether it asks for a value that matches or for none.
 OPERATORS = {
     "StringEquals": (operator.eq, True),
@@ -62,6 +71,9 @@ for argument in arguments:
         values = options.setdefault(argument[2:], [])
     else:
         values.append(argument)
+if "service" in options:
+    # Its name goes with the one of its cluster.
+    options["service"] = [f"{options['cluster'][0]}/{options['service'][0]}"]
 targets, before_name = next(((options[name], TARGETS[name]) for name in TARGETS if name in options), ([], ""))
 target = targets[0] if targets else None
 request_tags = dict(
@@ -180,7 +192,8 @@ def authorizations():
         tagging = [("CreateTags", group, operation)] if request_tags else []
         return [(operation, group, None), (operation, vpc, None), *tagging]
     # An operation that names no resource needs a permission for all of them.
-    return [(operation, resource, None) for resource in [arn_of(name) for name in targets] or ["*"]]
+    named = [] if command in UNSCOPED else [arn_of(name) for name in targets]
+    return [(operation, resource, None) for resource in named or ["*"]]
 
 
 def check_permission():
@@ -252,6 +265,75 @@ def describe_clusters():
     }
 
 
+def services_of(cluster, *kinds):
+    return [service for kind in kinds for service in names(kind) if service.split("/")[0] == cluster]
+
+
+def delete_cluster():
+    cluster = last_part(target)
+    draining = services_of(cluster, "fading_services")
+    account["fading_services"] = [service for service in names("fading_services") if service not in draining]
+    delete("clusters", cluster, draining, services_of(cluster, "services"))
+
+
+def list_services():
+    cluster = last_part(target)
+    if cluster_statuses().get(cluster) != "ACTIVE":
+        fail("ClusterNotFoundException", "Cluster not found.")
+    return {"serviceArns": [ARN.format("ecs", f"service/{service}") for service in services_of(cluster, "services")]}
+
+
+def delete_service():
+    if account.get("services", {}).get(target) and "force" not in options:
+        fail("InvalidParameterException", "The service cannot be stopped while it is scaled above 0.")
+    delete("services", target)
+
+
+def list_task_definitions():
+    # Inactive revisions are still there, for whoever asks for them.
+    status = options.get("status", ["ACTIVE"])[0]
+    revisions = [name for name, current in account.get("task_definitions", {}).items() if current == status]
+    return {"taskDefinitionArns": [ARN.format("ecs", f"task-definition/{revision}") for revision in revisions]}
+
+
+def change_task_definition(allowed, status):
+    """Changes the status of a revision. None goes away: ECS may keep one for a day after it is deleted."""
+    revisions, revision = account.get("task_definitions", {}), target.rpartition("/")[2]
+    if revisions.get(revision) not in allowed:
+        return False
+    revisions[revision] = status
+    return True
+
+
+def deregister_task_definition():
+    if not change_task_definition(("ACTIVE", "INACTIVE"), "INACTIVE"):
+        fail("ClientException", "Unable to describe task definition.")
+
+
+def delete_task_definitions():
+    # A refusal does not make the command fail.
+    deleted = change_task_definition(("INACTIVE", "DELETE_IN_PROGRESS"), "DELETE_IN_PROGRESS")
+    return {"failures": [] if deleted else [{"arn": target, "reason": "It is ACTIVE or does not exist."}]}
+
+
+def delete_repository():
+    if account.get("repositories", {}).get(target) and "force" not in options:
+        fail("RepositoryNotEmptyException", f"The repository with name '{target}' still contains images")
+    delete("repositories", target)
+
+
+def describe_security_groups():
+    name, _, pattern = options["filters"][0].partition(",Values=")
+    tag = name.removeprefix("Name=tag:")
+    return {
+        "SecurityGroups": [
+            {"GroupId": group, "Tags": [{"Key": key, "Value": value} for key, value in tags.items()]}
+            for group, tags in account.get("security_groups", {}).items()
+            if fnmatch.fnmatchcase(tags.get(tag, ""), pattern)
+        ]
+    }
+
+
 def assume_role():
     if options["web-identity-token"] != ["token-for-sts.amazonaws.com"]:
         fail("InvalidIdentityToken", "the token is not valid")
@@ -297,11 +379,26 @@ OPERATIONS = {
         account["layers"][target] or delete("layers", target),
     ),
     "ecs list-clusters": lambda: {
-        "clusterArns": [ARN.format("ecs", f"cluster/{name}") for name in cluster_statuses()]
+        "clusterArns": [
+            ARN.format("ecs", f"cluster/{name}") for name in [*cluster_statuses(), *names("vanished_clusters")]
+        ]
     },
     "ecs describe-clusters": describe_clusters,
-    "ecs delete-cluster": lambda: delete("clusters", last_part(target)),
+    "ecs delete-cluster": delete_cluster,
+    "ecs list-services": list_services,
+    "ecs delete-service": delete_service,
+    "ecs list-task-definitions": list_task_definitions,
+    "ecs deregister-task-definition": deregister_task_definition,
+    "ecs delete-task-definitions": delete_task_definitions,
+    "ecr describe-repositories": lambda: {
+        "repositories": [
+            {"repositoryArn": ARN.format("ecr", f"repository/{name}"), "repositoryName": name}
+            for name in names("repositories")
+        ]
+    },
+    "ecr delete-repository": delete_repository,
     "ec2 create-security-group": create_security_group,
+    "ec2 describe-security-groups": describe_security_groups,
     "ec2 delete-security-group": lambda: delete("security_groups", target),
     "logs describe-log-groups": lambda: {
         "logGroups": [{"logGroupName": name} for name in starting_with("log-group-name-prefix", "log_groups")]
@@ -356,7 +453,7 @@ OPERATIONS = {
 if service != "sts":
     check_permission()
 if command in account.get("broken", []):
-    fail("InternalError", "the service failed")
+    fail("InternalError", "the service failed in the account 123456789012")
 before = json.dumps(account, sort_keys=True)
 try:
     response = OPERATIONS[f"{service} {command}"]()

@@ -92,6 +92,12 @@ Para uma fila, basta que a AWS aceite a exclusão, que não tem volta: o SQS pod
 
 Um cluster ECS com status inativo conta como apagado: a AWS pode continuar a devolvê-lo, e não documenta por quanto tempo. Em qualquer outro status, ele ainda é sobra.
 
+Uma revisão de task definition que não está ativa também conta como apagada: depois de desregistrada e apagada, a AWS pode mantê-la por até 24 horas.
+
+Um serviço apagado some da listagem na hora, mas pode continuar em drenagem e segurar a exclusão do cluster. A limpeza repete toda exclusão recusada até o tempo dela acabar, que é de 3 minutos.
+
+A limpeza reconhece um security group pela tag `Name`, e um serviço pelo cluster: tudo o que está num cluster de teste é apagado, com qualquer nome. Um repositório é apagado com as imagens dele.
+
 Uma execução que não aplica nada não toca a AWS, nem para limpar. Para limpar à mão, com a branch de trabalho no remoto, que é a única que recebe credenciais:
 
 ```bash

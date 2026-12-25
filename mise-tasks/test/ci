@@ -397,6 +397,13 @@ expect fails "No such file or directory" ci/session ls /missing
 new_case "cluster from outside the tests"
 expect fails "(AccessDenied)" ci/session aws ecs delete-cluster --cluster shop
 
+for change in "ecs delete-service --cluster shop --service tfbox-test-7-a" "ecs delete-task-definitions --task-definitions shop:1" \
+  "ecr delete-repository --repository-name shop"; do
+  new_case "$change, which is from outside the tests"
+  # shellcheck disable=SC2086 # the words of a command
+  expect fails "(AccessDenied)" ci/session aws $change
+done
+
 for operation in run-task start-task execute-command; do
   new_case "$operation on a cluster of the tests"
   expect fails "(AccessDenied)" ci/session aws ecs "$operation" --cluster tfbox-test-7-a
@@ -619,6 +626,7 @@ GITHUB_RUN_NUMBER='' expect fails "only the CI" ci/apply modules/aws/alpha
 # --- ci:sweep ---
 
 sweep=(ci/sweep --interval 0 --timeout 5)
+broken="An error occurred (InternalError) when calling the"
 
 # Checks what the scripts left in the account.
 expect_account() {
@@ -639,9 +647,14 @@ cat >"$FAKE_AWS" <<'JSON'
   "functions": ["tfbox-test-7-a"],
   "layers": {"tfbox-test-7-a": [1, 3], "shared": [1]},
   "clusters": ["tfbox-test-7-a", "shop"],
+  "services": {"tfbox-test-7-a/worker": 1, "shop/tfbox-test-7-a": 1},
+  "task_definitions": {"tfbox-test-7-a:1": "ACTIVE", "tfbox-test-7-a:2": "ACTIVE", "shop:2": "ACTIVE"},
+  "repositories": {"tfbox-test-7-a": ["1f0c", "latest"], "shop": ["latest"]},
+  "security_groups": {"sg-1": {"Name": "tfbox-test-7-a"}, "sg-2": {"Name": "shop"}, "sg-3": {}},
   "log_groups": [
     "/aws/lambda/tfbox-test-7-a", "tfbox-test-7-b", "/aws/lambda/billing",
-    "/aws/ecs/containerinsights/tfbox-test-7-a/performance", "/aws/ecs/containerinsights/shop/performance"
+    "/aws/ecs/containerinsights/tfbox-test-7-a/performance", "/aws/ecs/containerinsights/shop/performance",
+    "/ecs/tfbox-test-7-a", "/ecs/shop"
   ],
   "topics": {"tfbox-test-7-a": ["1f0c", "PendingConfirmation"], "tfbox-test-7-b.fifo": [], "alerts": ["9e2b"]},
   "queues": ["tfbox-test-7-a", "tfbox-test-7-a-dlq.fifo"],
@@ -654,9 +667,13 @@ cat >"$FAKE_AWS" <<'JSON'
 }
 JSON
 expect passes "nothing left" "${sweep[@]}"
-# The cluster goes before the log groups.
+# What refers to a resource, or writes to it, goes before it.
+expect_absent "deleting task definition*deleting service"
+expect_absent "deleting repository*deleting task definition"
+expect_absent "deleting security group*deleting repository"
+expect_absent "deleting cluster*deleting security group"
 expect_absent "deleting log group*deleting cluster"
-expect_account '{"clusters": ["shop"], "layers": {"shared": [1]}, "log_groups": ["/aws/lambda/billing", "/aws/ecs/containerinsights/shop/performance"], "policies": {"tfbox-ci-test-policy": ["v1"]}, "roles": {"tfbox-ci-test-role": {"attached": ["tfbox-ci-test-policy"], "inline": []}}, "rules": {"nightly": ["backup"]}, "tables": ["customers"], "topics": {"alerts": ["9e2b"]}}'
+expect_account '{"clusters": ["shop"], "layers": {"shared": [1]}, "log_groups": ["/aws/lambda/billing", "/aws/ecs/containerinsights/shop/performance", "/ecs/shop"], "policies": {"tfbox-ci-test-policy": ["v1"]}, "repositories": {"shop": ["latest"]}, "roles": {"tfbox-ci-test-role": {"attached": ["tfbox-ci-test-policy"], "inline": []}}, "rules": {"nightly": ["backup"]}, "security_groups": {"sg-2": {"Name": "shop"}, "sg-3": {}}, "services": {"shop/tfbox-test-7-a": 1}, "tables": ["customers"], "task_definitions": {"shop:2": "ACTIVE", "tfbox-test-7-a:1": "DELETE_IN_PROGRESS", "tfbox-test-7-a:2": "DELETE_IN_PROGRESS"}, "topics": {"alerts": ["9e2b"]}}'
 
 new_case "nothing to clean"
 echo '{"tables": ["customers"]}' >"$FAKE_AWS"
@@ -686,6 +703,17 @@ inactive=$(seq --format='"tfbox-test-%g"' --separator=, 101)
 echo "{\"fading_clusters\": [$inactive]}" >"$FAKE_AWS"
 expect passes "nothing left with the prefix tfbox-test-, except clusters that ECS still lists as inactive: 101" "${sweep[@]}"
 
+new_case "service that is still draining when its cluster is deleted"
+echo '{"clusters": ["tfbox-test-7-a"], "services": {"tfbox-test-7-a/worker": 0}, "slow": ["tfbox-test-7-a/worker"]}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{}'
+
+new_case "revision of a task definition that is not active"
+echo '{"task_definitions": {"tfbox-test-7-a:1": "INACTIVE", "tfbox-test-7-a:2": "DELETE_IN_PROGRESS"}}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_absent "deleting"
+expect_account '{"task_definitions": {"tfbox-test-7-a:1": "INACTIVE", "tfbox-test-7-a:2": "DELETE_IN_PROGRESS"}}'
+
 new_case "refused deletion"
 echo '{"queues": ["tfbox-test-7-a"], "tables": ["tfbox-test-7-a"], "broken": ["delete-queue"]}' >"$FAKE_AWS"
 expect fails "cannot delete queue tfbox-test-7-a: An error occurred (InternalError)" ci/sweep --interval 0 --timeout 1
@@ -695,6 +723,30 @@ new_case "refused deletion of a cluster"
 echo '{"clusters": ["tfbox-test-7-a"], "broken": ["delete-cluster"]}' >"$FAKE_AWS"
 expect fails "cannot delete cluster tfbox-test-7-a: An error occurred (InternalError)" ci/sweep --interval 0 --timeout 1
 expect_absent 123456789012
+
+new_case "refused deletion of what a service leaves"
+cat >"$FAKE_AWS" <<'JSON'
+{
+  "clusters": ["tfbox-test-7-a"],
+  "services": {"tfbox-test-7-a/worker": 0},
+  "task_definitions": {"tfbox-test-7-a:1": "ACTIVE"},
+  "repositories": {"tfbox-test-7-a": ["latest"]},
+  "security_groups": {"sg-1": {"Name": "tfbox-test-7-a"}},
+  "broken": ["delete-service", "deregister-task-definition", "delete-repository", "delete-security-group"]
+}
+JSON
+expect fails "\
+cannot delete service tfbox-test-7-a/worker: $broken DeleteService operation: the service failed in the account <account>
+cannot delete task definition tfbox-test-7-a:1: $broken DeregisterTaskDefinition operation: the service failed in the account <account>
+cannot delete repository tfbox-test-7-a: $broken DeleteRepository operation: the service failed in the account <account>
+cannot delete security group tfbox-test-7-a/sg-1: $broken DeleteSecurityGroup operation: the service failed in the account <account>
+cannot delete cluster tfbox-test-7-a: " ci/sweep --interval 0 --timeout 1
+expect_absent 123456789012
+
+new_case "cluster that ECS goes on listing and no longer finds"
+echo '{"vanished_clusters": ["tfbox-test-7-a"], "queues": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
+expect fails "cannot delete cluster tfbox-test-7-a: An error occurred (ResourceNotFoundException)" ci/sweep --interval 0 --timeout 1
+expect_account '{"vanished_clusters": ["tfbox-test-7-a"]}'
 
 new_case "failed listing"
 echo '{"topics": {"tfbox-test-7-a": []}, "broken": ["list-topics"]}' >"$FAKE_AWS"
