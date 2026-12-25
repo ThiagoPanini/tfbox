@@ -42,7 +42,7 @@ O que foge disto recebe `AccessDenied`:
 - Um serviço ECS não tem IP público.
 - A rede é a VPC padrão da região, lida por data sources.
 
-Uma regra o IAM não cobra: **nenhum exemplo inicia uma tarefa ECS**. O serviço pede zero tarefas, e a escala dele tem mínimo zero, porque com mínimo 1 o Application Auto Scaling iniciaria uma em segundos. A opção que exige uma tarefa, como a escala proporcional à fila do `ecs-service` (`autoscaling.queue`), fica fora do apply real, pelo motivo de fronteira de segurança do [padrão de módulo](module-standard.md#testes).
+Uma regra o IAM não cobra: **nenhum exemplo inicia uma tarefa ECS**. O serviço pede zero tarefas, e a escala dele tem mínimo zero, porque com mínimo 1 o Application Auto Scaling iniciaria uma em segundos. A opção que exige uma tarefa fica fora do apply real, pelo motivo de fronteira de segurança do [padrão de módulo](module-standard.md#testes).
 
 ## Pedir uma permissão nova
 
