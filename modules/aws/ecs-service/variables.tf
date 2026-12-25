@@ -273,6 +273,17 @@ variable "health_check" {
   }
 }
 
+variable "port" {
+  description = "TCP port the container listens on, published with a name, or null to publish none. It opens nothing in the network: the security groups decide what reaches the tasks."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.port == null ? true : var.port >= 1 && var.port <= 65535 && floor(var.port) == var.port
+    error_message = "port must be a whole number from 1 to 65535, or null."
+  }
+}
+
 variable "stop_timeout" {
   description = "Time the container has to end when its task is stopped, in seconds, from 2 to 120, or null for the 30 seconds of ECS. ECS asks it to end with a `SIGTERM`, and kills it when the time is over."
   type        = number
@@ -434,6 +445,32 @@ variable "security_group" {
       length(compact([rule.cidr_ipv4, rule.cidr_ipv6, rule.prefix_list_id, rule.referenced_security_group_id])) == 1
     ])
     error_message = "security_group.ingress_rules[*] must have exactly one of cidr_ipv4, cidr_ipv6, prefix_list_id and referenced_security_group_id."
+  }
+}
+
+variable "load_balancer" {
+  description = <<-EOT
+    Existing target group the tasks receive traffic from, of an Application or a Network Load Balancer, or null to have none. It requires `port`.
+
+    The target group must be attached to a load balancer, by a listener or a listener rule, before the service is created. If it is not, the creation fails after 4 minutes of retries. When the same configuration creates that listener or rule, put it in the `depends_on` of the `module` block.
+
+    - `target_group_arn`: ARN of the target group, which must have the target type `ip`.
+    - `health_check_grace_period_seconds`: time, in seconds, that ECS ignores the failed health checks of a task that has just started. Defaults to 60.
+  EOT
+  type = object({
+    target_group_arn                  = string
+    health_check_grace_period_seconds = optional(number, 60)
+  })
+  default = null
+
+  validation {
+    condition     = var.load_balancer == null ? true : var.port != null
+    error_message = "load_balancer requires port, which receives the traffic of the target group."
+  }
+
+  validation {
+    condition     = var.load_balancer == null ? true : can(regex("^arn:aws[a-z-]*:elasticloadbalancing:[a-z0-9-]+:[0-9]{12}:targetgroup/.+$", var.load_balancer.target_group_arn))
+    error_message = "load_balancer.target_group_arn must be the ARN of a target group, such as \"arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/orders/73e2d6bc24d8a067\"."
   }
 }
 

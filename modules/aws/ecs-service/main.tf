@@ -45,6 +45,12 @@
  * ECR and to S3, where the layers are, and the logs take port 443 to CloudWatch.
  * More rules can be added from outside, through the `security_group_id` output.
  *
+ * `port` publishes a port of the container, and only an ingress rule of a security
+ * group lets traffic reach it. `load_balancer` registers the tasks in a target group
+ * that already exists, of an Application or a Network Load Balancer. The target
+ * group must be attached to a load balancer before the service is created, or the
+ * creation fails after 4 minutes of retries.
+ *
  * Logs never block the application: when CloudWatch is slow, the container keeps
  * running and may lose log lines. The policy of the key in `log_kms_key_arn` must
  * let the CloudWatch Logs service use it.
@@ -81,6 +87,19 @@ resource "aws_ecs_service" "this" {
   }
 
   enable_execute_command = var.enable_execute_command
+
+  dynamic "load_balancer" {
+    for_each = var.load_balancer == null ? [] : [var.load_balancer]
+
+    content {
+      target_group_arn = load_balancer.value.target_group_arn
+      container_name   = var.name
+      container_port   = var.port
+    }
+  }
+
+  # Only the health checks of a load balancer need it.
+  health_check_grace_period_seconds = var.load_balancer == null ? null : var.load_balancer.health_check_grace_period_seconds
 
   # AWS keeps these when they are left out, and the plan would hide a change made outside Terraform.
   platform_version              = "LATEST"

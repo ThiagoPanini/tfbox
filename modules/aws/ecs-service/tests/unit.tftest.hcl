@@ -276,6 +276,67 @@ run "creates_no_rule_of_its_own" {
   }
 }
 
+run "registers_no_target_group_by_default" {
+  command = plan
+
+  # A port alone brings none either.
+  variables {
+    port = 8080
+  }
+
+  assert {
+    condition = (
+      length(aws_ecs_service.this.load_balancer) == 0 &&
+      aws_ecs_service.this.health_check_grace_period_seconds == null
+    )
+    error_message = "Without load_balancer, the service must have neither a target group nor a grace period."
+  }
+}
+
+# Out of the real apply for the time it takes: ECS only accepts a target group
+# attached to a real load balancer. The same goes for the next run.
+run "registers_the_tasks_in_the_given_target_group" {
+  command = plan
+
+  variables {
+    port = 8080
+    load_balancer = {
+      target_group_arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders/73e2d6bc24d8a067"
+    }
+  }
+
+  assert {
+    condition = (
+      one(aws_ecs_service.this.load_balancer).target_group_arn == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders/73e2d6bc24d8a067" &&
+      one(aws_ecs_service.this.load_balancer).container_name == "orders" &&
+      one(aws_ecs_service.this.load_balancer).container_port == 8080
+    )
+    error_message = "The target group must send the traffic to the port of the container."
+  }
+
+  assert {
+    condition     = aws_ecs_service.this.health_check_grace_period_seconds == 60
+    error_message = "The application must have 60 seconds to start by default."
+  }
+}
+
+run "gives_a_slow_application_more_time_to_start" {
+  command = plan
+
+  variables {
+    port = 8080
+    load_balancer = {
+      target_group_arn                  = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders/73e2d6bc24d8a067"
+      health_check_grace_period_seconds = 300
+    }
+  }
+
+  assert {
+    condition     = aws_ecs_service.this.health_check_grace_period_seconds == 300
+    error_message = "The health checks must only count after the given time."
+  }
+}
+
 run "applies_the_task_settings" {
   command = plan
 
@@ -414,6 +475,21 @@ run "accepts_the_longest_times_ecs_allows" {
       startPeriod = 300
     }
     error_message = "The health check must accept the highest value of each setting."
+  }
+}
+
+run "publishes_the_port_with_a_name" {
+  command = plan
+
+  variables {
+    port = 8080
+  }
+
+  assert {
+    condition = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].portMappings == [
+      { name = "main", containerPort = 8080 },
+    ]
+    error_message = "The container must publish the port, with a name that Service Connect can refer to."
   }
 }
 
@@ -939,6 +1015,26 @@ run "rejects_a_start_period_of_zero" {
   expect_failures = [var.health_check]
 }
 
+run "rejects_port_0" {
+  command = plan
+
+  variables {
+    port = 0
+  }
+
+  expect_failures = [var.port]
+}
+
+run "rejects_a_port_above_65535" {
+  command = plan
+
+  variables {
+    port = 65536
+  }
+
+  expect_failures = [var.port]
+}
+
 run "rejects_a_stop_timeout_of_1_second" {
   command = plan
 
@@ -1093,4 +1189,29 @@ run "rejects_an_ingress_rule_with_two_sources" {
   }
 
   expect_failures = [var.security_group]
+}
+
+run "rejects_a_load_balancer_without_a_port" {
+  command = plan
+
+  variables {
+    load_balancer = {
+      target_group_arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders/73e2d6bc24d8a067"
+    }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_listener_arn_in_place_of_the_target_group" {
+  command = plan
+
+  variables {
+    port = 8080
+    load_balancer = {
+      target_group_arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/app/main/50dc6c495c0c9188/f2f7dc8efc522ab2"
+    }
+  }
+
+  expect_failures = [var.load_balancer]
 }

@@ -22,6 +22,7 @@ module "service" {
   ]
 
   command      = ["sleep", "3600"]
+  port         = 8080
   stop_timeout = 60
 
   environment_variables = {

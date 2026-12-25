@@ -31,6 +31,10 @@ locals {
     healthCheck     = local.health_check
     stopTimeout     = var.stop_timeout
     linuxParameters = length(local.linux_parameters) == 0 ? null : local.linux_parameters
+
+    # Service Connect refers to a port by its name. It is not the name of the service, which can be
+    # longer than the 64 characters of a port name and have capital letters, which it refuses.
+    portMappings = var.port == null ? null : [{ name = "main", containerPort = var.port }]
   }
 
   container = merge(
