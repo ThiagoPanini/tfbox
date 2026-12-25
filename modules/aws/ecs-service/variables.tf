@@ -37,7 +37,7 @@ variable "subnet_ids" {
 }
 
 variable "execution_role_arn" {
-  description = "ARN of the role ECS uses to pull the image and to write the logs. It must trust `ecs-tasks.amazonaws.com`."
+  description = "ARN of the role ECS uses to pull the image, to read `secrets` and to write the logs. It must trust `ecs-tasks.amazonaws.com`."
   type        = string
   nullable    = false
 
@@ -185,6 +185,105 @@ variable "capacity_provider_strategy" {
   }
 }
 
+variable "command" {
+  description = "Command and arguments the container runs in place of the ones of the image, such as `[\"python\", \"-m\", \"orders.worker\"]`. It replaces the `CMD` of the image and keeps its `ENTRYPOINT`. Leave it empty to run the image as it is."
+  type        = list(string)
+  default     = []
+  nullable    = false
+}
+
+variable "environment_variables" {
+  description = "Environment variables of the container. Whoever can read the task definition can read them: a value that must not be seen goes in `secrets`."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for value in values(var.environment_variables) : value != null && value != ""])
+    error_message = "environment_variables[*] must not be empty. ECS drops a variable without a value, and the task definition would be recreated on every plan."
+  }
+
+  validation {
+    condition     = length(setintersection(keys(var.environment_variables), keys(var.secrets))) == 0
+    error_message = "environment_variables must not have a name that is also in secrets."
+  }
+}
+
+variable "secrets" {
+  description = <<-EOT
+    Environment variables whose values are secrets, from the name of the variable to the ARN of a Secrets Manager secret or of a Parameter Store parameter. For a single key of a secret in JSON, add `:<key>::` to its ARN.
+
+    ECS reads the values when a task starts, with the execution role, which must be allowed to read them. A task that is already running keeps the old value.
+  EOT
+  type        = map(string)
+  default     = {}
+  nullable    = false
+
+  validation {
+    condition = alltrue([
+      for arn in values(var.secrets) :
+      can(regex("^arn:aws[a-z-]*:(secretsmanager:[a-z0-9-]+:[0-9]{12}:secret:|ssm:[a-z0-9-]+:[0-9]{12}:parameter/).+$", arn))
+    ])
+    error_message = "secrets[*] must be the ARN of a Secrets Manager secret or of a Parameter Store parameter, such as \"arn:aws:ssm:us-east-1:123456789012:parameter/orders/api-token\"."
+  }
+}
+
+variable "health_check" {
+  description = <<-EOT
+    Command ECS runs inside the container, again and again, to know whether it is healthy, or null to have none. ECS stops an unhealthy task and starts another in its place. It ignores the `HEALTHCHECK` of the image.
+
+    - `command`: `["CMD", ...]` to run a program with its arguments, or `["CMD-SHELL", "..."]` to run a line in the shell of the image. The container is healthy when it exits with 0.
+    - `interval`: time between two runs, from 5 to 300 seconds. Defaults to 30.
+    - `timeout`: time a run has to end before it counts as a failure, from 2 to 60 seconds. Defaults to 5.
+    - `retries`: number of failures in a row that make the container unhealthy, from 1 to 10. Defaults to 3.
+    - `start_period`: time the container has to start, from 1 to 300 seconds, in which a failure does not count. Defaults to null, which gives it none.
+  EOT
+  type = object({
+    command      = list(string)
+    interval     = optional(number, 30)
+    timeout      = optional(number, 5)
+    retries      = optional(number, 3)
+    start_period = optional(number)
+  })
+  default = null
+
+  validation {
+    condition     = var.health_check == null ? true : length(var.health_check.command) >= 2 && contains(["CMD", "CMD-SHELL"], try(var.health_check.command[0], ""))
+    error_message = "health_check.command must start with \"CMD\" or \"CMD-SHELL\", followed by the command, such as [\"CMD-SHELL\", \"curl -f http://localhost:8080/ || exit 1\"]."
+  }
+
+  validation {
+    condition     = var.health_check == null ? true : var.health_check.interval >= 5 && var.health_check.interval <= 300
+    error_message = "health_check.interval must be between 5 and 300 seconds."
+  }
+
+  validation {
+    condition     = var.health_check == null ? true : var.health_check.timeout >= 2 && var.health_check.timeout <= 60
+    error_message = "health_check.timeout must be between 2 and 60 seconds."
+  }
+
+  validation {
+    condition     = var.health_check == null ? true : var.health_check.retries >= 1 && var.health_check.retries <= 10
+    error_message = "health_check.retries must be between 1 and 10."
+  }
+
+  validation {
+    condition     = try(var.health_check.start_period, null) == null ? true : var.health_check.start_period >= 1 && var.health_check.start_period <= 300
+    error_message = "health_check.start_period must be between 1 and 300 seconds, or null to have none."
+  }
+}
+
+variable "stop_timeout" {
+  description = "Time the container has to end when its task is stopped, in seconds, from 2 to 120, or null for the 30 seconds of ECS. ECS asks it to end with a `SIGTERM`, and kills it when the time is over."
+  type        = number
+  default     = null
+
+  validation {
+    condition     = var.stop_timeout == null ? true : var.stop_timeout >= 2 && var.stop_timeout <= 120
+    error_message = "stop_timeout must be between 2 and 120 seconds, or null for the 30 seconds of ECS."
+  }
+}
+
 variable "readonly_root_filesystem" {
   description = "Whether the disk of the container is read-only, except for `writable_paths`. Set to false for an application that must write elsewhere."
   type        = bool
@@ -218,6 +317,23 @@ variable "writable_paths" {
   }
 }
 
+variable "enable_execute_command" {
+  description = "Whether ECS Exec can open a terminal in the container, always as root. It needs `readonly_root_filesystem` set to false, and a `task_role_arn` with the four `ssmmessages` permissions that the introduction of the module lists. Only tasks that start after the change accept it."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.enable_execute_command || !var.readonly_root_filesystem
+    error_message = "enable_execute_command needs readonly_root_filesystem = false, because AWS does not support ECS Exec on a read-only disk."
+  }
+
+  validation {
+    condition     = !var.enable_execute_command || var.task_role_arn != null
+    error_message = "enable_execute_command needs task_role_arn, with a role that has the ssmmessages permissions of ECS Exec."
+  }
+}
+
 variable "log_retention_in_days" {
   description = "Time CloudWatch keeps the logs of the container, in days: 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653. Set to 0 to keep them forever."
   type        = number
@@ -230,6 +346,17 @@ variable "log_retention_in_days" {
       var.log_retention_in_days
     )
     error_message = "log_retention_in_days must be 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653, or 0 to keep the logs forever."
+  }
+}
+
+variable "log_kms_key_arn" {
+  description = "ARN of the KMS key that encrypts the logs, or null for the encryption of CloudWatch. The policy of the key must let the CloudWatch Logs service use it, as `logs.<region>.amazonaws.com`, or the log group is not created."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.log_kms_key_arn == null ? true : can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/.+$", var.log_kms_key_arn))
+    error_message = "log_kms_key_arn must be the ARN of a KMS key, and not of an alias, such as \"arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555\", or null."
   }
 }
 

@@ -22,10 +22,30 @@ module "service" {
     { capacity_provider = "FARGATE_SPOT", weight = 3 },
   ]
 
-  writable_paths = {
-    "/tmp"     = 128
-    "/var/run" = 16
+  command      = ["sleep", "3600"]
+  stop_timeout = 60
+
+  environment_variables = {
+    LOG_LEVEL = "info"
+    STAGE     = "test"
   }
+
+  # ECS only reads it when a task starts, so the parameter does not have to exist here.
+  secrets = {
+    API_TOKEN = local.api_token_arn
+  }
+
+  health_check = {
+    command      = ["CMD-SHELL", "pidof sleep"]
+    interval     = 10
+    timeout      = 3
+    retries      = 2
+    start_period = 15
+  }
+
+  # A terminal in the container needs a disk that can be written to.
+  enable_execute_command   = true
+  readonly_root_filesystem = false
 
   log_retention_in_days = 7
 
@@ -35,6 +55,14 @@ module "service" {
 
   # ECS refuses a strategy with a provider that the cluster does not have yet.
   depends_on = [aws_ecs_cluster_capacity_providers.main]
+}
+
+data "aws_region" "current" {}
+
+data "aws_caller_identity" "current" {}
+
+locals {
+  api_token_arn = "arn:aws:ssm:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:parameter/${var.name_prefix}complete/api-token"
 }
 
 data "aws_vpc" "default" {
@@ -87,4 +115,37 @@ resource "aws_iam_role" "this" {
 resource "aws_iam_role_policy_attachment" "execution" {
   role       = aws_iam_role.this["execution"].name
   policy_arn = "arn:aws:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy"
+}
+
+resource "aws_iam_role_policy" "read_secrets" {
+  name = "${var.name_prefix}complete-read-secrets"
+  role = aws_iam_role.this["execution"].name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = "ssm:GetParameters"
+      Resource = local.api_token_arn
+    }]
+  })
+}
+
+resource "aws_iam_role_policy" "ecs_exec" {
+  name = "${var.name_prefix}complete-ecs-exec"
+  role = aws_iam_role.this["task"].name
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = [
+        "ssmmessages:CreateControlChannel",
+        "ssmmessages:CreateDataChannel",
+        "ssmmessages:OpenControlChannel",
+        "ssmmessages:OpenDataChannel",
+      ]
+      Resource = "*"
+    }]
+  })
 }

@@ -57,6 +57,11 @@ run "creates_a_fargate_service_with_its_task_definition_and_log_group_by_default
   }
 
   assert {
+    condition     = aws_ecs_service.this.enable_execute_command == false
+    error_message = "Nobody may open a terminal in the container by default."
+  }
+
+  assert {
     condition     = aws_cloudwatch_log_group.this.retention_in_days == 30
     error_message = "The logs must expire after 30 days by default."
   }
@@ -214,6 +219,110 @@ run "splits_the_tasks_between_the_capacity_providers" {
   }
 }
 
+run "replaces_the_command_of_the_image" {
+  command = plan
+
+  variables {
+    command = ["python", "-m", "orders.worker"]
+  }
+
+  assert {
+    condition     = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].command == ["python", "-m", "orders.worker"]
+    error_message = "The container must run the given command, in the order of its arguments."
+  }
+}
+
+run "gives_the_container_its_environment_variables" {
+  command = plan
+
+  variables {
+    environment_variables = { STAGE = "production", LOG_LEVEL = "info" }
+  }
+
+  assert {
+    condition = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].environment == [
+      { name = "LOG_LEVEL", value = "info" },
+      { name = "STAGE", value = "production" },
+    ]
+    error_message = "Each variable must reach the container with its own value, in the order of the names."
+  }
+}
+
+run "gives_the_container_its_secrets_by_reference" {
+  command = plan
+
+  variables {
+    secrets = {
+      DATABASE_URL = "arn:aws:secretsmanager:ca-central-1:123456789012:secret:orders-AbCdEf:url::"
+      API_TOKEN    = "arn:aws:ssm:ca-central-1:123456789012:parameter/orders/api-token"
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].secrets == [
+      { name = "API_TOKEN", valueFrom = "arn:aws:ssm:ca-central-1:123456789012:parameter/orders/api-token" },
+      { name = "DATABASE_URL", valueFrom = "arn:aws:secretsmanager:ca-central-1:123456789012:secret:orders-AbCdEf:url::" },
+    ]
+    error_message = "Each secret must reach the container as a reference, to a secret or to a parameter, in the order of the names."
+  }
+}
+
+run "checks_the_health_of_the_container_with_the_defaults_of_ecs" {
+  command = plan
+
+  variables {
+    health_check = { command = ["CMD-SHELL", "test -f /tmp/ready"] }
+  }
+
+  assert {
+    condition = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].healthCheck == {
+      command  = ["CMD-SHELL", "test -f /tmp/ready"]
+      interval = 30
+      timeout  = 5
+      retries  = 3
+    }
+    error_message = "Only the command must be needed, and no key may be sent for the start period, which is not the same as zero."
+  }
+}
+
+run "accepts_the_longest_times_ecs_allows" {
+  command = plan
+
+  variables {
+    health_check = {
+      command      = ["CMD", "/healthy"]
+      interval     = 300
+      timeout      = 60
+      retries      = 10
+      start_period = 300
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].healthCheck == {
+      command     = ["CMD", "/healthy"]
+      interval    = 300
+      timeout     = 60
+      retries     = 10
+      startPeriod = 300
+    }
+    error_message = "The health check must accept the highest value of each setting."
+  }
+}
+
+run "gives_the_container_more_time_to_end" {
+  command = plan
+
+  variables {
+    stop_timeout = 120
+  }
+
+  assert {
+    condition     = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].stopTimeout == 120
+    error_message = "The container must have the longest time Fargate allows."
+  }
+}
+
 run "mounts_the_writable_paths_always_in_the_same_order" {
   command = plan
 
@@ -264,6 +373,26 @@ run "makes_the_whole_disk_writable_only_on_request" {
   }
 }
 
+run "opens_the_container_to_ecs_exec_with_an_init_process" {
+  command = plan
+
+  variables {
+    enable_execute_command   = true
+    readonly_root_filesystem = false
+    task_role_arn            = "arn:aws:iam::123456789012:role/orders-task"
+  }
+
+  assert {
+    condition     = aws_ecs_service.this.enable_execute_command
+    error_message = "The service must accept ECS Exec."
+  }
+
+  assert {
+    condition     = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters == { initProcessEnabled = true }
+    error_message = "An init process must remove what each session leaves behind, and nothing may be mounted over the disk."
+  }
+}
+
 run "keeps_logs_forever_only_on_request" {
   command = plan
 
@@ -274,6 +403,20 @@ run "keeps_logs_forever_only_on_request" {
   assert {
     condition     = aws_cloudwatch_log_group.this.retention_in_days == 0
     error_message = "The logs must never expire."
+  }
+}
+
+# Out of the real apply for being a security boundary: the test role creates no key.
+run "encrypts_the_logs_with_the_given_key" {
+  command = plan
+
+  variables {
+    log_kms_key_arn = "arn:aws:kms:ca-central-1:123456789012:key/11111111-2222-3333-4444-555555555555"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.this.kms_key_id == "arn:aws:kms:ca-central-1:123456789012:key/11111111-2222-3333-4444-555555555555"
+    error_message = "The log group must use the given key."
   }
 }
 
@@ -308,8 +451,12 @@ run "null_takes_the_defaults" {
     cpu_architecture           = null
     desired_count              = null
     capacity_provider_strategy = null
+    command                    = null
+    environment_variables      = null
+    secrets                    = null
     readonly_root_filesystem   = null
     writable_paths             = null
+    enable_execute_command     = null
     log_retention_in_days      = null
     assign_public_ip           = null
     wait_for_steady_state      = null
@@ -320,6 +467,7 @@ run "null_takes_the_defaults" {
     condition = (
       aws_ecs_service.this.desired_count == 1 &&
       aws_ecs_service.this.wait_for_steady_state &&
+      aws_ecs_service.this.enable_execute_command == false &&
       one(aws_ecs_service.this.capacity_provider_strategy).capacity_provider == "FARGATE" &&
       one(aws_ecs_service.this.network_configuration).assign_public_ip == false
     )
@@ -565,6 +713,118 @@ run "rejects_a_strategy_with_two_bases" {
   expect_failures = [var.capacity_provider_strategy]
 }
 
+run "rejects_an_empty_environment_variable" {
+  command = plan
+
+  variables {
+    environment_variables = { LOG_LEVEL = "info", STAGE = "" }
+  }
+
+  expect_failures = [var.environment_variables]
+}
+
+run "rejects_a_null_environment_variable" {
+  command = plan
+
+  variables {
+    environment_variables = { LOG_LEVEL = "info", STAGE = null }
+  }
+
+  expect_failures = [var.environment_variables]
+}
+
+run "rejects_a_name_that_is_both_a_variable_and_a_secret" {
+  command = plan
+
+  variables {
+    environment_variables = { API_TOKEN = "none" }
+    secrets               = { API_TOKEN = "arn:aws:ssm:ca-central-1:123456789012:parameter/orders/api-token" }
+  }
+
+  expect_failures = [var.environment_variables]
+}
+
+run "rejects_a_secret_that_is_not_an_arn" {
+  command = plan
+
+  variables {
+    secrets = { API_TOKEN = "/orders/api-token" }
+  }
+
+  expect_failures = [var.secrets]
+}
+
+run "rejects_a_health_check_without_the_kind_of_command" {
+  command = plan
+
+  variables {
+    health_check = { command = ["/healthy"] }
+  }
+
+  expect_failures = [var.health_check]
+}
+
+run "rejects_a_health_check_every_301_seconds" {
+  command = plan
+
+  variables {
+    health_check = { command = ["CMD", "/healthy"], interval = 301 }
+  }
+
+  expect_failures = [var.health_check]
+}
+
+run "rejects_a_health_check_that_times_out_after_61_seconds" {
+  command = plan
+
+  variables {
+    health_check = { command = ["CMD", "/healthy"], timeout = 61 }
+  }
+
+  expect_failures = [var.health_check]
+}
+
+run "rejects_a_health_check_with_11_retries" {
+  command = plan
+
+  variables {
+    health_check = { command = ["CMD", "/healthy"], retries = 11 }
+  }
+
+  expect_failures = [var.health_check]
+}
+
+# AWS accepts zero, but the provider does not take it for absent, and would recreate the task definition.
+run "rejects_a_start_period_of_zero" {
+  command = plan
+
+  variables {
+    health_check = { command = ["CMD", "/healthy"], start_period = 0 }
+  }
+
+  expect_failures = [var.health_check]
+}
+
+run "rejects_a_stop_timeout_of_1_second" {
+  command = plan
+
+  variables {
+    stop_timeout = 1
+  }
+
+  expect_failures = [var.stop_timeout]
+}
+
+run "rejects_a_stop_timeout_above_120" {
+  command = plan
+
+  variables {
+    stop_timeout = 121
+  }
+
+  expect_failures = [var.stop_timeout]
+}
+
 run "rejects_a_writable_path_that_is_not_absolute" {
   command = plan
 
@@ -595,6 +855,28 @@ run "rejects_writable_paths_as_large_as_the_memory" {
   expect_failures = [var.writable_paths]
 }
 
+run "rejects_ecs_exec_on_a_read_only_disk" {
+  command = plan
+
+  variables {
+    enable_execute_command = true
+    task_role_arn          = "arn:aws:iam::123456789012:role/orders-task"
+  }
+
+  expect_failures = [var.enable_execute_command]
+}
+
+run "rejects_ecs_exec_without_a_task_role" {
+  command = plan
+
+  variables {
+    enable_execute_command   = true
+    readonly_root_filesystem = false
+  }
+
+  expect_failures = [var.enable_execute_command]
+}
+
 run "rejects_a_retention_cloudwatch_does_not_offer" {
   command = plan
 
@@ -603,6 +885,16 @@ run "rejects_a_retention_cloudwatch_does_not_offer" {
   }
 
   expect_failures = [var.log_retention_in_days]
+}
+
+run "rejects_a_key_alias_in_place_of_its_arn" {
+  command = plan
+
+  variables {
+    log_kms_key_arn = "alias/orders"
+  }
+
+  expect_failures = [var.log_kms_key_arn]
 }
 
 run "rejects_a_service_without_a_security_group" {

@@ -6,10 +6,31 @@ locals {
     for path, size in var.writable_paths : { containerPath = path, size = size }
   ] : []
 
+  health_check = var.health_check == null ? null : merge(
+    {
+      command  = var.health_check.command
+      interval = var.health_check.interval
+      timeout  = var.health_check.timeout
+      retries  = var.health_check.retries
+    },
+    var.health_check.start_period == null ? {} : { startPeriod = var.health_check.start_period },
+  )
+
+  linux_parameters = merge(
+    length(local.tmpfs) == 0 ? {} : { tmpfs = local.tmpfs },
+    # It removes the processes that each session of ECS Exec leaves behind, as AWS recommends.
+    var.enable_execute_command ? { initProcessEnabled = true } : {},
+  )
+
   # An option left out is null here and adds no key to the container: the provider takes an empty
   # list or object in one of these for a change, and recreates the task definition on every plan.
   container_options = {
-    linuxParameters = length(local.tmpfs) == 0 ? null : { tmpfs = local.tmpfs }
+    command         = length(var.command) == 0 ? null : var.command
+    environment     = length(var.environment_variables) == 0 ? null : [for name, value in var.environment_variables : { name = name, value = value }]
+    secrets         = length(var.secrets) == 0 ? null : [for name, arn in var.secrets : { name = name, valueFrom = arn }]
+    healthCheck     = local.health_check
+    stopTimeout     = var.stop_timeout
+    linuxParameters = length(local.linux_parameters) == 0 ? null : local.linux_parameters
   }
 
   container = merge(
