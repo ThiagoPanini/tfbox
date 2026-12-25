@@ -12,8 +12,6 @@ module "service" {
   memory           = 1024
   cpu_architecture = "ARM64"
 
-  # No task runs while this example is applied as a test.
-  desired_count         = 0
   wait_for_steady_state = false
 
   capacity_provider_strategy = [
@@ -72,6 +70,15 @@ module "service" {
         cidr_ipv4   = data.aws_vpc.default.cidr_block
       }
     }
+  }
+
+  # No task runs while this example is applied as a test. A real service needs a minimum of 1,
+  # because these targets never start a task when there is none.
+  autoscaling = {
+    min_capacity  = 0
+    max_capacity  = 2
+    cpu_target    = 60
+    memory_target = 70
   }
 
   tags = {

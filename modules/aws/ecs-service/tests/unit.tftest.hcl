@@ -14,22 +14,74 @@ variables {
   execution_role_arn = "arn:aws:iam::123456789012:role/orders-execution"
   image              = "public.ecr.aws/docker/library/busybox:1.37"
   security_group_ids = ["sg-orders"]
+
+  # Not a variable of the module: only the two runs that compare the two service blocks use it.
+  service_arguments = {
+    name                       = "orders"
+    cluster                    = "arn:aws:ecs:ca-central-1:123456789012:cluster/main"
+    task_definition            = "arn:aws:ecs:ca-central-1:123456789012:task-definition/orders:7"
+    capacity_provider_strategy = [{ capacity_provider = "FARGATE_SPOT", base = 1, weight = 2 }]
+    force_new_deployment       = true
+
+    network_configuration = [{
+      subnets          = ["subnet-a", "subnet-b"]
+      security_groups  = ["sg-orders"]
+      assign_public_ip = true
+    }]
+
+    enable_execute_command = true
+
+    load_balancer = [{
+      target_group_arn       = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders/73e2d6bc24d8a067"
+      container_name         = "orders"
+      container_port         = 8080
+      elb_name               = null
+      advanced_configuration = []
+    }]
+
+    health_check_grace_period_seconds = 120
+
+    platform_version              = "LATEST"
+    availability_zone_rebalancing = "ENABLED"
+
+    deployment_configuration = [{
+      strategy             = "ROLLING"
+      bake_time_in_minutes = "0"
+      canary_configuration = []
+      lifecycle_hook       = []
+      linear_configuration = []
+    }]
+
+    deployment_minimum_healthy_percent = 100
+    deployment_maximum_percent         = 200
+    deployment_circuit_breaker         = [{ enable = true, rollback = true }]
+
+    wait_for_steady_state   = false
+    enable_ecs_managed_tags = true
+    propagate_tags          = "SERVICE"
+    tags                    = { team = "orders" }
+  }
 }
 
 run "creates_a_fargate_service_with_its_task_definition_and_log_group_by_default" {
   command = plan
 
   assert {
+    condition     = length(aws_ecs_service.this) == 1 && length(aws_ecs_service.autoscaled) == 0
+    error_message = "Terraform must own the number of tasks by default."
+  }
+
+  assert {
     condition = (
-      aws_ecs_service.this.name == "orders" &&
-      aws_ecs_service.this.cluster == "arn:aws:ecs:ca-central-1:123456789012:cluster/main" &&
-      aws_ecs_service.this.desired_count == 1
+      aws_ecs_service.this[0].name == "orders" &&
+      aws_ecs_service.this[0].cluster == "arn:aws:ecs:ca-central-1:123456789012:cluster/main" &&
+      aws_ecs_service.this[0].desired_count == 1
     )
     error_message = "One task must run in the given cluster by default."
   }
 
   assert {
-    condition = one(aws_ecs_service.this.capacity_provider_strategy) == {
+    condition = one(aws_ecs_service.this[0].capacity_provider_strategy) == {
       capacity_provider = "FARGATE"
       base              = 0
       weight            = 1
@@ -57,7 +109,7 @@ run "creates_a_fargate_service_with_its_task_definition_and_log_group_by_default
   }
 
   assert {
-    condition     = aws_ecs_service.this.enable_execute_command == false
+    condition     = aws_ecs_service.this[0].enable_execute_command == false
     error_message = "Nobody may open a terminal in the container by default."
   }
 
@@ -72,7 +124,7 @@ run "gives_the_same_name_to_the_service_the_family_and_the_container" {
 
   assert {
     condition = (
-      aws_ecs_service.this.name == "orders" &&
+      aws_ecs_service.this[0].name == "orders" &&
       aws_ecs_task_definition.this.family == "orders" &&
       jsondecode(aws_ecs_task_definition.this.container_definitions)[0].name == "orders" &&
       aws_cloudwatch_log_group.this.name == "/ecs/orders"
@@ -114,28 +166,28 @@ run "replaces_the_tasks_without_a_gap_and_goes_back_when_a_deployment_fails" {
 
   assert {
     condition = (
-      one(aws_ecs_service.this.deployment_configuration).strategy == "ROLLING" &&
-      aws_ecs_service.this.deployment_minimum_healthy_percent == 100 &&
-      aws_ecs_service.this.deployment_maximum_percent == 200 &&
-      one(aws_ecs_service.this.deployment_circuit_breaker) == { enable = true, rollback = true }
+      one(aws_ecs_service.this[0].deployment_configuration).strategy == "ROLLING" &&
+      aws_ecs_service.this[0].deployment_minimum_healthy_percent == 100 &&
+      aws_ecs_service.this[0].deployment_maximum_percent == 200 &&
+      one(aws_ecs_service.this[0].deployment_circuit_breaker) == { enable = true, rollback = true }
     )
     error_message = "New tasks must start before the old ones stop, and a deployment that fails must be rolled back."
   }
 
   assert {
-    condition     = aws_ecs_service.this.wait_for_steady_state
+    condition     = aws_ecs_service.this[0].wait_for_steady_state
     error_message = "The apply must wait for the deployment by default."
   }
 
   assert {
-    condition     = aws_ecs_service.this.force_new_deployment
+    condition     = aws_ecs_service.this[0].force_new_deployment
     error_message = "The provider refuses to change the capacity provider strategy without a forced deployment."
   }
 
   assert {
     condition = (
-      aws_ecs_service.this.availability_zone_rebalancing == "ENABLED" &&
-      aws_ecs_service.this.platform_version == "LATEST"
+      aws_ecs_service.this[0].availability_zone_rebalancing == "ENABLED" &&
+      aws_ecs_service.this[0].platform_version == "LATEST"
     )
     error_message = "What AWS keeps when it is left out must be sent, so that a change made outside Terraform shows up."
   }
@@ -146,9 +198,9 @@ run "keeps_the_tasks_private_by_default" {
 
   assert {
     condition = (
-      one(aws_ecs_service.this.network_configuration).subnets == toset(["subnet-a", "subnet-b"]) &&
-      one(aws_ecs_service.this.network_configuration).security_groups == toset(["sg-orders"]) &&
-      one(aws_ecs_service.this.network_configuration).assign_public_ip == false
+      one(aws_ecs_service.this[0].network_configuration).subnets == toset(["subnet-a", "subnet-b"]) &&
+      one(aws_ecs_service.this[0].network_configuration).security_groups == toset(["sg-orders"]) &&
+      one(aws_ecs_service.this[0].network_configuration).assign_public_ip == false
     )
     error_message = "The tasks must be in the given subnets and security groups, without a public IP address."
   }
@@ -164,7 +216,7 @@ run "gives_the_tasks_a_public_ip_address_on_request" {
   }
 
   assert {
-    condition     = one(aws_ecs_service.this.network_configuration).assign_public_ip
+    condition     = one(aws_ecs_service.this[0].network_configuration).assign_public_ip
     error_message = "The tasks must have a public IP address."
   }
 }
@@ -241,7 +293,7 @@ run "puts_the_tasks_in_the_created_group_and_in_the_existing_ones" {
   }
 
   assert {
-    condition     = one(aws_ecs_service.this.network_configuration).security_groups == toset(["sg-orders", "sg-created"])
+    condition     = one(aws_ecs_service.this[0].network_configuration).security_groups == toset(["sg-orders", "sg-created"])
     error_message = "The tasks must have the created group next to the existing ones."
   }
 
@@ -271,7 +323,7 @@ run "creates_no_rule_of_its_own" {
   }
 
   assert {
-    condition     = one(aws_ecs_service.this.network_configuration).security_groups == toset(["sg-created"])
+    condition     = one(aws_ecs_service.this[0].network_configuration).security_groups == toset(["sg-created"])
     error_message = "The created group must be enough, without an existing one."
   }
 }
@@ -286,8 +338,8 @@ run "registers_no_target_group_by_default" {
 
   assert {
     condition = (
-      length(aws_ecs_service.this.load_balancer) == 0 &&
-      aws_ecs_service.this.health_check_grace_period_seconds == null
+      length(aws_ecs_service.this[0].load_balancer) == 0 &&
+      aws_ecs_service.this[0].health_check_grace_period_seconds == null
     )
     error_message = "Without load_balancer, the service must have neither a target group nor a grace period."
   }
@@ -307,15 +359,15 @@ run "registers_the_tasks_in_the_given_target_group" {
 
   assert {
     condition = (
-      one(aws_ecs_service.this.load_balancer).target_group_arn == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders/73e2d6bc24d8a067" &&
-      one(aws_ecs_service.this.load_balancer).container_name == "orders" &&
-      one(aws_ecs_service.this.load_balancer).container_port == 8080
+      one(aws_ecs_service.this[0].load_balancer).target_group_arn == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders/73e2d6bc24d8a067" &&
+      one(aws_ecs_service.this[0].load_balancer).container_name == "orders" &&
+      one(aws_ecs_service.this[0].load_balancer).container_port == 8080
     )
     error_message = "The target group must send the traffic to the port of the container."
   }
 
   assert {
-    condition     = aws_ecs_service.this.health_check_grace_period_seconds == 60
+    condition     = aws_ecs_service.this[0].health_check_grace_period_seconds == 60
     error_message = "The application must have 60 seconds to start by default."
   }
 }
@@ -332,7 +384,7 @@ run "gives_a_slow_application_more_time_to_start" {
   }
 
   assert {
-    condition     = aws_ecs_service.this.health_check_grace_period_seconds == 300
+    condition     = aws_ecs_service.this[0].health_check_grace_period_seconds == 300
     error_message = "The health checks must only count after the given time."
   }
 }
@@ -360,7 +412,7 @@ run "applies_the_task_settings" {
   }
 
   assert {
-    condition     = aws_ecs_service.this.desired_count == 0 && !aws_ecs_service.this.wait_for_steady_state
+    condition     = aws_ecs_service.this[0].desired_count == 0 && !aws_ecs_service.this[0].wait_for_steady_state
     error_message = "The service must accept no task at all, and an apply that does not wait."
   }
 }
@@ -377,7 +429,7 @@ run "splits_the_tasks_between_the_capacity_providers" {
 
   assert {
     condition = {
-      for item in aws_ecs_service.this.capacity_provider_strategy :
+      for item in aws_ecs_service.this[0].capacity_provider_strategy :
       item.capacity_provider => "base ${item.base}, weight ${item.weight}"
       } == {
       FARGATE      = "base 100000, weight 1"
@@ -566,7 +618,7 @@ run "opens_the_container_to_ecs_exec_with_an_init_process" {
   }
 
   assert {
-    condition     = aws_ecs_service.this.enable_execute_command
+    condition     = aws_ecs_service.this[0].enable_execute_command
     error_message = "The service must accept ECS Exec."
   }
 
@@ -603,6 +655,172 @@ run "encrypts_the_logs_with_the_given_key" {
   }
 }
 
+run "leaves_the_number_of_tasks_to_the_scaling_on_request" {
+  command = plan
+
+  variables {
+    desired_count = 5
+    autoscaling   = { min_capacity = 2, max_capacity = 10, cpu_target = 60 }
+  }
+
+  assert {
+    condition     = length(aws_ecs_service.this) == 0 && length(aws_ecs_service.autoscaled) == 1
+    error_message = "Only the service that ignores its number of tasks must exist, or Terraform would undo the scaling."
+  }
+
+  assert {
+    condition     = aws_ecs_service.autoscaled[0].name == "orders" && aws_ecs_service.autoscaled[0].desired_count == 2
+    error_message = "The service must start with the minimum of the scaling, and not with desired_count."
+  }
+}
+
+run "keeps_the_cpu_and_the_memory_of_the_service_at_their_targets" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = 0, max_capacity = 10, cpu_target = 60, memory_target = 70 }
+  }
+
+  assert {
+    condition = (
+      aws_appautoscaling_target.this[0].service_namespace == "ecs" &&
+      aws_appautoscaling_target.this[0].scalable_dimension == "ecs:service:DesiredCount" &&
+      aws_appautoscaling_target.this[0].resource_id == "service/main/orders" &&
+      aws_appautoscaling_target.this[0].min_capacity == 0 &&
+      aws_appautoscaling_target.this[0].max_capacity == 10
+    )
+    error_message = "The number of tasks of the service must stay between the minimum and the maximum."
+  }
+
+  assert {
+    condition = {
+      for policy in aws_appautoscaling_policy.utilization :
+      policy.name => one([
+        for item in policy.target_tracking_scaling_policy_configuration :
+        "${one(item.predefined_metric_specification).predefined_metric_type} at ${item.target_value}, ${item.scale_in_cooldown}s in, ${item.scale_out_cooldown}s out"
+      ])
+      } == {
+      orders-cpu    = "ECSServiceAverageCPUUtilization at 60, 300s in, 60s out"
+      orders-memory = "ECSServiceAverageMemoryUtilization at 70, 300s in, 60s out"
+    }
+    error_message = "Each target must be a policy of its own, named after the service, that removes tasks more slowly than it adds them."
+  }
+
+  assert {
+    condition = alltrue([
+      for policy in aws_appautoscaling_policy.utilization :
+      policy.policy_type == "TargetTrackingScaling" &&
+      policy.service_namespace == "ecs" &&
+      policy.scalable_dimension == "ecs:service:DesiredCount" &&
+      policy.resource_id == "service/main/orders"
+    ])
+    error_message = "Every policy must track its target and act on the number of tasks of the service."
+  }
+}
+
+run "tracks_a_single_target_with_its_own_cooldowns" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = 1, max_capacity = 2, memory_target = 80, scale_in_cooldown = 900, scale_out_cooldown = 0 }
+  }
+
+  assert {
+    condition = [
+      for policy in aws_appautoscaling_policy.utilization :
+      one([for item in policy.target_tracking_scaling_policy_configuration : "${policy.name}, ${item.scale_in_cooldown}s in, ${item.scale_out_cooldown}s out"])
+    ] == ["orders-memory, 900s in, 0s out"]
+    error_message = "A target left out must have no policy, and the cooldowns must be the given ones."
+  }
+}
+
+# Terraform has no way to share the arguments of the two service blocks, and one that is missing in a
+# block changes the service of whoever uses that mode. These two runs expect the same service from
+# both. An option that is off by default is only compared if both of them turn it on.
+run "sends_every_argument_to_a_service_with_a_fixed_number_of_tasks" {
+  command = plan
+
+  variables {
+    task_role_arn              = "arn:aws:iam::123456789012:role/orders-task"
+    capacity_provider_strategy = [{ capacity_provider = "FARGATE_SPOT", base = 1, weight = 2 }]
+    port                       = 8080
+    readonly_root_filesystem   = false
+    enable_execute_command     = true
+    assign_public_ip           = true
+    wait_for_steady_state      = false
+    tags                       = { team = "orders" }
+
+    load_balancer = {
+      target_group_arn                  = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders/73e2d6bc24d8a067"
+      health_check_grace_period_seconds = 120
+    }
+  }
+
+  override_resource {
+    target          = aws_ecs_service.this
+    override_during = plan
+    values          = { deployment_configuration = { bake_time_in_minutes = "0" } }
+  }
+
+  override_resource {
+    target          = aws_ecs_task_definition.this
+    override_during = plan
+    values          = { arn = "arn:aws:ecs:ca-central-1:123456789012:task-definition/orders:7" }
+  }
+
+  assert {
+    condition = jsondecode(jsonencode({
+      for name, value in aws_ecs_service.this[0] : name => value
+      if !contains(["arn", "desired_count", "iam_role", "id", "launch_type", "region", "tags_all"], name) &&
+      !contains(["null", "[]", "{}"], jsonencode(value))
+    })) == var.service_arguments
+    error_message = "The service must have exactly these arguments. A new one goes to the two blocks and to service_arguments."
+  }
+}
+
+run "sends_the_same_arguments_to_a_service_with_scaling" {
+  command = plan
+
+  variables {
+    task_role_arn              = "arn:aws:iam::123456789012:role/orders-task"
+    capacity_provider_strategy = [{ capacity_provider = "FARGATE_SPOT", base = 1, weight = 2 }]
+    port                       = 8080
+    readonly_root_filesystem   = false
+    enable_execute_command     = true
+    assign_public_ip           = true
+    wait_for_steady_state      = false
+    tags                       = { team = "orders" }
+
+    load_balancer = {
+      target_group_arn                  = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders/73e2d6bc24d8a067"
+      health_check_grace_period_seconds = 120
+    }
+
+    autoscaling = { min_capacity = 1, max_capacity = 2, cpu_target = 60 }
+  }
+
+  override_resource {
+    target          = aws_ecs_service.autoscaled
+    override_during = plan
+    values          = { deployment_configuration = { bake_time_in_minutes = "0" } }
+  }
+
+  override_resource {
+    target          = aws_ecs_task_definition.this
+    override_during = plan
+    values          = { arn = "arn:aws:ecs:ca-central-1:123456789012:task-definition/orders:7" }
+  }
+
+  assert {
+    condition = jsondecode(jsonencode({
+      for name, value in aws_ecs_service.autoscaled[0] : name => value
+      if !contains(["arn", "desired_count", "iam_role", "id", "launch_type", "region", "tags_all"], name) &&
+      !contains(["null", "[]", "{}"], jsonencode(value))
+    })) == var.service_arguments
+    error_message = "The two blocks of the service must have the same arguments, except for the number of tasks."
+  }
+}
+
 run "tags_every_resource_and_the_tasks" {
   command = plan
 
@@ -612,7 +830,7 @@ run "tags_every_resource_and_the_tasks" {
 
   assert {
     condition = (
-      aws_ecs_service.this.tags == tomap({ team = "orders" }) &&
+      aws_ecs_service.this[0].tags == tomap({ team = "orders" }) &&
       aws_ecs_task_definition.this.tags == tomap({ team = "orders" }) &&
       aws_cloudwatch_log_group.this.tags == tomap({ team = "orders" })
     )
@@ -620,7 +838,7 @@ run "tags_every_resource_and_the_tasks" {
   }
 
   assert {
-    condition     = aws_ecs_service.this.propagate_tags == "SERVICE" && aws_ecs_service.this.enable_ecs_managed_tags
+    condition     = aws_ecs_service.this[0].propagate_tags == "SERVICE" && aws_ecs_service.this[0].enable_ecs_managed_tags
     error_message = "The tasks must have the tags of the service and the ones ECS manages, to split the cost by service."
   }
 }
@@ -647,6 +865,20 @@ run "tags_the_security_group_and_not_its_rules" {
   }
 }
 
+run "tags_the_scaling_target" {
+  command = plan
+
+  variables {
+    tags        = { team = "orders" }
+    autoscaling = { min_capacity = 1, max_capacity = 2, cpu_target = 60 }
+  }
+
+  assert {
+    condition     = aws_appautoscaling_target.this[0].tags == tomap({ team = "orders" })
+    error_message = "The scaling target must have the given tags."
+  }
+}
+
 run "null_takes_the_defaults" {
   command = plan
 
@@ -670,11 +902,11 @@ run "null_takes_the_defaults" {
 
   assert {
     condition = (
-      aws_ecs_service.this.desired_count == 1 &&
-      aws_ecs_service.this.wait_for_steady_state &&
-      aws_ecs_service.this.enable_execute_command == false &&
-      one(aws_ecs_service.this.capacity_provider_strategy).capacity_provider == "FARGATE" &&
-      one(aws_ecs_service.this.network_configuration).assign_public_ip == false
+      aws_ecs_service.this[0].desired_count == 1 &&
+      aws_ecs_service.this[0].wait_for_steady_state &&
+      aws_ecs_service.this[0].enable_execute_command == false &&
+      one(aws_ecs_service.this[0].capacity_provider_strategy).capacity_provider == "FARGATE" &&
+      one(aws_ecs_service.this[0].network_configuration).assign_public_ip == false
     )
     error_message = "The service must be the same as when the variables are left out."
   }
@@ -722,7 +954,7 @@ run "identifies_what_it_creates_in_the_outputs" {
   assert {
     condition = (
       output.task_definition_arn == "arn:aws:ecs:ca-central-1:123456789012:task-definition/orders:7" &&
-      aws_ecs_service.this.task_definition == output.task_definition_arn
+      aws_ecs_service.this[0].task_definition == output.task_definition_arn
     )
     error_message = "The service must run the revision of the output: without the revision, every plan would show a change."
   }
@@ -743,6 +975,28 @@ run "identifies_what_it_creates_in_the_outputs" {
   assert {
     condition     = output.image == "public.ecr.aws/docker/library/busybox:1.37"
     error_message = "The output must be the image the container runs."
+  }
+}
+
+run "identifies_a_service_with_scaling_in_the_same_outputs" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = 1, max_capacity = 2, cpu_target = 60 }
+  }
+
+  override_resource {
+    target          = aws_ecs_service.autoscaled
+    override_during = plan
+    values          = { arn = "arn:aws:ecs:ca-central-1:123456789012:service/main/orders" }
+  }
+
+  assert {
+    condition = (
+      output.name == "orders" &&
+      output.arn == "arn:aws:ecs:ca-central-1:123456789012:service/main/orders"
+    )
+    error_message = "The outputs must identify the service, whichever block it comes from."
   }
 }
 
@@ -1189,6 +1443,66 @@ run "rejects_an_ingress_rule_with_two_sources" {
   }
 
   expect_failures = [var.security_group]
+}
+
+run "rejects_a_negative_minimum_of_tasks" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = -1, max_capacity = 2, cpu_target = 60 }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_maximum_of_no_tasks" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = 0, max_capacity = 0, cpu_target = 60 }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_maximum_below_the_minimum" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = 3, max_capacity = 2, cpu_target = 60 }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_scaling_without_a_target" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = 1, max_capacity = 2 }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_cpu_target_above_100" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = 1, max_capacity = 2, cpu_target = 101 }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_memory_target_of_zero" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = 1, max_capacity = 2, memory_target = 0 }
+  }
+
+  expect_failures = [var.autoscaling]
 }
 
 run "rejects_a_load_balancer_without_a_port" {

@@ -1,11 +1,11 @@
 output "name" {
   description = "Service name."
-  value       = aws_ecs_service.this.name
+  value       = local.service.name
 }
 
 output "arn" {
   description = "Service ARN."
-  value       = aws_ecs_service.this.arn
+  value       = local.service.arn
 }
 
 output "task_definition_arn" {

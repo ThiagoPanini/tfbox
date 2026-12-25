@@ -11,6 +11,24 @@
  * tasks, shows up in the plan, and the next apply undoes it. Any change to the
  * service, even to the number of tasks, starts a deployment.
  *
+ * With `autoscaling`, Terraform only sets the number of tasks that a new service
+ * starts with, and Application Auto Scaling owns it from then on. The first
+ * scaling of an ECS service in an account creates a service-linked role, and
+ * whoever applies it needs permission for `iam:CreateServiceLinkedRole`.
+ *
+ * Turning the scaling on or off changes the address of the service inside the
+ * module, and Terraform would destroy the service and create another. To keep a
+ * service that already exists, add a `moved` block next to the call of the module.
+ * This one turns the scaling on. To turn it off, swap the two addresses, and the
+ * service goes to `desired_count`:
+ *
+ * ```hcl
+ * moved {
+ *   from = module.orders.aws_ecs_service.this[0]
+ *   to   = module.orders.aws_ecs_service.autoscaled[0]
+ * }
+ * ```
+ *
  * The module grants no permission. ECS uses the execution role to pull the image
  * and to write the logs, and the managed policy `AmazonECSTaskExecutionRolePolicy`
  * covers both. The code of the container uses the task role, and has no AWS
@@ -58,9 +76,14 @@
 
 locals {
   security_group_ids = concat(var.security_group_ids, aws_security_group.this[*].id)
+
+  # Only one of the two exists.
+  service = one(concat(aws_ecs_service.this, aws_ecs_service.autoscaled))
 }
 
 resource "aws_ecs_service" "this" {
+  count = var.autoscaling == null ? 1 : 0
+
   name            = var.name
   cluster         = var.cluster_arn
   task_definition = aws_ecs_task_definition.this.arn
@@ -129,4 +152,80 @@ resource "aws_ecs_service" "this" {
     aws_vpc_security_group_egress_rule.this,
     aws_vpc_security_group_ingress_rule.this,
   ]
+}
+
+# The same service, in a block of its own because ignore_changes accepts no condition.
+# Both blocks must have the same arguments, and the unit test compares them. Only depends_on is
+# out of its reach.
+resource "aws_ecs_service" "autoscaled" {
+  count = var.autoscaling == null ? 0 : 1
+
+  name            = var.name
+  cluster         = var.cluster_arn
+  task_definition = aws_ecs_task_definition.this.arn
+  desired_count   = var.autoscaling.min_capacity
+
+  dynamic "capacity_provider_strategy" {
+    for_each = var.capacity_provider_strategy
+
+    content {
+      capacity_provider = capacity_provider_strategy.value.capacity_provider
+      base              = capacity_provider_strategy.value.base
+      weight            = capacity_provider_strategy.value.weight
+    }
+  }
+
+  force_new_deployment = true
+
+  network_configuration {
+    subnets          = var.subnet_ids
+    security_groups  = local.security_group_ids
+    assign_public_ip = var.assign_public_ip
+  }
+
+  enable_execute_command = var.enable_execute_command
+
+  dynamic "load_balancer" {
+    for_each = var.load_balancer == null ? [] : [var.load_balancer]
+
+    content {
+      target_group_arn = load_balancer.value.target_group_arn
+      container_name   = var.name
+      container_port   = var.port
+    }
+  }
+
+  health_check_grace_period_seconds = var.load_balancer == null ? null : var.load_balancer.health_check_grace_period_seconds
+
+  platform_version              = "LATEST"
+  availability_zone_rebalancing = "ENABLED"
+
+  deployment_configuration {
+    strategy = "ROLLING"
+  }
+
+  deployment_minimum_healthy_percent = 100
+  deployment_maximum_percent         = 200
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  wait_for_steady_state = var.wait_for_steady_state
+
+  enable_ecs_managed_tags = true
+  propagate_tags          = "SERVICE"
+
+  tags = var.tags
+
+  depends_on = [
+    aws_vpc_security_group_egress_rule.this,
+    aws_vpc_security_group_ingress_rule.this,
+  ]
+
+  # The scaling owns the number of tasks after the creation.
+  lifecycle {
+    ignore_changes = [desired_count]
+  }
 }

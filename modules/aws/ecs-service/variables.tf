@@ -127,7 +127,7 @@ variable "cpu_architecture" {
 }
 
 variable "desired_count" {
-  description = "Number of tasks the service keeps running. Set to 0 to run none."
+  description = "Number of tasks the service keeps running. Set to 0 to run none. It is not used with `autoscaling`."
   type        = number
   default     = 1
   nullable    = false
@@ -448,6 +448,69 @@ variable "security_group" {
   }
 }
 
+variable "autoscaling" {
+  description = <<-EOT
+    Scales the number of tasks between a minimum and a maximum, or null to keep `desired_count`. It needs at least one target. With both, tasks are added when either one asks for it, and removed only when both allow it.
+
+    - `min_capacity`: lowest number of tasks, of 0 or more. A new service starts with it. With 0, a service that gets to no tasks stays there, because without tasks there is no use to measure.
+    - `max_capacity`: highest number of tasks, of 1 or more.
+    - `cpu_target`: average CPU use to keep, as a percentage of `cpu`, from 1 to 100.
+    - `memory_target`: average memory use to keep, as a percentage of `memory`, from 1 to 100.
+    - `scale_in_cooldown`: seconds to wait after removing tasks before removing more. Defaults to 300.
+    - `scale_out_cooldown`: seconds to wait after adding tasks before adding more. Defaults to 60.
+
+    Turning the scaling on or off recreates a service that already exists, unless there is a `moved` block next to the call of the module. This one turns the scaling on. To turn it off, swap the two addresses:
+
+    ```hcl
+    moved {
+      from = module.orders.aws_ecs_service.this[0]
+      to   = module.orders.aws_ecs_service.autoscaled[0]
+    }
+    ```
+
+    Whoever applies the first scaling of an ECS service in an account needs permission for `iam:CreateServiceLinkedRole`.
+  EOT
+  type = object({
+    min_capacity       = number
+    max_capacity       = number
+    cpu_target         = optional(number)
+    memory_target      = optional(number)
+    scale_in_cooldown  = optional(number, 300)
+    scale_out_cooldown = optional(number, 60)
+  })
+  default = null
+
+  validation {
+    condition     = var.autoscaling == null ? true : var.autoscaling.min_capacity >= 0 && floor(var.autoscaling.min_capacity) == var.autoscaling.min_capacity
+    error_message = "autoscaling.min_capacity must be a whole number, of 0 or more."
+  }
+
+  validation {
+    condition     = var.autoscaling == null ? true : var.autoscaling.max_capacity >= 1 && floor(var.autoscaling.max_capacity) == var.autoscaling.max_capacity
+    error_message = "autoscaling.max_capacity must be a whole number, of 1 or more."
+  }
+
+  validation {
+    condition     = var.autoscaling == null ? true : var.autoscaling.max_capacity >= var.autoscaling.min_capacity
+    error_message = "autoscaling.max_capacity must not be less than autoscaling.min_capacity."
+  }
+
+  validation {
+    condition     = var.autoscaling == null ? true : var.autoscaling.cpu_target != null || var.autoscaling.memory_target != null
+    error_message = "autoscaling must have at least one of cpu_target and memory_target."
+  }
+
+  validation {
+    condition     = try(var.autoscaling.cpu_target >= 1 && var.autoscaling.cpu_target <= 100, true)
+    error_message = "autoscaling.cpu_target must be between 1 and 100, as a percentage."
+  }
+
+  validation {
+    condition     = try(var.autoscaling.memory_target >= 1 && var.autoscaling.memory_target <= 100, true)
+    error_message = "autoscaling.memory_target must be between 1 and 100, as a percentage."
+  }
+}
+
 variable "load_balancer" {
   description = <<-EOT
     Existing target group the tasks receive traffic from, of an Application or a Network Load Balancer, or null to have none. It requires `port`.
@@ -482,7 +545,7 @@ variable "wait_for_steady_state" {
 }
 
 variable "tags" {
-  description = "Tags of the service, of its task definition, of its log group and of its security group, but not of the rules of the group. ECS copies them to the tasks."
+  description = "Tags of the service, of its task definition, of its log group, of its security group and of its scaling target, but not of the rules of the group. ECS copies them to the tasks."
   type        = map(string)
   default     = {}
   nullable    = false
