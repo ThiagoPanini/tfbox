@@ -1,5 +1,9 @@
 variable "name" {
-  description = "Name of the service, of the task definition family, of the container and, with `build`, of the image repository, with up to 255 letters, digits, hyphens and underscores. With `build`, letters must be lowercase. It must be unique in the account and region."
+  description = <<-EOT
+    Name of the service, with up to 255 letters, digits, hyphens and underscores. With `build`, letters must be lowercase.
+
+    It must be unique in the account and region, because it also names what the module creates: the task definition family, the container, the image repository and the security group have this name, the log group is `/ecs/<name>`, and the scaling policies and the alarms start with `<name>-`.
+  EOT
   type        = string
   nullable    = false
 
@@ -395,7 +399,7 @@ variable "writable_paths" {
 }
 
 variable "enable_execute_command" {
-  description = "Whether ECS Exec can open a terminal in the container, always as root. It needs `readonly_root_filesystem` set to false, and a `task_role_arn` with the four `ssmmessages` permissions that the introduction of the module lists. Only tasks that start after the change accept it."
+  description = "Whether ECS Exec can open a terminal in the container, always as root. The introduction of the module lists what it needs. Only tasks that start after the change accept it."
   type        = bool
   default     = false
   nullable    = false
@@ -438,7 +442,7 @@ variable "log_kms_key_arn" {
 }
 
 variable "assign_public_ip" {
-  description = "Whether each task gets a public IP address. Without one, a task only pulls the image and reaches AWS from a subnet with a NAT gateway or VPC endpoints."
+  description = "Whether each task gets a public IP address, which it needs in a public subnet to pull the image and to reach AWS."
   type        = bool
   default     = false
   nullable    = false
@@ -460,17 +464,20 @@ variable "security_group" {
   description = <<-EOT
     Security group that the module creates for this service alone, or null to create none. The tasks use it along with the ones of `security_group_ids`.
 
-    It only has the rules given here: without an egress rule that lets the tasks out to where the image is, they never start. A rule is identified in the state by its key. To rename a key, use `terraform state mv` first: AWS refuses a rule equal to one that the group already has.
-
     - `vpc_id`: ID of the VPC of the subnets.
-    - `egress_rules`: where the tasks may connect to. Set to `{}` to let nothing out.
+    - `egress_rules`: where the tasks may connect to, which has to include where the image is. Set to `{}` to let nothing out.
     - `ingress_rules`: who may connect to the tasks. Defaults to none.
 
-    Each rule has exactly one of `cidr_ipv4`, `cidr_ipv6`, `prefix_list_id` and `referenced_security_group_id`, and:
+    A rule is identified in the state by its key. To rename a key, use `terraform state mv` first: AWS refuses a rule equal to one that the group already has. Each rule has exactly one of the last four attributes:
 
-    - `ip_protocol`: `tcp`, `udp`, `icmp`, `icmpv6`, the number of another protocol, or `-1` for all of them.
-    - `from_port` and `to_port`: first and last port, both included. With ICMP, the type and the code. Leave them out with `-1`.
     - `description`: what the rule is for.
+    - `ip_protocol`: `tcp`, `udp`, `icmp`, `icmpv6`, the number of another protocol, or `-1` for all of them.
+    - `from_port`: first port, or the type with ICMP. Leave it out with `-1`.
+    - `to_port`: last port, included, or the code with ICMP. Leave it out with `-1`.
+    - `cidr_ipv4`: range of IPv4 addresses, such as `10.0.0.0/16`.
+    - `cidr_ipv6`: range of IPv6 addresses, such as `fd00:1234::/32`.
+    - `prefix_list_id`: ID of a prefix list, such as the one AWS keeps with the addresses of S3 in the region.
+    - `referenced_security_group_id`: ID of another security group, for the resources that use it.
   EOT
   type = object({
     vpc_id = string
@@ -522,27 +529,20 @@ variable "autoscaling" {
     - `max_capacity`: highest number of tasks, of 1 or more.
     - `cpu_target`: average CPU use to keep, as a percentage of `cpu`, from 1 to 100.
     - `memory_target`: average memory use to keep, as a percentage of `memory`, from 1 to 100.
-    - `queue`: keeps the number of messages that wait in an SQS queue for each task, which is what AWS recommends for most workers. It always pays for at least one task: it needs a `min_capacity` of 1 or more.
+    - `queue`: keeps the messages that wait in an SQS queue at `backlog_per_task` for each task, which is what AWS recommends for most workers. It always pays for at least one task: it needs a `min_capacity` of 1 or more.
       - `name`: name of the queue, in the account and region of the service.
       - `backlog_per_task`: messages that can wait for each task, above 0. Divide the wait that is acceptable by the time a task takes with one message: 10 seconds by 0.1 second is 100.
     - `queue_steps`: adds tasks in steps as an SQS queue grows, and removes them when it is empty. It excludes the other targets, and is the one that lets a worker have no tasks while there is no work. Starting again takes a few minutes, or up to 15 if the queue went unused for more than six hours, because SQS stops measuring it.
       - `name`: name of the queue, in the account and region of the service.
-      - `scale_out`: steps in ascending order of `messages`. When the messages that wait reach `messages`, the service gets `add` tasks, and gets them again after each `scale_out_cooldown` while the queue stays there. With a minimum of 0, a queue that never reaches the first step is never consumed.
+      - `scale_out`: steps, in ascending order of `messages`. Each one goes up to where the next one starts.
+        - `messages`: number of messages waiting that starts the step, of 1 or more. With a minimum of 0, a queue that never reaches the first step is never consumed.
+        - `add`: number of tasks that the step adds, of 1 or more. It adds them again after each `scale_out_cooldown` while the queue stays there.
     - `scale_in_cooldown`: seconds to wait after removing tasks before removing more. Defaults to 300.
     - `scale_out_cooldown`: seconds to wait after adding tasks before adding more. Defaults to 60.
 
-    With `queue_steps`, tasks are removed one at a time, once the queue has been empty for five minutes in a row, counting the messages in progress. With `queue`, they are removed as the backlog falls, even with messages in progress. Either way, a task can be stopped in the middle of a message, which goes back to the queue. `stop_timeout` gives the task more time to finish.
+    With `queue_steps`, tasks are removed one at a time, once the queue has been empty for five minutes in a row, counting the messages in progress. It is normal for the alarm that removes them, `<name>-queue-in`, to stay in alarm while the queue is empty. With `queue`, they are removed as the backlog falls, even with messages in progress. Either way, a task can be stopped in the middle of a message, which goes back to the queue. `stop_timeout` gives the task more time to finish.
 
-    Turning the scaling on or off recreates a service that already exists, unless there is a `moved` block next to the call of the module. This one turns the scaling on. To turn it off, swap the two addresses:
-
-    ```hcl
-    moved {
-      from = module.orders.aws_ecs_service.this[0]
-      to   = module.orders.aws_ecs_service.autoscaled[0]
-    }
-    ```
-
-    Whoever applies the first scaling of an ECS service in an account needs permission for `iam:CreateServiceLinkedRole`.
+    Turning the scaling on or off recreates a service that already exists, unless there is a `moved` block, which the introduction of the module shows. It also says which permission the first scaling of an account takes.
   EOT
   type = object({
     min_capacity  = number

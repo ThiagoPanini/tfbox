@@ -1,58 +1,35 @@
 /**
  * Creates an ECS service on Fargate, with the task definition of its single
- * container and its log group, and optionally the image and a security group. The
- * cluster, the subnets and the roles come from outside.
+ * container and its log group. Optionally, it also creates the image and its ECR
+ * repository, a security group, and what scales the number of tasks: the scaling
+ * target, its policies and the alarms of a queue. The cluster, the subnets and the
+ * roles come from outside.
  *
- * `image` runs a ready image, and nothing else is needed. `build` takes a directory
- * with a Dockerfile: the module creates an ECR repository with the name of the
- * service, builds the image on the machine that runs `terraform apply` and sends it.
- * The repository goes away with the service, along with every image in it, and it
- * never changes its encryption key: choose `build.kms_key_arn` from the start.
- *
- * To build, that machine needs Docker with Buildx and a running daemon, `python3`,
- * and access to ECR and to the registries the Dockerfile pulls from. A Dockerfile
- * with `RUN` also needs emulation when the machine is of another architecture than
- * `cpu_architecture`. The module logs in to ECR by itself, with a password that never
- * reaches the state. A plan does not need Docker, only the permission
+ * `image` runs a ready image. `build` makes one from a directory with a Dockerfile
+ * and sends it to a repository that goes away with the service. For that, the
+ * machine that runs `terraform apply` needs Docker with Buildx and a running
+ * daemon, `python3`, access to ECR and to the registries of the Dockerfile, and
+ * emulation for a `RUN` of another architecture. A plan only needs permission for
  * `ecr:GetAuthorizationToken`.
  *
- * The image is only built again when what it is made from changes: the Dockerfile,
- * the build arguments, the architecture, or the files of the directory, except the
- * ones in `build.exclude_patterns`. The permissions of a file do not count, and
- * neither does a new release of the base image. For the base image, pin its digest
- * in the `FROM` and update it there, or change a value in `build.args`, which builds
- * again from the current release.
+ * The image is built again when the Dockerfile, an argument, the architecture or
+ * the content of a file changes. A new release of the base image is not a change:
+ * pin its digest in the `FROM`, or change a value in `build.args` to take the
+ * current release. If an image disappears from the repository, send it again with
+ * the option `-replace='module.<name>.terraform_data.image[0]'`. A change of
+ * `build.kms_key_arn` recreates the repository, and the description of `build`
+ * says how to apply it.
  *
- * If an image disappears from the repository, send it again with the option
- * `-replace='module.<name>.terraform_data.image[0]'`. That does not update an image
- * that is still there.
+ * Terraform owns the deployment. Any change to the service starts one: the new
+ * tasks start before the old ones stop, and if they do not stay up, the service
+ * goes back to the previous revision. The apply waits for the deployment and fails
+ * along with it. The next apply undoes what was changed outside Terraform, except
+ * the number of tasks with `autoscaling`.
  *
- * Terraform owns the deployment. A change to the image or to a setting of the
- * task registers a new revision of the task definition and deploys it. The new
- * tasks start before the old ones stop, and when they do not stay up the service
- * goes back to the previous revision. The apply waits for the deployment and
- * fails along with it. What changes outside Terraform, such as the number of
- * tasks, shows up in the plan, and the next apply undoes it. Any change to the
- * service, even to the number of tasks, starts a deployment.
- *
- * With `autoscaling`, Terraform only sets the number of tasks that a new service
- * starts with, and Application Auto Scaling owns it from then on. The first
- * scaling of an ECS service in an account creates a service-linked role, and
- * whoever applies it needs permission for `iam:CreateServiceLinkedRole`.
- *
- * A worker can follow the size of an SQS queue in one of two ways. `queue` keeps
- * the messages that wait for each task at a target, and never goes below one task.
- * `queue_steps` lets the worker have no tasks while the queue is empty, and takes a
- * few minutes to start one when a message arrives, or up to 15 when the queue went
- * unused for more than six hours. In both, a task can be stopped in the middle of a
- * message, which goes back to the queue. The use of CPU and memory only scales a
- * service that already has tasks.
- *
- * Turning the scaling on or off changes the address of the service inside the
- * module, and Terraform would destroy the service and create another. To keep a
- * service that already exists, add a `moved` block next to the call of the module.
- * This one turns the scaling on. To turn it off, swap the two addresses, and the
- * service goes to `desired_count`:
+ * Turning `autoscaling` on or off recreates the service, unless a `moved` block
+ * next to the call of the module says that it is the same one. This one turns the
+ * scaling on. To turn it off, swap the two addresses, and the service goes to
+ * `desired_count`:
  *
  * ```hcl
  * moved {
@@ -61,50 +38,40 @@
  * }
  * ```
  *
- * The module grants no permission. ECS uses the execution role to pull the image
- * and to write the logs, and the managed policy `AmazonECSTaskExecutionRolePolicy`
- * covers both. The code of the container uses the task role, and has no AWS
- * credentials without one. Both roles trust `ecs-tasks.amazonaws.com`.
+ * Whoever applies the first scaling of an ECS service in an account needs
+ * permission for `iam:CreateServiceLinkedRole`. A worker can follow an SQS queue
+ * with `queue` or with `queue_steps`, and the description of `autoscaling` says
+ * what each one costs.
  *
- * To read the values of `secrets`, the execution role also needs
- * `secretsmanager:GetSecretValue` for Secrets Manager and `ssm:GetParameters` for
- * Parameter Store, plus `kms:Decrypt` when they are encrypted with a key of yours.
+ * The module grants no permission. The execution role needs the managed policy
+ * `AmazonECSTaskExecutionRolePolicy`, for the image and the logs. With `secrets`,
+ * it also needs `secretsmanager:GetSecretValue` or `ssm:GetParameters`, and
+ * `kms:Decrypt` if a key of yours encrypts them.
  *
- * The name must be unique in the account and region, and not only in the cluster:
- * the task definition, the log group, `/ecs/<name>`, and the image repository do not
- * belong to a cluster. With `build`, it must also be lowercase, as ECR requires.
+ * The name must be unique in the account and region, and not only in the cluster.
+ * With `build`, it must also be lowercase.
  *
- * The container has a read-only disk and a writable `/tmp`, which takes its space
- * from the memory of the task. `writable_paths` changes what is writable.
+ * The tasks never start without a way to the image. In a public subnet, that takes
+ * `assign_public_ip`, and in a private one, a NAT gateway or VPC endpoints. The
+ * group that `security_group` creates only has the rules it is given: an image in
+ * ECR takes port 443 to ECR and to S3, where the layers are, and the logs take
+ * port 443 to CloudWatch.
  *
- * ECS Exec opens a terminal in a running container, the only way into it on
- * Fargate. AWS does not support it on a read-only disk, so `enable_execute_command`
- * needs `readonly_root_filesystem = false`, and the module never turns that
- * protection off by itself. The task role needs four permissions, on all resources:
- * `ssmmessages:CreateControlChannel`, `ssmmessages:CreateDataChannel`,
- * `ssmmessages:OpenControlChannel` and `ssmmessages:OpenDataChannel`. In a subnet
- * without a way to the internet, it also needs the VPC endpoint of `ssmmessages`.
+ * The disk of the container is read-only, except for `/tmp`, which is kept in
+ * memory. ECS Exec, the only way to open a terminal in the container, needs:
  *
- * The tasks have no public IP address. In a public subnet, that leaves them unable
- * to pull the image or to reach AWS, and they never stay up. Use private subnets
- * with a NAT gateway or VPC endpoints, or set `assign_public_ip`.
- *
- * The tasks use existing security groups, one that `security_group` creates for
- * the service, or both, and never the default group of the VPC. The created group
- * only has the rules it is given. Without an egress rule that reaches the image,
- * the tasks cannot pull it and never stay up. An image in ECR takes port 443 to
- * ECR and to S3, where the layers are, and the logs take port 443 to CloudWatch.
- * More rules can be added from outside, through the `security_group_id` output.
- *
- * `port` publishes a port of the container, and only an ingress rule of a security
- * group lets traffic reach it. `load_balancer` registers the tasks in a target group
- * that already exists, of an Application or a Network Load Balancer. The target
- * group must be attached to a load balancer before the service is created, or the
- * creation fails after 4 minutes of retries.
+ * - `readonly_root_filesystem = false`, because AWS does not support it on a
+ *   read-only disk.
+ * - An image with a shell.
+ * - A task role with `ssmmessages:CreateControlChannel`,
+ *   `ssmmessages:CreateDataChannel`, `ssmmessages:OpenControlChannel` and
+ *   `ssmmessages:OpenDataChannel`, on all resources.
+ * - The VPC endpoint of `ssmmessages`, in a subnet without a way to the internet.
  *
  * Logs never block the application: when CloudWatch is slow, the container keeps
- * running and may lose log lines. The policy of the key in `log_kms_key_arn` must
- * let the CloudWatch Logs service use it.
+ * running and may lose log lines. The key in `log_kms_key_arn` must let CloudWatch
+ * Logs use it, and the target group in `load_balancer` must already be attached to
+ * a load balancer.
  */
 
 locals {
