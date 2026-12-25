@@ -4,7 +4,7 @@
 """Deletes every resource whose name starts with the prefix reserved for tests.
 
 The name of a security group is its Name tag. A service goes by its cluster: every
-one in a cluster of the tests is from them too.
+one in a cluster of the tests is from them too, and so is what scales it.
 
 It lists and deletes until the listings come back empty: AWS refuses to delete a
 resource that is still being created, and takes a while to delete some of them.
@@ -12,6 +12,9 @@ What is left when the time is up makes it fail.
 
 Only for a queue it is enough that AWS accepts the deletion, which cannot be
 undone: SQS may go on listing the queue for a minute.
+
+A scaling policy or target that AWS no longer finds counts as deleted, even if it
+is still listed: a policy goes away with its target.
 
 A cluster that is inactive counts as deleted: ECS may go on returning it, and AWS
 does not say for how long. So does a revision of a task definition that is not
@@ -104,6 +107,40 @@ def clusters():
             if cluster["status"] == "INACTIVE":
                 inactive_clusters.add(cluster["clusterArn"])
     return [arn for arn in found if arn not in inactive_clusters]
+
+
+def scaling(operation, **options):
+    return aws("application-autoscaling", operation, service_namespace="ecs", **options)
+
+
+def change_scaling(operation, service, **options):
+    scaling(operation, resource_id=f"service/{service}", scalable_dimension="ecs:service:DesiredCount", **options)
+
+
+# What tells that a target or a policy is from the tests is the service that it
+# scales, as <cluster>/<service>.
+def scaling_policies():
+    found = scaling("describe-scaling-policies").get("ScalingPolicies", [])
+    return of_tests(f"{policy['ResourceId'].removeprefix('service/')}/{policy['PolicyName']}" for policy in found)
+
+
+def delete_scaling_policy(identifier):
+    cluster, service, name = identifier.split("/", 2)
+    change_scaling("delete-scaling-policy", f"{cluster}/{service}", policy_name=name)
+
+
+def scalable_targets():
+    found = scaling("describe-scalable-targets").get("ScalableTargets", [])
+    return of_tests(target["ResourceId"].removeprefix("service/") for target in found)
+
+
+def alarms():
+    """The ones that a module creates and the ones that AWS creates for a target tracking policy."""
+    return [
+        alarm["AlarmName"]
+        for prefix in (PREFIX, f"TargetTracking-service/{PREFIX}")
+        for alarm in aws("cloudwatch", "describe-alarms", alarm_name_prefix=prefix).get("MetricAlarms", [])
+    ]
 
 
 def services_of(cluster):
@@ -207,6 +244,9 @@ KINDS = {
     "event rule": (rules, delete_rule),
     "function": (None, lambda name: aws("lambda", "delete-function", function_name=name)),
     "layer": (layers, delete_layer),
+    "scaling policy": (scaling_policies, delete_scaling_policy),
+    "scalable target": (scalable_targets, lambda service: change_scaling("deregister-scalable-target", service)),
+    "alarm": (alarms, lambda name: aws("cloudwatch", "delete-alarms", alarm_names=name)),
     "service": (None, delete_service),
     "task definition": (task_definitions, delete_task_definition),
     # With its images.
@@ -243,7 +283,8 @@ if not os.environ.get("GITHUB_ACTIONS"):
     sys.exit("only the CI reaches AWS")
 
 deadline = time.monotonic() + arguments.timeout
-attempted, accepted, last_error = set(), set(), {}
+# What is gone may still be in the listings.
+attempted, gone, last_error = set(), set(), {}
 
 
 def delete(resource):
@@ -253,9 +294,13 @@ def delete(resource):
         print(f"deleting {kind} {name_of(identifier)}", flush=True)
     try:
         KINDS[kind][1](identifier)
-        accepted.add(resource)
+        if kind == "queue":
+            gone.add(resource)
     except AwsError as error:
         last_error[resource] = error
+        # Only Application Auto Scaling answers with this one.
+        if "(ObjectNotFoundException)" in str(error):
+            gone.add(resource)
 
 
 while True:
@@ -263,7 +308,7 @@ while True:
         found, strangers = survey()
     except AwsError as error:
         sys.exit(f"cannot tell what is in the region: {error}")
-    remaining = [resource for resource in found if resource[0] != "queue" or resource not in accepted]
+    remaining = [resource for resource in found if resource not in gone]
     # The time is to insist: it never gives up before a first round of deletions.
     if not remaining or attempted and time.monotonic() > deadline:
         break
@@ -280,8 +325,12 @@ if strangers:
     problems.append(f"Lambda functions in the region that are not from the tests: {strangers}. It is reserved for them")
 if problems:
     sys.exit("\n".join(problems))
-# With nothing remaining, all that was found is queues already deleted.
-exceptions = f", except queues that SQS agreed to delete and still lists: {len(found)}" if found else ""
-if inactive_clusters:
-    exceptions += f", except clusters that ECS still lists as inactive: {len(inactive_clusters)}"
+# With nothing remaining, all that was found is gone.
+queues_left = sum(kind == "queue" for kind, _ in found)
+still_listed = {
+    "queues that SQS agreed to delete and still lists": queues_left,
+    "scaling policies and targets that are gone and AWS still lists": len(found) - queues_left,
+    "clusters that ECS still lists as inactive": len(inactive_clusters),
+}
+exceptions = "".join(f", except {what}: {count}" for what, count in still_listed.items() if count)
 print(f"nothing left with the prefix {PREFIX}{exceptions}")

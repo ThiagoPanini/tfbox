@@ -649,6 +649,15 @@ cat >"$FAKE_AWS" <<'JSON'
   "rules": {"tfbox-test-7-a-trigger": ["function", "queue"], "nightly": ["backup"]},
   "functions": ["tfbox-test-7-a"],
   "layers": {"tfbox-test-7-a": [1, 3], "shared": [1]},
+  "scaling_policies": {
+    "service/tfbox-test-7-a/worker/tfbox-test-7-a-cpu": ["TargetTracking-service/tfbox-test-7-a/worker-AlarmHigh-1f0c"],
+    "service/shop/web/tfbox-test-7-a-cpu": ["TargetTracking-service/shop/web-AlarmHigh-9e2b"]
+  },
+  "scalable_targets": {"service/tfbox-test-7-a/worker": {"Name": "tfbox-test-7-a"}, "service/shop/web": {"Name": "shop"}},
+  "alarms": [
+    "TargetTracking-service/tfbox-test-7-a/worker-AlarmHigh-1f0c", "TargetTracking-service/shop/web-AlarmHigh-9e2b",
+    "TargetTracking-service/tfbox-test-7-b/worker-AlarmLow-77aa", "tfbox-test-7-a-queue", "billing"
+  ],
   "clusters": ["tfbox-test-7-a", "shop"],
   "services": {"tfbox-test-7-a/worker": 1, "shop/tfbox-test-7-a": 1},
   "task_definitions": {"tfbox-test-7-a:1": "ACTIVE", "tfbox-test-7-a:2": "ACTIVE", "shop:2": "ACTIVE"},
@@ -671,12 +680,15 @@ cat >"$FAKE_AWS" <<'JSON'
 JSON
 expect passes "nothing left" "${sweep[@]}"
 # What refers to a resource, or writes to it, goes before it.
+expect_absent "deleting scalable target*deleting scaling policy"
+expect_absent "deleting alarm*deleting scalable target"
+expect_absent "deleting service*deleting alarm"
 expect_absent "deleting task definition*deleting service"
 expect_absent "deleting repository*deleting task definition"
 expect_absent "deleting security group*deleting repository"
 expect_absent "deleting cluster*deleting security group"
 expect_absent "deleting log group*deleting cluster"
-expect_account '{"clusters": ["shop"], "layers": {"shared": [1]}, "log_groups": ["/aws/lambda/billing", "/aws/ecs/containerinsights/shop/performance", "/ecs/shop"], "policies": {"tfbox-ci-test-policy": ["v1"]}, "repositories": {"shop": ["latest"]}, "roles": {"tfbox-ci-test-role": {"attached": ["tfbox-ci-test-policy"], "inline": []}}, "rules": {"nightly": ["backup"]}, "security_groups": {"sg-2": {"Name": "shop"}, "sg-3": {}}, "services": {"shop/tfbox-test-7-a": 1}, "tables": ["customers"], "task_definitions": {"shop:2": "ACTIVE", "tfbox-test-7-a:1": "DELETE_IN_PROGRESS", "tfbox-test-7-a:2": "DELETE_IN_PROGRESS"}, "topics": {"alerts": ["9e2b"]}}'
+expect_account '{"alarms": ["TargetTracking-service/shop/web-AlarmHigh-9e2b", "billing"], "clusters": ["shop"], "layers": {"shared": [1]}, "log_groups": ["/aws/lambda/billing", "/aws/ecs/containerinsights/shop/performance", "/ecs/shop"], "policies": {"tfbox-ci-test-policy": ["v1"]}, "repositories": {"shop": ["latest"]}, "roles": {"tfbox-ci-test-role": {"attached": ["tfbox-ci-test-policy"], "inline": []}}, "rules": {"nightly": ["backup"]}, "scalable_targets": {"service/shop/web": {"Name": "shop"}}, "scaling_policies": {"service/shop/web/tfbox-test-7-a-cpu": ["TargetTracking-service/shop/web-AlarmHigh-9e2b"]}, "security_groups": {"sg-2": {"Name": "shop"}, "sg-3": {}}, "services": {"shop/tfbox-test-7-a": 1}, "tables": ["customers"], "task_definitions": {"shop:2": "ACTIVE", "tfbox-test-7-a:1": "DELETE_IN_PROGRESS", "tfbox-test-7-a:2": "DELETE_IN_PROGRESS"}, "topics": {"alerts": ["9e2b"]}}'
 
 new_case "nothing to clean"
 echo '{"tables": ["customers"]}' >"$FAKE_AWS"
@@ -717,6 +729,20 @@ expect passes "nothing left" "${sweep[@]}"
 expect_absent "deleting"
 expect_account '{"task_definitions": {"tfbox-test-7-a:1": "INACTIVE", "tfbox-test-7-a:2": "DELETE_IN_PROGRESS"}}'
 
+new_case "scalable target that is gone and still listed"
+echo '{"fading_scalable_targets": ["service/tfbox-test-7-a/worker"], "fading_scaling_policies": ["service/tfbox-test-7-a/worker/cpu"]}' >"$FAKE_AWS"
+expect passes "nothing left with the prefix tfbox-test-, except scaling policies and targets that are gone and AWS still lists: 2" "${sweep[@]}"
+
+new_case "scalable target that goes on being listed after it is deleted"
+echo '{"scalable_targets": {"service/tfbox-test-7-a/worker": {"Name": "tfbox-test-7-a"}}, "slow": ["service/tfbox-test-7-a/worker"]}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{"fading_scalable_targets": ["service/tfbox-test-7-a/worker"]}'
+
+new_case "scalable target without the tag that the role asks for"
+echo '{"scalable_targets": {"service/tfbox-test-7-a/worker": {}}}' >"$FAKE_AWS"
+expect fails "cannot delete scalable target tfbox-test-7-a/worker: An error occurred (AccessDenied)" "${sweep_once[@]}"
+expect_account '{"scalable_targets": {"service/tfbox-test-7-a/worker": {}}}'
+
 new_case "refused deletion"
 echo '{"queues": ["tfbox-test-7-a"], "tables": ["tfbox-test-7-a"], "broken": ["delete-queue"]}' >"$FAKE_AWS"
 expect fails "cannot delete queue tfbox-test-7-a: An error occurred (InternalError)" "${sweep_once[@]}"
@@ -730,15 +756,24 @@ expect_absent 123456789012
 new_case "refused deletion of what a service leaves"
 cat >"$FAKE_AWS" <<'JSON'
 {
+  "scaling_policies": {"service/tfbox-test-7-a/worker/cpu": []},
+  "scalable_targets": {"service/tfbox-test-7-a/worker": {"Name": "tfbox-test-7-a"}},
+  "alarms": ["tfbox-test-7-a-queue"],
   "clusters": ["tfbox-test-7-a"],
   "services": {"tfbox-test-7-a/worker": 0},
   "task_definitions": {"tfbox-test-7-a:1": "ACTIVE"},
   "repositories": {"tfbox-test-7-a": ["latest"]},
   "security_groups": {"sg-1": {"Name": "tfbox-test-7-a"}},
-  "broken": ["delete-service", "deregister-task-definition", "delete-repository", "delete-security-group"]
+  "broken": [
+    "delete-scaling-policy", "deregister-scalable-target", "delete-alarms",
+    "delete-service", "deregister-task-definition", "delete-repository", "delete-security-group"
+  ]
 }
 JSON
 expect fails "\
+cannot delete scaling policy tfbox-test-7-a/worker/cpu: $broken DeleteScalingPolicy operation: the service failed in the account <account>
+cannot delete scalable target tfbox-test-7-a/worker: $broken DeregisterScalableTarget operation: the service failed in the account <account>
+cannot delete alarm tfbox-test-7-a-queue: $broken DeleteAlarms operation: the service failed in the account <account>
 cannot delete service tfbox-test-7-a/worker: $broken DeleteService operation: the service failed in the account <account>
 cannot delete task definition tfbox-test-7-a:1: $broken DeregisterTaskDefinition operation: the service failed in the account <account>
 cannot delete repository tfbox-test-7-a: $broken DeleteRepository operation: the service failed in the account <account>

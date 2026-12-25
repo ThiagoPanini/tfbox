@@ -96,7 +96,9 @@ Uma revisão de task definition que não está ativa também conta como apagada:
 
 Um serviço apagado some da listagem na hora, mas pode continuar em drenagem e segurar a exclusão do cluster. A limpeza repete toda exclusão recusada até o tempo dela acabar, que é de 3 minutos.
 
-A limpeza reconhece um security group pela tag `Name`, e um serviço pelo cluster: tudo o que está num cluster de teste é apagado, com qualquer nome. Um repositório é apagado com as imagens dele.
+Uma política ou um alvo de escala que a AWS não encontra mais conta como apagado, mesmo que ela ainda o liste. Políticas, alvos e alarmes saem antes dos serviços, porque a AWS não documenta se remove sozinha o alvo de um serviço apagado.
+
+A limpeza reconhece um security group pela tag `Name`, e um serviço pelo cluster: tudo o que está num cluster de teste é apagado, com qualquer nome, junto do que o escala. Dos alarmes, ela apaga os que têm o prefixo de teste e os que a AWS cria para o target tracking de um cluster de teste. Um repositório é apagado com as imagens dele.
 
 Uma execução que não aplica nada não toca a AWS, nem para limpar. Para limpar à mão, com a branch de trabalho no remoto, que é a única que recebe credenciais:
 

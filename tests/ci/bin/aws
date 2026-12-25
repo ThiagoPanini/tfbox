@@ -11,14 +11,15 @@ that it does not know never opens anything: an Allow with it is left out, and a
 Deny with it applies.
 
 The keys of the account are the kinds of resource below, where a security group
-goes with its tags, a service with how many tasks it wants, a repository with its
-images and a revision of a task definition with its status, and:
+and a scalable target go with their tags, a service with how many tasks it wants, a
+repository with its images, a revision of a task definition with its status and a
+scaling policy with the alarms that AWS created for it, and:
 - busy: names whose first deletion is refused;
-- slow: queues, tables and clusters that are still listed after being deleted, and
-  services that drain before they go away;
-- fading_queues, fading_tables, fading_clusters and fading_services: the slow ones
-  already deleted. The clusters are listed as inactive. The services are not
-  listed, and make AWS refuse the first deletion of their cluster;
+- slow: queues, tables, clusters, scaling policies and scalable targets that are
+  still listed after being deleted, and services that drain before they go away;
+- fading_<kind>: the slow ones already deleted. The clusters are listed as inactive.
+  The services are not listed, and make AWS refuse the first deletion of their
+  cluster;
 - vanished_clusters: still listed, and no longer found by any other operation;
 - broken: operations that always fail, with a message that carries the account ID,
   as some of AWS do.
@@ -26,6 +27,7 @@ images and a revision of a task definition with its status, and:
 
 import fcntl
 import fnmatch
+import hashlib
 import json
 import operator
 import os
@@ -41,11 +43,11 @@ TARGETS = {
     "task-definitions": "task-definition/", "repository-name": "repository/",
     "log-group-name": "log-group:", "subscription-arn": "", "topic-arn": "", "queue-url": "",
     "table-name": "table/", "role-name": "role/", "policy-arn": "policy/", "group-id": "security-group/",
-    "resources": "security-group/",
+    "resources": "security-group/", "resource-id": "scalable-target/", "alarm-names": "alarm:",
 }
 BOUNDARY = "arn:aws:iam::123456789012:policy/tfbox-ci-test-boundary"
 # The kinds of resource that have tags here, by what comes before the identifier in their ARN.
-TAGGED = {"security-group": "security_groups"}
+TAGGED = {"security-group": "security_groups", "scalable-target": "scalable_targets"}
 # The operations that AWS only authorizes for all the resources, although they name one.
 UNSCOPED = {"list-services", "deregister-task-definition"}
 # How each operator compares, and whether it asks for a value that matches or for none.
@@ -85,9 +87,16 @@ def fail(code, message):
     sys.exit(f"\nAn error occurred ({code}) when calling the {operation} operation: {message}")
 
 
+def id_of(name):
+    """The ID that AWS gives to a scalable target. No policy can tell its service from it."""
+    return hashlib.md5(name.encode()).hexdigest()
+
+
 def arn_of(name):
     if name.startswith("arn:"):
         return name
+    if before_name == "scalable-target/":
+        name = id_of(name)
     arn = ARN.format(service, before_name + re.sub(r"^https:.*/", "", name))
     return arn.replace(":ca-central-1:", "::") if service == "iam" else arn
 
@@ -161,7 +170,10 @@ def values_of(key, resource, part_of):
     if kind in TAGGED and name == "aws:TagKeys":
         return list(request_tags)
     if kind in TAGGED and name in ("aws:RequestTag", "aws:ResourceTag"):
-        tags = request_tags if name == "aws:RequestTag" else account.get(TAGGED[kind], {}).get(identifier, {})
+        tags = request_tags
+        if name == "aws:ResourceTag":
+            existing = account.get(TAGGED[kind], {}).items()
+            tags = next((tags for resource, tags in existing if identifier in (resource, id_of(resource))), {})
         # The key of a condition is not case-sensitive, so two tags may answer for it.
         values = [value for key, value in tags.items() if key.lower() == tag.lower()]
         return values if len(values) < 2 else None
@@ -334,6 +346,29 @@ def describe_security_groups():
     }
 
 
+def describe_scaling_policies():
+    policies = [policy.rpartition("/") for policy in names("scaling_policies") + names("fading_scaling_policies")]
+    return {"ScalingPolicies": [{"ResourceId": resource, "PolicyName": name} for resource, _, name in policies]}
+
+
+def delete_scaling_policy(policy):
+    alarms = account["scaling_policies"][policy]
+    account["alarms"] = [alarm for alarm in names("alarms") if alarm not in alarms]
+    delete("scaling_policies", policy)
+
+
+def deregister_scalable_target():
+    for policy in names("scaling_policies"):
+        if policy.startswith(f"{target}/"):
+            delete_scaling_policy(policy)
+    delete("scalable_targets", target)
+
+
+def delete_alarms():
+    # One that does not exist is not an error.
+    account["alarms"] = [alarm for alarm in names("alarms") if alarm not in targets]
+
+
 def assume_role():
     if options["web-identity-token"] != ["token-for-sts.amazonaws.com"]:
         fail("InvalidIdentityToken", "the token is not valid")
@@ -400,6 +435,18 @@ OPERATIONS = {
     "ec2 create-security-group": create_security_group,
     "ec2 describe-security-groups": describe_security_groups,
     "ec2 delete-security-group": lambda: delete("security_groups", target),
+    "application-autoscaling describe-scalable-targets": lambda: {
+        "ScalableTargets": [
+            {"ResourceId": name} for name in names("scalable_targets") + names("fading_scalable_targets")
+        ]
+    },
+    "application-autoscaling deregister-scalable-target": deregister_scalable_target,
+    "application-autoscaling describe-scaling-policies": describe_scaling_policies,
+    "application-autoscaling delete-scaling-policy": lambda: delete_scaling_policy(scaling),
+    "cloudwatch describe-alarms": lambda: {
+        "MetricAlarms": [{"AlarmName": name} for name in starting_with("alarm-name-prefix", "alarms")]
+    },
+    "cloudwatch delete-alarms": delete_alarms,
     "logs describe-log-groups": lambda: {
         "logGroups": [{"logGroupName": name} for name in starting_with("log-group-name-prefix", "log_groups")]
     },
@@ -450,6 +497,12 @@ OPERATIONS = {
     ),
 }
 
+# A scaling policy goes by its target and by its own name. One that does not exist, or
+# a target, has no tag to check, and AWS does not say what it answers first.
+scaling = "/".join(targets + options.get("policy-name", []))
+if service == "application-autoscaling" and target:
+    if scaling not in names("scalable_targets") + names("scaling_policies"):
+        fail("ObjectNotFoundException", f"{scaling} does not exist")
 if service != "sts":
     check_permission()
 if command in account.get("broken", []):
