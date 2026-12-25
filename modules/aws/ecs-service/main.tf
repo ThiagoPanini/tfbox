@@ -1,0 +1,85 @@
+/**
+ * Creates an ECS service on Fargate, with the task definition of its single
+ * container and its log group. The cluster, the subnets, the security groups,
+ * the roles and the image come from outside.
+ *
+ * Terraform owns the deployment. A change to the image or to a setting of the
+ * task registers a new revision of the task definition and deploys it. The new
+ * tasks start before the old ones stop, and when they do not stay up the service
+ * goes back to the previous revision. The apply waits for the deployment and
+ * fails along with it. What changes outside Terraform, such as the number of
+ * tasks, shows up in the plan, and the next apply undoes it. Any change to the
+ * service, even to the number of tasks, starts a deployment.
+ *
+ * The module grants no permission. ECS uses the execution role to pull the image
+ * and to write the logs, and the managed policy `AmazonECSTaskExecutionRolePolicy`
+ * covers both. The code of the container uses the task role, and has no AWS
+ * credentials without one. Both roles trust `ecs-tasks.amazonaws.com`.
+ *
+ * The name must be unique in the account and region, and not only in the cluster:
+ * the task definition and the log group, `/ecs/<name>`, do not belong to a cluster.
+ *
+ * The container has a read-only disk and a writable `/tmp`, which takes its space
+ * from the memory of the task. `writable_paths` changes what is writable.
+ *
+ * The tasks have no public IP address. In a public subnet, that leaves them unable
+ * to pull the image or to reach AWS, and they never stay up. Use private subnets
+ * with a NAT gateway or VPC endpoints, or set `assign_public_ip`.
+ *
+ * Logs never block the application: when CloudWatch is slow, the container keeps
+ * running and may lose log lines.
+ */
+
+locals {
+  security_group_ids = var.security_group_ids
+}
+
+resource "aws_ecs_service" "this" {
+  name            = var.name
+  cluster         = var.cluster_arn
+  task_definition = aws_ecs_task_definition.this.arn
+  desired_count   = var.desired_count
+
+  # Without a strategy, the service would inherit the one of the cluster, and the next plan would fail.
+  dynamic "capacity_provider_strategy" {
+    for_each = var.capacity_provider_strategy
+
+    content {
+      capacity_provider = capacity_provider_strategy.value.capacity_provider
+      base              = capacity_provider_strategy.value.base
+      weight            = capacity_provider_strategy.value.weight
+    }
+  }
+
+  # The provider refuses to change the strategy without it.
+  force_new_deployment = true
+
+  network_configuration {
+    subnets          = var.subnet_ids
+    security_groups  = local.security_group_ids
+    assign_public_ip = var.assign_public_ip
+  }
+
+  # AWS keeps these when they are left out, and the plan would hide a change made outside Terraform.
+  platform_version              = "LATEST"
+  availability_zone_rebalancing = "ENABLED"
+
+  deployment_configuration {
+    strategy = "ROLLING"
+  }
+
+  deployment_minimum_healthy_percent = 100
+  deployment_maximum_percent         = 200
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  wait_for_steady_state = var.wait_for_steady_state
+
+  enable_ecs_managed_tags = true
+  propagate_tags          = "SERVICE"
+
+  tags = var.tags
+}

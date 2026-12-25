@@ -1,0 +1,267 @@
+variable "name" {
+  description = "Name of the service, of the task definition family and of the container, with up to 255 letters, digits, hyphens and underscores. It must be unique in the account and region."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^[0-9A-Za-z_-]*$", var.name))
+    error_message = "name must have only letters, digits, hyphens and underscores."
+  }
+
+  validation {
+    condition     = length(var.name) >= 1 && length(var.name) <= 255
+    error_message = "name must have from 1 to 255 characters."
+  }
+}
+
+variable "cluster_arn" {
+  description = "ARN of the cluster the service runs in. The capacity providers of `capacity_provider_strategy` must already be associated with it."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:ecs:[a-z0-9-]+:[0-9]{12}:cluster/.+$", var.cluster_arn))
+    error_message = "cluster_arn must be the ARN of an ECS cluster, such as \"arn:aws:ecs:us-east-1:123456789012:cluster/main\"."
+  }
+}
+
+variable "subnet_ids" {
+  description = "IDs of the subnets the tasks run in. ECS spreads the tasks between their availability zones."
+  type        = list(string)
+  nullable    = false
+
+  validation {
+    condition     = length(var.subnet_ids) >= 1
+    error_message = "subnet_ids must have at least one subnet."
+  }
+}
+
+variable "execution_role_arn" {
+  description = "ARN of the role ECS uses to pull the image and to write the logs. It must trust `ecs-tasks.amazonaws.com`."
+  type        = string
+  nullable    = false
+
+  validation {
+    condition     = can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$", var.execution_role_arn))
+    error_message = "execution_role_arn must be the ARN of an IAM role, such as \"arn:aws:iam::123456789012:role/orders-execution\"."
+  }
+}
+
+variable "task_role_arn" {
+  description = "ARN of the role the code of the container runs with, or null to give it no AWS credentials. It must trust `ecs-tasks.amazonaws.com`."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.task_role_arn == null ? true : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$", var.task_role_arn))
+    error_message = "task_role_arn must be the ARN of an IAM role, such as \"arn:aws:iam::123456789012:role/orders-task\", or null."
+  }
+}
+
+variable "image" {
+  description = "Reference of the image the container runs, such as `123456789012.dkr.ecr.us-east-1.amazonaws.com/orders:1.4.0`. Only a new reference is a change: an image sent again under the same tag is not deployed."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.image != null && var.image != ""
+    error_message = "image must be the reference of an image, such as \"123456789012.dkr.ecr.us-east-1.amazonaws.com/orders:1.4.0\"."
+  }
+}
+
+variable "cpu" {
+  description = "CPU units of the task, where 1024 is one vCPU: 256, 512, 1024, 2048, 4096, 8192, 16384 or 32768."
+  type        = number
+  default     = 256
+  nullable    = false
+
+  validation {
+    condition     = contains([256, 512, 1024, 2048, 4096, 8192, 16384, 32768], var.cpu)
+    error_message = "cpu must be 256, 512, 1024, 2048, 4096, 8192, 16384 or 32768."
+  }
+}
+
+variable "memory" {
+  description = <<-EOT
+    Memory of the task, in MiB. What Fargate accepts depends on `cpu`:
+
+    - `256`: 512, 1024 or 2048.
+    - `512`: from 1024 to 4096, in steps of 1024.
+    - `1024`: from 2048 to 8192, in steps of 1024.
+    - `2048`: from 4096 to 16384, in steps of 1024.
+    - `4096`: from 8192 to 30720, in steps of 1024.
+    - `8192`: from 16384 to 61440, in steps of 4096.
+    - `16384`: from 32768 to 122880, in steps of 8192.
+    - `32768`: 61440, 122880 or 249856.
+  EOT
+  type        = number
+  default     = 512
+  nullable    = false
+
+  validation {
+    # A cpu that is not in the table fails in its own validation.
+    condition = try(contains({
+      256   = [512, 1024, 2048]
+      512   = range(1024, 4097, 1024)
+      1024  = range(2048, 8193, 1024)
+      2048  = range(4096, 16385, 1024)
+      4096  = range(8192, 30721, 1024)
+      8192  = range(16384, 61441, 4096)
+      16384 = range(32768, 122881, 8192)
+      32768 = [61440, 122880, 249856]
+    }[var.cpu], var.memory), true)
+    error_message = "memory must be one that Fargate accepts for the cpu: 512, 1024 or 2048 with 256; 1024 to 4096 with 512; 2048 to 8192 with 1024; 4096 to 16384 with 2048; 8192 to 30720 with 4096, all in steps of 1024; 16384 to 61440 with 8192, in steps of 4096; 32768 to 122880 with 16384, in steps of 8192; 61440, 122880 or 249856 with 32768."
+  }
+}
+
+variable "cpu_architecture" {
+  description = "Architecture the image was built for: `X86_64` or `ARM64`."
+  type        = string
+  default     = "X86_64"
+  nullable    = false
+
+  validation {
+    condition     = contains(["X86_64", "ARM64"], var.cpu_architecture)
+    error_message = "cpu_architecture must be \"X86_64\" or \"ARM64\"."
+  }
+}
+
+variable "desired_count" {
+  description = "Number of tasks the service keeps running. Set to 0 to run none."
+  type        = number
+  default     = 1
+  nullable    = false
+
+  validation {
+    condition     = var.desired_count >= 0 && floor(var.desired_count) == var.desired_count
+    error_message = "desired_count must be a whole number, of 0 or more."
+  }
+}
+
+variable "capacity_provider_strategy" {
+  description = <<-EOT
+    Where the tasks run. They are split between the items, and each provider appears only once. The default strategy of the cluster is not used.
+
+    - `capacity_provider`: `FARGATE`, or `FARGATE_SPOT`, which costs less and may stop a task with a two-minute warning.
+    - `base`: minimum number of tasks that run on this provider, from 0 to 100000. Only one item may have a base above 0. Defaults to 0.
+    - `weight`: share of the remaining tasks that run on this provider, relative to the other items, from 0 to 1000. Defaults to 1. With more than one item, a provider of weight 0 gets no tasks, and ECS refuses to create the service if every weight is 0.
+  EOT
+  type = list(object({
+    capacity_provider = string
+    base              = optional(number, 0)
+    weight            = optional(number, 1)
+  }))
+  default  = [{ capacity_provider = "FARGATE" }]
+  nullable = false
+
+  validation {
+    condition     = length(var.capacity_provider_strategy) >= 1
+    error_message = "capacity_provider_strategy must have at least one item."
+  }
+
+  validation {
+    condition     = alltrue([for item in var.capacity_provider_strategy : contains(["FARGATE", "FARGATE_SPOT"], item.capacity_provider)])
+    error_message = "capacity_provider_strategy[*].capacity_provider must be \"FARGATE\" or \"FARGATE_SPOT\"."
+  }
+
+  validation {
+    condition     = length(distinct(var.capacity_provider_strategy[*].capacity_provider)) == length(var.capacity_provider_strategy)
+    error_message = "capacity_provider_strategy[*].capacity_provider must be different in each item."
+  }
+
+  validation {
+    condition     = alltrue([for item in var.capacity_provider_strategy : item.base >= 0 && item.base <= 100000])
+    error_message = "capacity_provider_strategy[*].base must be between 0 and 100000."
+  }
+
+  validation {
+    condition     = alltrue([for item in var.capacity_provider_strategy : item.weight >= 0 && item.weight <= 1000])
+    error_message = "capacity_provider_strategy[*].weight must be between 0 and 1000."
+  }
+
+  validation {
+    condition     = length([for item in var.capacity_provider_strategy : item if item.base > 0]) <= 1
+    error_message = "capacity_provider_strategy[*].base must be above 0 in at most one item."
+  }
+}
+
+variable "readonly_root_filesystem" {
+  description = "Whether the disk of the container is read-only, except for `writable_paths`. Set to false for an application that must write elsewhere."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "writable_paths" {
+  description = <<-EOT
+    Paths the container can write to while its disk is read-only, with the size of each one in MiB. They are not used when `readonly_root_filesystem` is false.
+
+    Each path is kept in memory: what is written there takes space from `memory`, disappears with the task, and hides what the image has in that path. The given map replaces the whole default, so repeat `/tmp` to keep it, or set `{}` to have none.
+  EOT
+  type        = map(number)
+  default     = { "/tmp" = 64 }
+  nullable    = false
+
+  validation {
+    condition     = alltrue([for path in keys(var.writable_paths) : can(regex("^/.+", path))])
+    error_message = "writable_paths must have only absolute paths, below the root, such as \"/tmp\"."
+  }
+
+  validation {
+    condition     = alltrue([for size in values(var.writable_paths) : size >= 1 && floor(size) == size])
+    error_message = "writable_paths[*] must be a size in MiB, as a whole number of 1 or more."
+  }
+
+  validation {
+    condition     = sum(concat([0], values(var.writable_paths))) < var.memory
+    error_message = "writable_paths must have sizes that add up to less than memory, because the paths are kept in the memory of the task."
+  }
+}
+
+variable "log_retention_in_days" {
+  description = "Time CloudWatch keeps the logs of the container, in days: 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653. Set to 0 to keep them forever."
+  type        = number
+  default     = 30
+  nullable    = false
+
+  validation {
+    condition = contains(
+      [0, 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653],
+      var.log_retention_in_days
+    )
+    error_message = "log_retention_in_days must be 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653, or 0 to keep the logs forever."
+  }
+}
+
+variable "assign_public_ip" {
+  description = "Whether each task gets a public IP address. Without one, a task only pulls the image and reaches AWS from a subnet with a NAT gateway or VPC endpoints."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "security_group_ids" {
+  description = "IDs of the security groups of the tasks, at least one. They must let the tasks out to where the image is, or the tasks never start."
+  type        = list(string)
+  default     = []
+  nullable    = false
+
+  validation {
+    condition     = length(var.security_group_ids) >= 1
+    error_message = "security_group_ids must have at least one security group. Without one, ECS would use the default group of the VPC."
+  }
+}
+
+variable "wait_for_steady_state" {
+  description = "Whether the apply waits, for up to 20 minutes, until the deployment ends, and fails if the new tasks do not stay up. With false, it ends as soon as ECS accepts the change, and a deployment that fails later goes unnoticed."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "tags" {
+  description = "Tags of the service, of its task definition and of its log group. ECS copies them to the tasks."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+}

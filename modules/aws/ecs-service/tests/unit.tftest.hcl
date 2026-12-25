@@ -1,0 +1,616 @@
+mock_provider "aws" {}
+
+# A mocked provider only makes these up during the apply, and the container needs the region.
+override_resource {
+  target          = aws_cloudwatch_log_group.this
+  override_during = plan
+  values          = { arn = "arn:aws:logs:ca-central-1:123456789012:log-group:/ecs/orders", region = "ca-central-1" }
+}
+
+variables {
+  name               = "orders"
+  cluster_arn        = "arn:aws:ecs:ca-central-1:123456789012:cluster/main"
+  subnet_ids         = ["subnet-a", "subnet-b"]
+  execution_role_arn = "arn:aws:iam::123456789012:role/orders-execution"
+  image              = "public.ecr.aws/docker/library/busybox:1.37"
+  security_group_ids = ["sg-orders"]
+}
+
+run "creates_a_fargate_service_with_its_task_definition_and_log_group_by_default" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_ecs_service.this.name == "orders" &&
+      aws_ecs_service.this.cluster == "arn:aws:ecs:ca-central-1:123456789012:cluster/main" &&
+      aws_ecs_service.this.desired_count == 1
+    )
+    error_message = "One task must run in the given cluster by default."
+  }
+
+  assert {
+    condition = one(aws_ecs_service.this.capacity_provider_strategy) == {
+      capacity_provider = "FARGATE"
+      base              = 0
+      weight            = 1
+    }
+    error_message = "The service must run on FARGATE by default, and never inherit the strategy of the cluster."
+  }
+
+  assert {
+    condition = (
+      aws_ecs_task_definition.this.requires_compatibilities == toset(["FARGATE"]) &&
+      aws_ecs_task_definition.this.network_mode == "awsvpc" &&
+      aws_ecs_task_definition.this.cpu == "256" &&
+      aws_ecs_task_definition.this.memory == "512" &&
+      one(aws_ecs_task_definition.this.runtime_platform) == { operating_system_family = "LINUX", cpu_architecture = "X86_64" }
+    )
+    error_message = "The task must be the smallest of Fargate, on Linux and X86_64, by default."
+  }
+
+  assert {
+    condition = (
+      aws_ecs_task_definition.this.execution_role_arn == "arn:aws:iam::123456789012:role/orders-execution" &&
+      aws_ecs_task_definition.this.task_role_arn == null
+    )
+    error_message = "The container must have no AWS credentials unless it is given a role."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.this.retention_in_days == 30
+    error_message = "The logs must expire after 30 days by default."
+  }
+}
+
+run "gives_the_same_name_to_the_service_the_family_and_the_container" {
+  command = plan
+
+  assert {
+    condition = (
+      aws_ecs_service.this.name == "orders" &&
+      aws_ecs_task_definition.this.family == "orders" &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].name == "orders" &&
+      aws_cloudwatch_log_group.this.name == "/ecs/orders"
+    )
+    error_message = "Every name must be the given one, and the log group must only add the prefix of ECS to it."
+  }
+}
+
+# The whole definition, because a key that AWS does not send back recreates the
+# task definition on every plan. An option left out must not add a key here.
+run "defines_a_read_only_container_with_a_writable_tmp_by_default" {
+  command = plan
+
+  assert {
+    condition = jsondecode(aws_ecs_task_definition.this.container_definitions) == [{
+      name                   = "orders"
+      image                  = "public.ecr.aws/docker/library/busybox:1.37"
+      readonlyRootFilesystem = true
+      linuxParameters = {
+        tmpfs = [{ containerPath = "/tmp", size = 64 }]
+      }
+      logConfiguration = {
+        logDriver = "awslogs"
+        options = {
+          awslogs-group         = "/ecs/orders"
+          awslogs-region        = "ca-central-1"
+          awslogs-stream-prefix = "ecs"
+          mode                  = "non-blocking"
+          max-buffer-size       = "10m"
+        }
+      }
+    }]
+    error_message = "The container must have a read-only disk, 64 MiB of /tmp in memory and logs that never block it."
+  }
+}
+
+run "replaces_the_tasks_without_a_gap_and_goes_back_when_a_deployment_fails" {
+  command = plan
+
+  assert {
+    condition = (
+      one(aws_ecs_service.this.deployment_configuration).strategy == "ROLLING" &&
+      aws_ecs_service.this.deployment_minimum_healthy_percent == 100 &&
+      aws_ecs_service.this.deployment_maximum_percent == 200 &&
+      one(aws_ecs_service.this.deployment_circuit_breaker) == { enable = true, rollback = true }
+    )
+    error_message = "New tasks must start before the old ones stop, and a deployment that fails must be rolled back."
+  }
+
+  assert {
+    condition     = aws_ecs_service.this.wait_for_steady_state
+    error_message = "The apply must wait for the deployment by default."
+  }
+
+  assert {
+    condition     = aws_ecs_service.this.force_new_deployment
+    error_message = "The provider refuses to change the capacity provider strategy without a forced deployment."
+  }
+
+  assert {
+    condition = (
+      aws_ecs_service.this.availability_zone_rebalancing == "ENABLED" &&
+      aws_ecs_service.this.platform_version == "LATEST"
+    )
+    error_message = "What AWS keeps when it is left out must be sent, so that a change made outside Terraform shows up."
+  }
+}
+
+run "keeps_the_tasks_private_by_default" {
+  command = plan
+
+  assert {
+    condition = (
+      one(aws_ecs_service.this.network_configuration).subnets == toset(["subnet-a", "subnet-b"]) &&
+      one(aws_ecs_service.this.network_configuration).security_groups == toset(["sg-orders"]) &&
+      one(aws_ecs_service.this.network_configuration).assign_public_ip == false
+    )
+    error_message = "The tasks must be in the given subnets and security groups, without a public IP address."
+  }
+}
+
+# Out of the real apply for being a security boundary: without a public IP
+# address, no task of a test reaches the internet, and the test role denies one.
+run "gives_the_tasks_a_public_ip_address_on_request" {
+  command = plan
+
+  variables {
+    assign_public_ip = true
+  }
+
+  assert {
+    condition     = one(aws_ecs_service.this.network_configuration).assign_public_ip
+    error_message = "The tasks must have a public IP address."
+  }
+}
+
+run "applies_the_task_settings" {
+  command = plan
+
+  variables {
+    cpu                   = 32768
+    memory                = 249856
+    cpu_architecture      = "ARM64"
+    task_role_arn         = "arn:aws:iam::123456789012:role/orders-task"
+    desired_count         = 0
+    wait_for_steady_state = false
+  }
+
+  assert {
+    condition = (
+      aws_ecs_task_definition.this.cpu == "32768" &&
+      aws_ecs_task_definition.this.memory == "249856" &&
+      one(aws_ecs_task_definition.this.runtime_platform).cpu_architecture == "ARM64" &&
+      aws_ecs_task_definition.this.task_role_arn == "arn:aws:iam::123456789012:role/orders-task"
+    )
+    error_message = "The task must accept the largest size of Fargate, the other architecture and a role."
+  }
+
+  assert {
+    condition     = aws_ecs_service.this.desired_count == 0 && !aws_ecs_service.this.wait_for_steady_state
+    error_message = "The service must accept no task at all, and an apply that does not wait."
+  }
+}
+
+run "splits_the_tasks_between_the_capacity_providers" {
+  command = plan
+
+  variables {
+    capacity_provider_strategy = [
+      { capacity_provider = "FARGATE", base = 100000, weight = 1 },
+      { capacity_provider = "FARGATE_SPOT", weight = 1000 },
+    ]
+  }
+
+  assert {
+    condition = {
+      for item in aws_ecs_service.this.capacity_provider_strategy :
+      item.capacity_provider => "base ${item.base}, weight ${item.weight}"
+      } == {
+      FARGATE      = "base 100000, weight 1"
+      FARGATE_SPOT = "base 0, weight 1000"
+    }
+    error_message = "Each capacity provider must have its own base and weight, up to the highest value ECS allows."
+  }
+}
+
+run "mounts_the_writable_paths_always_in_the_same_order" {
+  command = plan
+
+  variables {
+    writable_paths = { "/var/run" = 16, "/tmp" = 128 }
+  }
+
+  assert {
+    condition = jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters == {
+      tmpfs = [
+        { containerPath = "/tmp", size = 128 },
+        { containerPath = "/var/run", size = 16 },
+      ]
+    }
+    error_message = "Each path must be a mount in memory, in the order of the paths and not of the call."
+  }
+}
+
+run "leaves_the_whole_disk_read_only_on_request" {
+  command = plan
+
+  variables {
+    writable_paths = {}
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].readonlyRootFilesystem == true &&
+      !can(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters)
+    )
+    error_message = "No path must be writable, and no empty key may be sent in its place."
+  }
+}
+
+run "makes_the_whole_disk_writable_only_on_request" {
+  command = plan
+
+  variables {
+    readonly_root_filesystem = false
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].readonlyRootFilesystem == false &&
+      !can(jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters)
+    )
+    error_message = "The disk must be writable, sent as such, and nothing may be mounted over it."
+  }
+}
+
+run "keeps_logs_forever_only_on_request" {
+  command = plan
+
+  variables {
+    log_retention_in_days = 0
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.this.retention_in_days == 0
+    error_message = "The logs must never expire."
+  }
+}
+
+run "tags_every_resource_and_the_tasks" {
+  command = plan
+
+  variables {
+    tags = { team = "orders" }
+  }
+
+  assert {
+    condition = (
+      aws_ecs_service.this.tags == tomap({ team = "orders" }) &&
+      aws_ecs_task_definition.this.tags == tomap({ team = "orders" }) &&
+      aws_cloudwatch_log_group.this.tags == tomap({ team = "orders" })
+    )
+    error_message = "Every resource must have the given tags."
+  }
+
+  assert {
+    condition     = aws_ecs_service.this.propagate_tags == "SERVICE" && aws_ecs_service.this.enable_ecs_managed_tags
+    error_message = "The tasks must have the tags of the service and the ones ECS manages, to split the cost by service."
+  }
+}
+
+run "null_takes_the_defaults" {
+  command = plan
+
+  variables {
+    cpu                        = null
+    memory                     = null
+    cpu_architecture           = null
+    desired_count              = null
+    capacity_provider_strategy = null
+    readonly_root_filesystem   = null
+    writable_paths             = null
+    log_retention_in_days      = null
+    assign_public_ip           = null
+    wait_for_steady_state      = null
+    tags                       = null
+  }
+
+  assert {
+    condition = (
+      aws_ecs_service.this.desired_count == 1 &&
+      aws_ecs_service.this.wait_for_steady_state &&
+      one(aws_ecs_service.this.capacity_provider_strategy).capacity_provider == "FARGATE" &&
+      one(aws_ecs_service.this.network_configuration).assign_public_ip == false
+    )
+    error_message = "The service must be the same as when the variables are left out."
+  }
+
+  assert {
+    condition = (
+      aws_ecs_task_definition.this.cpu == "256" &&
+      aws_ecs_task_definition.this.memory == "512" &&
+      one(aws_ecs_task_definition.this.runtime_platform).cpu_architecture == "X86_64" &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].readonlyRootFilesystem == true &&
+      jsondecode(aws_ecs_task_definition.this.container_definitions)[0].linuxParameters.tmpfs[0].size == 64
+    )
+    error_message = "The task must be the same as when the variables are left out."
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.this.retention_in_days == 30
+    error_message = "The logs must not be kept forever by accident."
+  }
+}
+
+run "identifies_what_it_creates_in_the_outputs" {
+  command = plan
+
+  override_resource {
+    target          = aws_ecs_service.this
+    override_during = plan
+    values          = { arn = "arn:aws:ecs:ca-central-1:123456789012:service/main/orders" }
+  }
+
+  override_resource {
+    target          = aws_ecs_task_definition.this
+    override_during = plan
+    values          = { arn = "arn:aws:ecs:ca-central-1:123456789012:task-definition/orders:7" }
+  }
+
+  assert {
+    condition = (
+      output.name == "orders" &&
+      output.arn == "arn:aws:ecs:ca-central-1:123456789012:service/main/orders"
+    )
+    error_message = "The outputs must identify the service."
+  }
+
+  assert {
+    condition = (
+      output.task_definition_arn == "arn:aws:ecs:ca-central-1:123456789012:task-definition/orders:7" &&
+      aws_ecs_service.this.task_definition == output.task_definition_arn
+    )
+    error_message = "The service must run the revision of the output: without the revision, every plan would show a change."
+  }
+
+  assert {
+    condition = (
+      output.log_group_name == "/ecs/orders" &&
+      output.log_group_arn == "arn:aws:logs:ca-central-1:123456789012:log-group:/ecs/orders"
+    )
+    error_message = "The outputs must identify the log group."
+  }
+
+  assert {
+    condition     = output.image == "public.ecr.aws/docker/library/busybox:1.37"
+    error_message = "The output must be the image the container runs."
+  }
+}
+
+run "rejects_a_name_with_an_invalid_character" {
+  command = plan
+
+  variables {
+    name = "orders.api"
+  }
+
+  expect_failures = [var.name]
+}
+
+run "rejects_a_name_of_256_characters" {
+  command = plan
+
+  variables {
+    name = join("", [for _ in range(256) : "x"])
+  }
+
+  expect_failures = [var.name]
+}
+
+run "rejects_a_cluster_name_in_place_of_its_arn" {
+  command = plan
+
+  variables {
+    cluster_arn = "main"
+  }
+
+  expect_failures = [var.cluster_arn]
+}
+
+run "rejects_a_service_without_subnets" {
+  command = plan
+
+  variables {
+    subnet_ids = []
+  }
+
+  expect_failures = [var.subnet_ids]
+}
+
+run "rejects_an_execution_role_name_in_place_of_its_arn" {
+  command = plan
+
+  variables {
+    execution_role_arn = "orders-execution"
+  }
+
+  expect_failures = [var.execution_role_arn]
+}
+
+run "rejects_a_task_role_name_in_place_of_its_arn" {
+  command = plan
+
+  variables {
+    task_role_arn = "orders-task"
+  }
+
+  expect_failures = [var.task_role_arn]
+}
+
+run "rejects_a_service_without_an_image" {
+  command = plan
+
+  variables {
+    image = null
+  }
+
+  expect_failures = [var.image]
+}
+
+run "rejects_a_cpu_fargate_does_not_offer" {
+  command = plan
+
+  variables {
+    cpu = 300
+  }
+
+  expect_failures = [var.cpu]
+}
+
+run "rejects_a_memory_fargate_does_not_offer_for_the_cpu" {
+  command = plan
+
+  variables {
+    cpu    = 512
+    memory = 512
+  }
+
+  expect_failures = [var.memory]
+}
+
+run "rejects_an_unknown_architecture" {
+  command = plan
+
+  variables {
+    cpu_architecture = "arm64"
+  }
+
+  expect_failures = [var.cpu_architecture]
+}
+
+run "rejects_a_negative_number_of_tasks" {
+  command = plan
+
+  variables {
+    desired_count = -1
+  }
+
+  expect_failures = [var.desired_count]
+}
+
+run "rejects_an_empty_strategy" {
+  command = plan
+
+  variables {
+    capacity_provider_strategy = []
+  }
+
+  expect_failures = [var.capacity_provider_strategy]
+}
+
+run "rejects_a_capacity_provider_that_is_not_from_fargate" {
+  command = plan
+
+  variables {
+    capacity_provider_strategy = [{ capacity_provider = "orders-ec2" }]
+  }
+
+  expect_failures = [var.capacity_provider_strategy]
+}
+
+run "rejects_a_strategy_that_repeats_a_capacity_provider" {
+  command = plan
+
+  variables {
+    capacity_provider_strategy = [
+      { capacity_provider = "FARGATE", weight = 1 },
+      { capacity_provider = "FARGATE", weight = 2 },
+    ]
+  }
+
+  expect_failures = [var.capacity_provider_strategy]
+}
+
+run "rejects_a_base_above_100000" {
+  command = plan
+
+  variables {
+    capacity_provider_strategy = [{ capacity_provider = "FARGATE", base = 100001 }]
+  }
+
+  expect_failures = [var.capacity_provider_strategy]
+}
+
+run "rejects_a_weight_above_1000" {
+  command = plan
+
+  variables {
+    capacity_provider_strategy = [{ capacity_provider = "FARGATE", weight = 1001 }]
+  }
+
+  expect_failures = [var.capacity_provider_strategy]
+}
+
+run "rejects_a_strategy_with_two_bases" {
+  command = plan
+
+  variables {
+    capacity_provider_strategy = [
+      { capacity_provider = "FARGATE", base = 1 },
+      { capacity_provider = "FARGATE_SPOT", base = 1 },
+    ]
+  }
+
+  expect_failures = [var.capacity_provider_strategy]
+}
+
+run "rejects_a_writable_path_that_is_not_absolute" {
+  command = plan
+
+  variables {
+    writable_paths = { "tmp" = 64 }
+  }
+
+  expect_failures = [var.writable_paths]
+}
+
+run "rejects_a_writable_path_without_size" {
+  command = plan
+
+  variables {
+    writable_paths = { "/tmp" = 0 }
+  }
+
+  expect_failures = [var.writable_paths]
+}
+
+run "rejects_writable_paths_as_large_as_the_memory" {
+  command = plan
+
+  variables {
+    writable_paths = { "/tmp" = 256, "/var/run" = 256 }
+  }
+
+  expect_failures = [var.writable_paths]
+}
+
+run "rejects_a_retention_cloudwatch_does_not_offer" {
+  command = plan
+
+  variables {
+    log_retention_in_days = 45
+  }
+
+  expect_failures = [var.log_retention_in_days]
+}
+
+run "rejects_a_service_without_a_security_group" {
+  command = plan
+
+  variables {
+    security_group_ids = []
+  }
+
+  expect_failures = [var.security_group_ids]
+}
