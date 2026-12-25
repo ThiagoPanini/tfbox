@@ -13,8 +13,9 @@ import re
 import sys
 from pathlib import Path
 
-# Building the artifact is the purpose of these modules (rule 7).
-SHELL_MODULES = {"modules/aws/lambda-layer"}
+# Modules that build the artifact their main resource needs, each one with its own
+# ADR (rule 7).
+SHELL_MODULES = {"modules/aws/ecs-service", "modules/aws/lambda-layer"}
 
 EXAMPLES = {"basic", "complete"}
 CONFIGURATION_FILES = ("main.tf", "variables.tf", "outputs.tf", "versions.tf")

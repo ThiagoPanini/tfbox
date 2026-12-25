@@ -203,6 +203,13 @@ new_case "shared configuration"
 commit "chore: changes the harness" mise-tasks/check/unit
 expect passes $'harness=true\nmodules=["aws/alpha", "aws/beta"]' ci/changes
 
+proved_here=$(sed -n '/^PROVED_BY_TEST_CI/,/^}/s/^    "\(.*\)",$/\1/p' mise-tasks/ci/changes | sort | paste -sd ' ')
+for file in $proved_here; do
+  new_case "only $file"
+  commit "fix(ecs-service): changes the build" "$file"
+  expect passes $'harness=true\nmodules=["aws/ecs-service"]' ci/changes
+done
+
 new_case "path that no rule knows"
 commit "chore: adds a file" .new-tool.yml
 expect passes $'harness=true\nmodules=["aws/alpha", "aws/beta"]' ci/changes
@@ -397,10 +404,20 @@ expect fails "No such file or directory" ci/session ls /missing
 new_case "cluster from outside the tests"
 expect fails "(AccessDenied)" ci/session aws ecs delete-cluster --cluster shop
 
+for change in "ecs delete-service --cluster shop --service tfbox-test-7-a" "ecs delete-task-definitions --task-definitions shop:1" \
+  "ecr delete-repository --repository-name shop"; do
+  new_case "$change, which is from outside the tests"
+  # shellcheck disable=SC2086 # the words of a command
+  expect fails "(AccessDenied)" ci/session aws $change
+done
+
 for operation in run-task start-task execute-command; do
   new_case "$operation on a cluster of the tests"
   expect fails "(AccessDenied)" ci/session aws ecs "$operation" --cluster tfbox-test-7-a
 done
+
+new_case "region that is not the one of the tests"
+AWS_REGION=us-east-1 expect fails "(AccessDenied)" ci/session aws ecs list-clusters
 
 new_case "secret that is not there"
 AWS_TEST_ROLE_ARN='' expect fails "AWS_TEST_ROLE_ARN is not the ARN of a role" ci/session echo ran
@@ -424,6 +441,15 @@ jobs() {
   done >"$FAKE_GITHUB/run-$run"
 }
 
+# The Docker of the runner, which ci:pending asks only for its version.
+runner=$work/runner
+mkdir "$runner"
+export PATH=$runner:$PATH
+install_docker() {
+  printf '#!/bin/sh\n[ "$*" = --version ] && echo "Docker version %s, build 1f0c2ab"\n' "$1" >"$runner/docker"
+  chmod +x "$runner/docker"
+}
+
 # Starts a case with everything that takes part in an apply, and with nothing
 # recorded on GitHub but the gate of this run.
 new_pending_case() {
@@ -434,6 +460,7 @@ new_pending_case() {
   mkdir "$FAKE_GITHUB"
   touch "$FAKE_GITHUB/artifacts"
   jobs 51 "success 1 check / aws/alpha" "success 1 check / aws/beta"
+  install_docker 28.0.4
 }
 
 # Records on GitHub the proof of alpha, left by run 40, in which alpha was
@@ -479,6 +506,11 @@ expect_pending "$beta"
 new_pending_case "module applied with another version of Terraform"
 prove_alpha
 sed -i 's/^terraform = .*/terraform = "0.0.1"/' "$repo/mise.toml"
+expect_pending "$alpha, $beta"
+
+new_pending_case "module applied with another version of Docker"
+prove_alpha
+install_docker 28.0.5
 expect_pending "$alpha, $beta"
 
 for changed in modules/aws/alpha/examples/basic/main.tf tests/providers/.terraform.lock.hcl mise-tasks/ci/apply \
@@ -537,6 +569,8 @@ GITHUB_RUN_ID=52 expect fails "" ci/pending
 new_pending_case "failed listing of proofs"
 rm "$FAKE_GITHUB/artifacts"
 expect fails "" ci/pending
+
+PATH=${PATH#"$runner:"}
 
 # --- ci:watch ---
 
@@ -598,7 +632,11 @@ GITHUB_RUN_NUMBER='' expect fails "only the CI" ci/apply modules/aws/alpha
 
 # --- ci:sweep ---
 
-sweep=(ci/sweep --interval 0 --timeout 5)
+# The first never waits for the time to be up. The second does not insist: it lists,
+# deletes and lists again.
+sweep=(ci/sweep --interval 0 --timeout 30)
+sweep_once=(ci/sweep --interval 0 --timeout 0)
+broken="An error occurred (InternalError) when calling the"
 
 # Checks what the scripts left in the account.
 expect_account() {
@@ -618,10 +656,24 @@ cat >"$FAKE_AWS" <<'JSON'
   "rules": {"tfbox-test-7-a-trigger": ["function", "queue"], "nightly": ["backup"]},
   "functions": ["tfbox-test-7-a"],
   "layers": {"tfbox-test-7-a": [1, 3], "shared": [1]},
+  "scaling_policies": {
+    "service/tfbox-test-7-a/worker/tfbox-test-7-a-cpu": ["TargetTracking-service/tfbox-test-7-a/worker-AlarmHigh-1f0c"],
+    "service/shop/web/tfbox-test-7-a-cpu": ["TargetTracking-service/shop/web-AlarmHigh-9e2b"]
+  },
+  "scalable_targets": {"service/tfbox-test-7-a/worker": {"Name": "tfbox-test-7-a"}, "service/shop/web": {"Name": "shop"}},
+  "alarms": [
+    "TargetTracking-service/tfbox-test-7-a/worker-AlarmHigh-1f0c", "TargetTracking-service/shop/web-AlarmHigh-9e2b",
+    "TargetTracking-service/tfbox-test-7-b/worker-AlarmLow-77aa", "tfbox-test-7-a-queue", "billing"
+  ],
   "clusters": ["tfbox-test-7-a", "shop"],
+  "services": {"tfbox-test-7-a/worker": 1, "shop/tfbox-test-7-a": 1},
+  "task_definitions": {"tfbox-test-7-a:1": "ACTIVE", "tfbox-test-7-a:2": "ACTIVE", "shop:2": "ACTIVE"},
+  "repositories": {"tfbox-test-7-a": ["1f0c", "latest"], "shop": ["latest"]},
+  "security_groups": {"sg-1": {"Name": "tfbox-test-7-a"}, "sg-2": {"Name": "shop"}, "sg-3": {}},
   "log_groups": [
     "/aws/lambda/tfbox-test-7-a", "tfbox-test-7-b", "/aws/lambda/billing",
-    "/aws/ecs/containerinsights/tfbox-test-7-a/performance", "/aws/ecs/containerinsights/shop/performance"
+    "/aws/ecs/containerinsights/tfbox-test-7-a/performance", "/aws/ecs/containerinsights/shop/performance",
+    "/ecs/tfbox-test-7-a", "/ecs/shop"
   ],
   "topics": {"tfbox-test-7-a": ["1f0c", "PendingConfirmation"], "tfbox-test-7-b.fifo": [], "alerts": ["9e2b"]},
   "queues": ["tfbox-test-7-a", "tfbox-test-7-a-dlq.fifo"],
@@ -634,9 +686,16 @@ cat >"$FAKE_AWS" <<'JSON'
 }
 JSON
 expect passes "nothing left" "${sweep[@]}"
-# The cluster goes before the log groups.
+# What refers to a resource, or writes to it, goes before it.
+expect_absent "deleting scalable target*deleting scaling policy"
+expect_absent "deleting alarm*deleting scalable target"
+expect_absent "deleting service*deleting alarm"
+expect_absent "deleting task definition*deleting service"
+expect_absent "deleting repository*deleting task definition"
+expect_absent "deleting security group*deleting repository"
+expect_absent "deleting cluster*deleting security group"
 expect_absent "deleting log group*deleting cluster"
-expect_account '{"clusters": ["shop"], "layers": {"shared": [1]}, "log_groups": ["/aws/lambda/billing", "/aws/ecs/containerinsights/shop/performance"], "policies": {"tfbox-ci-test-policy": ["v1"]}, "roles": {"tfbox-ci-test-role": {"attached": ["tfbox-ci-test-policy"], "inline": []}}, "rules": {"nightly": ["backup"]}, "tables": ["customers"], "topics": {"alerts": ["9e2b"]}}'
+expect_account '{"alarms": ["TargetTracking-service/shop/web-AlarmHigh-9e2b", "billing"], "clusters": ["shop"], "layers": {"shared": [1]}, "log_groups": ["/aws/lambda/billing", "/aws/ecs/containerinsights/shop/performance", "/ecs/shop"], "policies": {"tfbox-ci-test-policy": ["v1"]}, "repositories": {"shop": ["latest"]}, "roles": {"tfbox-ci-test-role": {"attached": ["tfbox-ci-test-policy"], "inline": []}}, "rules": {"nightly": ["backup"]}, "scalable_targets": {"service/shop/web": {"Name": "shop"}}, "scaling_policies": {"service/shop/web/tfbox-test-7-a-cpu": ["TargetTracking-service/shop/web-AlarmHigh-9e2b"]}, "security_groups": {"sg-2": {"Name": "shop"}, "sg-3": {}}, "services": {"shop/tfbox-test-7-a": 1}, "tables": ["customers"], "task_definitions": {"shop:2": "ACTIVE", "tfbox-test-7-a:1": "DELETE_IN_PROGRESS", "tfbox-test-7-a:2": "DELETE_IN_PROGRESS"}, "topics": {"alerts": ["9e2b"]}}'
 
 new_case "nothing to clean"
 echo '{"tables": ["customers"]}' >"$FAKE_AWS"
@@ -654,7 +713,7 @@ expect passes "nothing left with the prefix tfbox-test-, except queues that SQS 
 
 new_case "deleted table that does not go away"
 echo '{"tables": ["tfbox-test-7-a"], "slow": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
-expect fails "cannot delete table tfbox-test-7-a" ci/sweep --interval 0 --timeout 1
+expect fails "cannot delete table tfbox-test-7-a" "${sweep_once[@]}"
 
 new_case "deleted cluster that ECS goes on listing as inactive"
 echo '{"clusters": ["tfbox-test-7-a"], "slow": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
@@ -666,15 +725,73 @@ inactive=$(seq --format='"tfbox-test-%g"' --separator=, 101)
 echo "{\"fading_clusters\": [$inactive]}" >"$FAKE_AWS"
 expect passes "nothing left with the prefix tfbox-test-, except clusters that ECS still lists as inactive: 101" "${sweep[@]}"
 
+new_case "service that is still draining when its cluster is deleted"
+echo '{"clusters": ["tfbox-test-7-a"], "services": {"tfbox-test-7-a/worker": 0}, "slow": ["tfbox-test-7-a/worker"]}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{}'
+
+new_case "revision of a task definition that is not active"
+echo '{"task_definitions": {"tfbox-test-7-a:1": "INACTIVE", "tfbox-test-7-a:2": "DELETE_IN_PROGRESS"}}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_absent "deleting"
+expect_account '{"task_definitions": {"tfbox-test-7-a:1": "INACTIVE", "tfbox-test-7-a:2": "DELETE_IN_PROGRESS"}}'
+
+new_case "scalable target that is gone and still listed"
+echo '{"fading_scalable_targets": ["service/tfbox-test-7-a/worker"], "fading_scaling_policies": ["service/tfbox-test-7-a/worker/cpu"]}' >"$FAKE_AWS"
+expect passes "nothing left with the prefix tfbox-test-, except scaling policies and targets that are gone and AWS still lists: 2" "${sweep[@]}"
+
+new_case "scalable target that goes on being listed after it is deleted"
+echo '{"scalable_targets": {"service/tfbox-test-7-a/worker": {"Name": "tfbox-test-7-a"}}, "slow": ["service/tfbox-test-7-a/worker"]}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{"fading_scalable_targets": ["service/tfbox-test-7-a/worker"]}'
+
+new_case "scalable target without the tag that the role asks for"
+echo '{"scalable_targets": {"service/tfbox-test-7-a/worker": {}}}' >"$FAKE_AWS"
+expect fails "cannot delete scalable target tfbox-test-7-a/worker: An error occurred (AccessDenied)" "${sweep_once[@]}"
+expect_account '{"scalable_targets": {"service/tfbox-test-7-a/worker": {}}}'
+
 new_case "refused deletion"
 echo '{"queues": ["tfbox-test-7-a"], "tables": ["tfbox-test-7-a"], "broken": ["delete-queue"]}' >"$FAKE_AWS"
-expect fails "cannot delete queue tfbox-test-7-a: An error occurred (InternalError)" ci/sweep --interval 0 --timeout 1
+expect fails "cannot delete queue tfbox-test-7-a: An error occurred (InternalError)" "${sweep_once[@]}"
 expect_account '{"broken": ["delete-queue"], "queues": ["tfbox-test-7-a"]}'
 
 new_case "refused deletion of a cluster"
 echo '{"clusters": ["tfbox-test-7-a"], "broken": ["delete-cluster"]}' >"$FAKE_AWS"
-expect fails "cannot delete cluster tfbox-test-7-a: An error occurred (InternalError)" ci/sweep --interval 0 --timeout 1
+expect fails "cannot delete cluster tfbox-test-7-a: An error occurred (InternalError)" "${sweep_once[@]}"
 expect_absent 123456789012
+
+new_case "refused deletion of what a service leaves"
+cat >"$FAKE_AWS" <<'JSON'
+{
+  "scaling_policies": {"service/tfbox-test-7-a/worker/cpu": []},
+  "scalable_targets": {"service/tfbox-test-7-a/worker": {"Name": "tfbox-test-7-a"}},
+  "alarms": ["tfbox-test-7-a-queue"],
+  "clusters": ["tfbox-test-7-a"],
+  "services": {"tfbox-test-7-a/worker": 0},
+  "task_definitions": {"tfbox-test-7-a:1": "ACTIVE"},
+  "repositories": {"tfbox-test-7-a": ["latest"]},
+  "security_groups": {"sg-1": {"Name": "tfbox-test-7-a"}},
+  "broken": [
+    "delete-scaling-policy", "deregister-scalable-target", "delete-alarms",
+    "delete-service", "deregister-task-definition", "delete-repository", "delete-security-group"
+  ]
+}
+JSON
+expect fails "\
+cannot delete scaling policy tfbox-test-7-a/worker/cpu: $broken DeleteScalingPolicy operation: the service failed in the account <account>
+cannot delete scalable target tfbox-test-7-a/worker: $broken DeregisterScalableTarget operation: the service failed in the account <account>
+cannot delete alarm tfbox-test-7-a-queue: $broken DeleteAlarms operation: the service failed in the account <account>
+cannot delete service tfbox-test-7-a/worker: $broken DeleteService operation: the service failed in the account <account>
+cannot delete task definition tfbox-test-7-a:1: $broken DeregisterTaskDefinition operation: the service failed in the account <account>
+cannot delete repository tfbox-test-7-a: $broken DeleteRepository operation: the service failed in the account <account>
+cannot delete security group tfbox-test-7-a/sg-1: $broken DeleteSecurityGroup operation: the service failed in the account <account>
+cannot delete cluster tfbox-test-7-a: " "${sweep_once[@]}"
+expect_absent 123456789012
+
+new_case "cluster that ECS goes on listing and no longer finds"
+echo '{"vanished_clusters": ["tfbox-test-7-a"], "queues": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
+expect fails "cannot delete cluster tfbox-test-7-a: An error occurred (ResourceNotFoundException)" "${sweep_once[@]}"
+expect_account '{"vanished_clusters": ["tfbox-test-7-a"]}'
 
 new_case "failed listing"
 echo '{"topics": {"tfbox-test-7-a": []}, "broken": ["list-topics"]}' >"$FAKE_AWS"
@@ -692,6 +809,243 @@ new_case "sweep outside the CI"
 echo '{"queues": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
 GITHUB_ACTIONS='' expect fails "only the CI" "${sweep[@]}"
 expect_account '{"queues": ["tfbox-test-7-a"]}'
+
+# --- fake AWS CLI ---
+
+group_of_the_tests='{"security_groups": {"sg-1": {"Name": "tfbox-test-7-a"}}}'
+other_group='{"security_groups": {"sg-1": {"Name": "shop"}}}'
+
+# The cases above only prove something if the fake obeys the policies as IAM does.
+# These run it on a copy of a throwaway template, with a second policy that
+# confines security groups by tag, and start with a group of the tests.
+new_policy_case() {
+  new_case "$1"
+  export FAKE_AWS_TEMPLATE=$repo/test-role.yaml
+  cp tests/test-role/template.yaml "$FAKE_AWS_TEMPLATE"
+  echo "$group_of_the_tests" >"$FAKE_AWS"
+}
+
+# Puts a condition in the place of the one that asks for the tag of a group that
+# is changed, or adds a Deny of every change with it.
+change_only_if() {
+  sed -i "/Sid: ChangeSecurityGroups$/,/^ *aws:/{s/^\( *\)StringLike:/\1$1:/;s|^\( *\)aws:ResourceTag.*|\1$2|}" "$FAKE_AWS_TEMPLATE"
+}
+never_change_if() {
+  sed -i "s|^\( *\)- Sid: ChangeSecurityGroups$|\1- Sid: DenyChanges\n\1  Effect: Deny\n\1  Action: ec2:DeleteSecurityGroup\n\1  Resource: \"*\"\n\1  Condition:\n\1    $1:\n\1      $2\n&|" "$FAKE_AWS_TEMPLATE"
+}
+
+create_group=(ci/session aws ec2 create-security-group --group-name tfbox-test-7-a --description test --vpc-id vpc-1 --tag-specifications)
+tagged='ResourceType=security-group,Tags=[{Key=Name,Value=tfbox-test-7-a}]'
+delete_group=(ci/session aws ec2 delete-security-group --group-id sg-1)
+denied="(AccessDenied) when calling the"
+
+new_policy_case "group created with the tag of the tests"
+echo '{}' >"$FAKE_AWS"
+expect passes '"GroupId": "sg-1"' "${create_group[@]}" "$tagged"
+expect_account "$group_of_the_tests"
+
+new_policy_case "group created without the tag of the tests"
+echo '{}' >"$FAKE_AWS"
+for tags in "" "${tagged/tfbox-test-7-a/shop}" "${tagged/Name/Owner}" "${tagged/Name/name}"; do
+  expect fails "$denied CreateSecurityGroup operation: not authorized to perform: ec2:CreateSecurityGroup" "${create_group[@]}" "$tags"
+done
+expect_account '{}'
+
+new_policy_case "group created in a VPC that the policy leaves out"
+sed -i 's|:vpc/\*|:vpc/vpc-2|' "$FAKE_AWS_TEMPLATE"
+expect fails "ec2:CreateSecurityGroup on arn:aws:ec2:ca-central-1:123456789012:vpc/vpc-1" "${create_group[@]}" "$tagged"
+
+new_policy_case "group created with a tag that the policy does not let write"
+sed -i 's|ec2:CreateAction: .*|ec2:CreateAction: CreateVpc|' "$FAKE_AWS_TEMPLATE"
+expect fails "not authorized to perform: ec2:CreateTags" "${create_group[@]}" "$tagged"
+
+new_policy_case "group with the tag of the tests"
+expect passes "" "${delete_group[@]}"
+expect_account '{}'
+
+new_policy_case "group without the tag of the tests"
+for account in '{"security_groups": {"sg-1": {}}}' "$other_group"; do
+  echo "$account" >"$FAKE_AWS"
+  expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
+  expect fails "$denied CreateTags" ci/session aws ec2 create-tags --resources sg-1 --tags Key=Name,Value=tfbox-test-7-a
+  expect_account "$account"
+done
+
+new_policy_case "policy that the role does not have"
+sed -i '/- !Ref TestRoleTagPolicy/d' "$FAKE_AWS_TEMPLATE"
+expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
+
+new_policy_case "Allow with a condition that the fake does not know"
+change_only_if StringLike 'ec2:Vpc: "*"'
+expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
+
+new_policy_case "Allow with an operator that the fake does not know"
+change_only_if StringLikeIfExists 'aws:ResourceTag/Name: tfbox-test-*'
+expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
+
+new_policy_case "Deny with a condition that the fake does not know"
+never_change_if StringEquals 'ec2:Vpc: vpc-2'
+expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
+
+new_policy_case "Allow of what has no name yet"
+change_only_if '"Null"' 'aws:ResourceTag/Name: "true"'
+expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
+echo '{"security_groups": {"sg-1": {}}}' >"$FAKE_AWS"
+expect passes "" "${delete_group[@]}"
+
+new_policy_case "Deny by tag"
+change_only_if StringLike 'aws:ResourceTag/Name: "*"'
+never_change_if StringNotLike 'aws:ResourceTag/Name: tfbox-test-*'
+expect passes "" "${delete_group[@]}"
+echo "$other_group" >"$FAKE_AWS"
+expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
+
+# AWS also checks the tag of a new scalable target by itself, without its id and
+# without the tags of the request.
+target_of_the_tests='{"scalable_targets": {"service/tfbox-test-7-a/b": {"Name": "tfbox-test-7-a"}}}'
+other_target='{"scalable_targets": {"service/tfbox-test-7-a/b": {"Name": "shop"}}}'
+register_target=(ci/session aws application-autoscaling register-scalable-target --service-namespace ecs
+  --resource-id service/tfbox-test-7-a/b --scalable-dimension ecs:service:DesiredCount --max-capacity 2)
+tag_of_any_target="application-autoscaling:TagResource on arn:aws:application-autoscaling:ca-central-1:123456789012:scalable-target/*"
+
+new_policy_case "scalable target created with the tag of the tests"
+for FAKE_AWS_TEMPLATE in "$FAKE_AWS_TEMPLATE" "$root/infra/test-role/template.yaml"; do
+  echo '{}' >"$FAKE_AWS"
+  expect passes "" "${register_target[@]}" --tags Name=tfbox-test-7-a
+  expect_account "$target_of_the_tests"
+done
+
+new_policy_case "scalable target created without the tag of the tests"
+echo '{}' >"$FAKE_AWS"
+for tags in "" Name=shop Owner=tfbox-test-7-a name=tfbox-test-7-a; do
+  expect fails "not authorized to perform: application-autoscaling:RegisterScalableTarget" "${register_target[@]}" --tags "$tags"
+done
+expect_account '{}'
+
+new_policy_case "scalable target whose tag depends on the tags of the request"
+echo '{}' >"$FAKE_AWS"
+sed -i '/Sid: TagScalableTargetsOnCreation$/,/Resource:/s|^\( *\)Resource:.*|&\n\1Condition:\n\1  StringLike:\n\1    aws:RequestTag/Name: tfbox-test-*|' "$FAKE_AWS_TEMPLATE"
+expect fails "$tag_of_any_target" "${register_target[@]}" --tags Name=tfbox-test-7-a
+expect_account '{}'
+
+new_policy_case "scalable target of someone else"
+echo "$other_target" >"$FAKE_AWS"
+expect fails "$denied RegisterScalableTarget" "${register_target[@]}" --tags Name=tfbox-test-7-a
+expect fails "$denied TagResource" ci/session aws application-autoscaling tag-resource \
+  --resource-arn arn:aws:application-autoscaling:ca-central-1:123456789012:scalable-target/0a1b --tags Name=tfbox-test-7-a
+expect_account "$other_target"
+
+unset FAKE_AWS_TEMPLATE
+
+# --- the build of an image in ecs-service ---
+
+export FAKE_DOCKER=$work/docker.json
+image=123456789012.dkr.ecr.ca-central-1.amazonaws.com/orders:4f5e
+# Made up in each run, to be the password that ECR gives and the fake docker expects.
+FAKE_ECR_PASSWORD=$(od -An -N 16 -t x1 /dev/urandom | tr -d ' \n')
+export FAKE_ECR_PASSWORD
+
+# Runs the steps of the build as Terraform does: the way build.tf calls them, one
+# after the other, until one fails. An expression without a value here is an error.
+cat >"$work/build-steps" <<'PYTHON'
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+module, image = sys.argv[1:]
+values = {
+    "self.input": image,
+    "var.build.source_dir": "app",
+    "var.build.dockerfile": "docker/Dockerfile",
+    "jsonencode(var.build.args)": json.dumps({"NOTE": "$HOME; a = b", "VERSION": "1.4.0"}),
+    "var.cpu_architecture": "ARM64",
+    "ephemeral.aws_ecr_authorization_token.this[0].password": os.environ["FAKE_ECR_PASSWORD"],
+}
+steps = re.findall(r'^  provisioner "local-exec" \{\n(.*?)^  \}', Path(module, "build.tf").read_text(), re.M | re.S)
+# Terraform hides what a step with a secret prints, and the log of the build has to be seen.
+assert len(steps) == 2 and "ephemeral" not in steps[0], steps
+for step in steps:
+    settings, environment = re.fullmatch(r"(.*)    environment = \{\n(.*)    \}\n", step, re.S).groups()
+    interpreter, command = re.fullmatch(r" +interpreter = (.*)\n +command +=(.*)\n", settings).groups()
+    arguments = [*json.loads(interpreter.replace("${path.module}", module)), values[command.strip()]]
+    variables = {name: values[value] for name, value in re.findall(r"^ +(\w+) += (.*)$", environment, re.M)}
+    if code := subprocess.run(arguments, env=os.environ | variables).returncode:
+        sys.exit(code)
+PYTHON
+
+# Builds the image over the machine given in JSON. It must end as expected, print
+# the message and leave the machine as in the other JSON, with the password nowhere.
+expect_build() {
+  local outcome=$1 message=$2 machine=$3 expected=$4 actual=passes left
+  mkdir -p "$repo/app/docker" "$repo/tmp"
+  touch "$repo/app/docker/Dockerfile"
+  echo "$machine" >"$FAKE_DOCKER"
+  # Another builder in use is what a job of a CI that builds images usually has.
+  output=$(cd "$repo" && TMPDIR=$repo/tmp BUILDX_BUILDER=other PATH=${BUILD_PATH:-$root/tests/ci/bin:$PATH} \
+    python3 "$work/build-steps" "$root/modules/aws/ecs-service" "$image" 2>&1) || actual=fails
+  left=$(ls -A "$repo/tmp")
+  machine=$(<"$FAKE_DOCKER")
+  if [[ $actual == "$outcome" && $output == *"$message"* && $machine == "$expected" && -z $left ]]; then
+    echo "ok   build of an image: $name"
+  else
+    echo "FAIL build of an image: $name: expected that it $outcome with: $message" >&2
+    echo "machine: $machine, expected: $expected, left in the temporary directory: [$left]" >&2
+    echo "$output" >&2
+    status=1
+  fi
+  expect_absent "$FAKE_ECR_PASSWORD"
+}
+
+# Under a name that ci:changes does not know, one of them would change without these cases.
+# shellcheck disable=SC2016 # an expression of Terraform, and not of the shell
+runs_here=$(
+  {
+    echo build.tf
+    sed -n 's|.*"${path.module}/\([^"]*\)".*|\1|p' modules/aws/ecs-service/build.tf
+  } | sed 's|^|modules/aws/ecs-service/|' | sort -u | paste -sd ' '
+)
+if [[ $runs_here == "$proved_here" ]]; then
+  echo "ok   ci/changes: names what these cases run"
+else
+  echo "FAIL ci/changes: PROVED_BY_TEST_CI has [$proved_here], and these cases run [$runs_here]" >&2
+  status=1
+fi
+
+# shellcheck disable=SC2016 # no shell may expand it on its way to docker
+built='{"args": ["NOTE=$HOME; a = b", "VERSION=1.4.0"], "attestations": [], "base image": "of the registry", "platform": "linux/arm64"}'
+
+new_case "new tag"
+expect_build passes "load build definition" '{}' \
+  "{\"built\": {\"$image\": $built}, \"logins\": 1, \"sent\": {\"$image\": $built}}"
+
+# ECR refuses it, and it is what goes back to a recent version of the code.
+new_case "tag that is already in the repository"
+expect_build passes "not sent again" "{\"sent\": {\"$image\": \"an earlier build\"}}" \
+  "{\"built\": {\"$image\": $built}, \"logins\": 1, \"sent\": {\"$image\": \"an earlier build\"}}"
+
+new_case "build that fails"
+expect_build fails "docker could not build the image" '{"broken": ["build"]}' '{"broken": ["build"]}'
+
+new_case "refused login"
+expect_build fails "ERROR: broken login" '{"broken": ["login"]}' \
+  "{\"broken\": [\"login\"], \"built\": {\"$image\": $built}}"
+
+new_case "push that fails"
+expect_build fails "ERROR: broken push" '{"broken": ["push"]}' \
+  "{\"broken\": [\"push\"], \"built\": {\"$image\": $built}, \"logins\": 1}"
+
+new_case "apply terminated in the middle of the push"
+expect_build fails "terminated" '{"interrupted": ["push"]}' \
+  "{\"built\": {\"$image\": $built}, \"interrupted\": [\"push\"], \"logins\": 1}"
+
+new_case "machine without docker"
+python=$(command -v python3)
+mkdir "$repo/bin"
+ln -s "$python" "$repo/bin/python3"
+BUILD_PATH=$repo/bin expect_build fails "docker did not run" '{}' '{}'
 
 # --- workflows ---
 
@@ -732,6 +1086,16 @@ if [[ $used == *mise-tasks/ci/apply* && -z $missing ]]; then
   echo "ok   ci/pending: a proof names everything that applies a module"
 else
   echo "FAIL ci/pending: apply.yml uses what a proof does not name: $missing" >&2
+  status=1
+fi
+
+# The version of Docker in the proof is the one of the job that names it, and another
+# job applies.
+images=$(sed -n 's/^    runs-on: //p' .github/workflows/apply.yml | sort -u)
+if [[ -n $images && $images != *$'\n'* ]]; then
+  echo "ok   apply.yml: every job runs on the same image"
+else
+  echo "FAIL apply.yml: every job must run on the same image, or the proof names another Docker: $images" >&2
   status=1
 fi
 

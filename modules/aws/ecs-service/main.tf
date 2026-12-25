@@ -1,0 +1,231 @@
+/**
+ * Creates an ECS service on Fargate, with the task definition of its single
+ * container and its log group. Optionally, it also creates the image and its ECR
+ * repository, a security group, and what scales the number of tasks: the scaling
+ * target, its policies and the alarms of a queue. The cluster, the subnets and the
+ * roles come from outside.
+ *
+ * `image` runs a ready image. `build` makes one from a directory with a Dockerfile
+ * and sends it to a repository that goes away with the service. For that, the
+ * machine that runs `terraform apply` needs Docker with Buildx and a running
+ * daemon, `python3`, access to ECR and to the registries of the Dockerfile, and
+ * emulation for a `RUN` of another architecture. A plan only needs permission for
+ * `ecr:GetAuthorizationToken`.
+ *
+ * The image is built again when the Dockerfile, an argument, the architecture or
+ * the content of a file changes. A new release of the base image is not a change:
+ * pin its digest in the `FROM`, or change a value in `build.args` to take the
+ * current release. If an image disappears from the repository, send it again with
+ * the option `-replace='module.<name>.terraform_data.image[0]'`. A change of
+ * `build.kms_key_arn` recreates the repository, and the description of `build`
+ * says how to apply it.
+ *
+ * Terraform owns the deployment. Any change to the service starts one: the new
+ * tasks start before the old ones stop, and if they do not stay up, the service
+ * goes back to the previous revision. The apply waits for the deployment and fails
+ * along with it. The next apply undoes what was changed outside Terraform, except
+ * the number of tasks with `autoscaling`.
+ *
+ * Turning `autoscaling` on or off recreates the service, unless a `moved` block
+ * next to the call of the module says that it is the same one. This one turns the
+ * scaling on. To turn it off, swap the two addresses, and the service goes to
+ * `desired_count`:
+ *
+ * ```hcl
+ * moved {
+ *   from = module.orders.aws_ecs_service.this[0]
+ *   to   = module.orders.aws_ecs_service.autoscaled[0]
+ * }
+ * ```
+ *
+ * Whoever applies the first scaling of an ECS service in an account needs
+ * permission for `iam:CreateServiceLinkedRole`. A worker can follow an SQS queue
+ * with `queue` or with `queue_steps`, and the description of `autoscaling` says
+ * what each one costs.
+ *
+ * The module grants no permission. The execution role needs the managed policy
+ * `AmazonECSTaskExecutionRolePolicy`, for the image and the logs. With `secrets`,
+ * it also needs `secretsmanager:GetSecretValue` or `ssm:GetParameters`, and
+ * `kms:Decrypt` if a key of yours encrypts them.
+ *
+ * The name must be unique in the account and region, and not only in the cluster.
+ * With `build`, it must also be lowercase.
+ *
+ * The tasks never start without a way to the image. In a public subnet, that takes
+ * `assign_public_ip`, and in a private one, a NAT gateway or VPC endpoints. The
+ * group that `security_group` creates only has the rules it is given: an image in
+ * ECR takes port 443 to ECR and to S3, where the layers are, and the logs take
+ * port 443 to CloudWatch.
+ *
+ * The disk of the container is read-only, except for `/tmp`, which is kept in
+ * memory. ECS Exec, the only way to open a terminal in the container, needs:
+ *
+ * - `readonly_root_filesystem = false`, because AWS does not support it on a
+ *   read-only disk.
+ * - An image with a shell.
+ * - A task role with `ssmmessages:CreateControlChannel`,
+ *   `ssmmessages:CreateDataChannel`, `ssmmessages:OpenControlChannel` and
+ *   `ssmmessages:OpenDataChannel`, on all resources.
+ * - The VPC endpoint of `ssmmessages`, in a subnet without a way to the internet.
+ *
+ * Logs never block the application: when CloudWatch is slow, the container keeps
+ * running and may lose log lines. The key in `log_kms_key_arn` must let CloudWatch
+ * Logs use it, and the target group in `load_balancer` must already be attached to
+ * a load balancer.
+ */
+
+locals {
+  security_group_ids = concat(var.security_group_ids, aws_security_group.this[*].id)
+
+  # Only one of the two exists.
+  service = one(concat(aws_ecs_service.this, aws_ecs_service.autoscaled))
+}
+
+resource "aws_ecs_service" "this" {
+  count = var.autoscaling == null ? 1 : 0
+
+  name            = var.name
+  cluster         = var.cluster_arn
+  task_definition = aws_ecs_task_definition.this.arn
+  desired_count   = var.desired_count
+
+  # Without a strategy, the service would inherit the one of the cluster, and the next plan would fail.
+  dynamic "capacity_provider_strategy" {
+    for_each = var.capacity_provider_strategy
+
+    content {
+      capacity_provider = capacity_provider_strategy.value.capacity_provider
+      base              = capacity_provider_strategy.value.base
+      weight            = capacity_provider_strategy.value.weight
+    }
+  }
+
+  # The provider refuses to change the strategy without it.
+  force_new_deployment = true
+
+  network_configuration {
+    subnets          = var.subnet_ids
+    security_groups  = local.security_group_ids
+    assign_public_ip = var.assign_public_ip
+  }
+
+  enable_execute_command = var.enable_execute_command
+
+  dynamic "load_balancer" {
+    for_each = var.load_balancer == null ? [] : [var.load_balancer]
+
+    content {
+      target_group_arn = load_balancer.value.target_group_arn
+      container_name   = var.name
+      container_port   = var.port
+    }
+  }
+
+  # Only the health checks of a load balancer need it.
+  health_check_grace_period_seconds = var.load_balancer == null ? null : var.load_balancer.health_check_grace_period_seconds
+
+  # AWS keeps these when they are left out, and the plan would hide a change made outside Terraform.
+  platform_version              = "LATEST"
+  availability_zone_rebalancing = "ENABLED"
+
+  deployment_configuration {
+    strategy = "ROLLING"
+  }
+
+  deployment_minimum_healthy_percent = 100
+  deployment_maximum_percent         = 200
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  wait_for_steady_state = var.wait_for_steady_state
+
+  enable_ecs_managed_tags = true
+  propagate_tags          = "SERVICE"
+
+  tags = var.tags
+
+  # Without the rules of the created group, the first tasks could not pull the image.
+  depends_on = [
+    aws_vpc_security_group_egress_rule.this,
+    aws_vpc_security_group_ingress_rule.this,
+  ]
+}
+
+# The same service, in a block of its own because ignore_changes accepts no condition.
+# Both blocks must have the same arguments, and the unit test compares them. Only depends_on is
+# out of its reach.
+resource "aws_ecs_service" "autoscaled" {
+  count = var.autoscaling == null ? 0 : 1
+
+  name            = var.name
+  cluster         = var.cluster_arn
+  task_definition = aws_ecs_task_definition.this.arn
+  desired_count   = var.autoscaling.min_capacity
+
+  dynamic "capacity_provider_strategy" {
+    for_each = var.capacity_provider_strategy
+
+    content {
+      capacity_provider = capacity_provider_strategy.value.capacity_provider
+      base              = capacity_provider_strategy.value.base
+      weight            = capacity_provider_strategy.value.weight
+    }
+  }
+
+  force_new_deployment = true
+
+  network_configuration {
+    subnets          = var.subnet_ids
+    security_groups  = local.security_group_ids
+    assign_public_ip = var.assign_public_ip
+  }
+
+  enable_execute_command = var.enable_execute_command
+
+  dynamic "load_balancer" {
+    for_each = var.load_balancer == null ? [] : [var.load_balancer]
+
+    content {
+      target_group_arn = load_balancer.value.target_group_arn
+      container_name   = var.name
+      container_port   = var.port
+    }
+  }
+
+  health_check_grace_period_seconds = var.load_balancer == null ? null : var.load_balancer.health_check_grace_period_seconds
+
+  platform_version              = "LATEST"
+  availability_zone_rebalancing = "ENABLED"
+
+  deployment_configuration {
+    strategy = "ROLLING"
+  }
+
+  deployment_minimum_healthy_percent = 100
+  deployment_maximum_percent         = 200
+
+  deployment_circuit_breaker {
+    enable   = true
+    rollback = true
+  }
+
+  wait_for_steady_state = var.wait_for_steady_state
+
+  enable_ecs_managed_tags = true
+  propagate_tags          = "SERVICE"
+
+  tags = var.tags
+
+  depends_on = [
+    aws_vpc_security_group_egress_rule.this,
+    aws_vpc_security_group_ingress_rule.this,
+  ]
+
+  # The scaling owns the number of tasks after the creation.
+  lifecycle {
+    ignore_changes = [desired_count]
+  }
+}

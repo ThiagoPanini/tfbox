@@ -121,7 +121,9 @@ sed -i 's/">= 6.0"/">= 6.0, < 7.0"/' "$copy/versions.tf"
 defect old-provider standard 'versions.tf: aws must be ">= 6.0"'
 sed -i 's/">= 6.0"/">= 5.50"/' "$copy/versions.tf"
 
-defect shell standard 'main.tf: shell is only allowed in'
+# The message carries the whole list, so a module only joins it by changing this
+# case too.
+defect shell standard 'main.tf: shell is only allowed in modules/aws/ecs-service, modules/aws/lambda-layer (rule 7)'
 cat >>"$copy/main.tf" <<'TF'
 
 resource "terraform_data" "this" {
@@ -218,25 +220,84 @@ sed -i 's/dead_letter_queue =/dlq               =/' "$copy/examples/complete/mai
 
 # --- test-role ---
 
-# The same as defect, for the template of the test role.
+# The same as defect, for a template: the one of the test role, or another.
 template_defect() {
   copy=$work/$1.yaml
   names+=("$1")
   runs+=("check:test-role $copy")
   messages+=("$2")
-  cp infra/test-role/template.yaml "$copy"
+  cp "${3:-infra/test-role/template.yaml}" "$copy"
 }
 
-template_defect oversized-policy 'more than the 6144 that IAM accepts'
+# IAM measures each policy by itself.
 # shellcheck disable=SC2016 # expanded by CloudFormation, not here
-arns=$(printf '              - !Sub arn:${AWS::Partition}:sqs:ca-central-1:${AWS::AccountId}:%s/tfbox-test-*\n' {01..40})
+arns=$(printf '              - !Sub arn:${AWS::Partition}:sqs:ca-central-1:${AWS::AccountId}:%s/tfbox-test-*\n' {01..80})
+template_defect oversized-policy 'TestRolePolicy has'
 sed -i "/^ \{14\}- !Sub .*:sqs:/r "<(echo "$arns") "$copy"
+template_defect oversized-second-policy 'TestRoleOptionalPolicy has'
+sed -i "/^ \{14\}- !Sub .*:alarm:tfbox-test-/r "<(echo "$arns") "$copy"
 
 template_defect resource-beyond-the-tests 'TestResources allows ecs:* on arn:aws:ecs:ca-central-1:123456789012:cluster/*'
 sed -i 's|:cluster/tfbox-test-\*$|:cluster/*|' "$copy"
 
 template_defect action-beyond-the-tests 'List allows lambda:GetFunction on *'
 sed -i 's/^\( *- \)lambda:ListFunctions$/&\n\1lambda:GetFunction/' "$copy"
+
+template_defect action-next-to-an-exception 'allows ecs:DeleteTaskDefinitions on *'
+sed -i 's/ecs:DeregisterTaskDefinition$/ecs:DeleteTaskDefinitions/' "$copy"
+
+template_defect another-service-linked-role 'CreateScalingServiceLinkedRole allows iam:CreateServiceLinkedRole on'
+sed -i 's|:role/aws-service-role/ecs.application-autoscaling|:role/aws-service-role/rds.application-autoscaling|' "$copy"
+
+# Confinement by the Name tag, in the second policy of a throwaway template. As it
+# is, the template must pass.
+tagged=tests/test-role/template.yaml
+template_defect confined-by-tag '] passed' "$tagged"
+
+# Drops from a statement of $copy what goes from a line of its condition to
+# another: all of the condition, or an operator with its key.
+drop() {
+  sed -i "/Sid: $1$/,/Sid: /{/^ *$2:/,\\#^ *$3:#d}" "$copy"
+}
+
+template_defect untagged-creation 'CreateSecurityGroups allows ec2:CreateSecurityGroup on' "$tagged"
+drop CreateSecurityGroups Condition aws:TagKeys
+
+template_defect creation-with-any-spelling 'CreateSecurityGroups allows ec2:CreateSecurityGroup on' "$tagged"
+drop CreateSecurityGroups ForAnyValue:StringEquals aws:TagKeys
+
+template_defect creation-with-another-tag 'CreateSecurityGroups allows ec2:CreateSecurityGroup on' "$tagged"
+sed -i 's|aws:RequestTag/Name|aws:RequestTag/Owner|' "$copy"
+
+template_defect creation-with-more-values 'CreateSecurityGroups allows ec2:CreateSecurityGroup on' "$tagged"
+sed -i 's|aws:RequestTag/Name: \(.*\)|aws:RequestTag/Name: [\1, shop-*]|' "$copy"
+
+template_defect creation-of-another-type 'CreateSecurityGroups allows ec2:CreateSecurityGroup on arn:aws:ec2:ca-central-1:123456789012:subnet/*' "$tagged"
+sed -i '/Sid: CreateSecurityGroups$/,/Resource:/s|security-group/|subnet/|' "$copy"
+
+template_defect tag-written-at-any-time 'TagSecurityGroupsOnCreation allows ec2:CreateTags on' "$tagged"
+drop TagSecurityGroupsOnCreation Condition ec2:CreateAction
+
+template_defect change-without-the-tag 'ChangeSecurityGroups allows ec2:DeleteSecurityGroup on' "$tagged"
+drop ChangeSecurityGroups Condition aws:ResourceTag/Name
+
+template_defect change-with-another-value 'ChangeSecurityGroups allows ec2:DeleteSecurityGroup on' "$tagged"
+sed -i 's|aws:ResourceTag/Name: tfbox-test-\*|aws:ResourceTag/Name: tfbox-*|' "$copy"
+
+template_defect change-by-the-tag-of-the-request 'ChangeSecurityGroups allows ec2:DeleteSecurityGroup on' "$tagged"
+sed -i 's|aws:ResourceTag/Name: tfbox|aws:RequestTag/Name: tfbox|' "$copy"
+
+template_defect removal-of-the-tag 'ChangeSecurityGroups allows ec2:DeleteTags on' "$tagged"
+sed -i 's|ec2:DeleteSecurityGroup|ec2:DeleteTags|' "$copy"
+
+template_defect wildcard-by-tag 'ChangeSecurityGroups allows ec2:* on' "$tagged"
+sed -i 's|ec2:DeleteSecurityGroup|ec2:*|' "$copy"
+
+template_defect target-of-someone-else 'RegisterScalableTargets allows application-autoscaling:RegisterScalableTarget on' "$tagged"
+drop RegisterScalableTargets '"Null"' aws:ResourceTag/Name
+
+template_defect tag-of-any-target 'TagScalableTargetsOnCreation allows application-autoscaling:TagResource on' "$tagged"
+sed -i '/Sid: TagScalableTargetsOnCreation$/,/Resource:/s|scalable-target/.*|scalable-target/*|' "$copy"
 
 # --- run ---
 
@@ -272,6 +333,8 @@ for run in "${runs[@]}"; do
   tasks+=(::: "$task" "$directory")
 done
 mise run --skip-deps --continue-on-error --output summary "${tasks[@]:1}" >"$output" 2>&1 || true
+# In the CI, mise colors what it prints, and the codes would split a message.
+sed -i 's/\x1b\[[0-9;]*m//g' "$output"
 for i in "${!names[@]}"; do
   # mise leaves the directory out of the label when a check runs only once.
   reported=$(grep -F -e "[${runs[i]}]" -e "[${runs[i]%% *}]" "$output" || true)

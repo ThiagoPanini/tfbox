@@ -2,21 +2,34 @@
 """The AWS CLI, over an account kept in the JSON file $FAKE_AWS.
 
 It refuses what AWS refuses because something else depends on the resource, and
-what the policy in infra/test-role/template.yaml does not allow, by action and by
-resource. Of the conditions of the policy, it only knows the region, and it
-ignores the statement with NotResource, about passing a role.
+what the policies of the role do not allow. They come from the template in
+infra/test-role/template.yaml, or from the one in $FAKE_AWS_TEMPLATE.
 
-The keys of the account are the kinds of resource below, and:
+Of the conditions, it knows the region, the tags of the request and of the
+resource, and the permissions boundary, which every role of the account has. One
+that it does not know never opens anything: an Allow with it is left out, and a
+Deny with it applies.
+
+The keys of the account are the kinds of resource below, where a security group
+and a scalable target go with their tags, a service with how many tasks it wants, a
+repository with its images, a revision of a task definition with its status and a
+scaling policy with the alarms that AWS created for it, and:
 - busy: names whose first deletion is refused;
-- slow: queues, tables and clusters that are still listed after being deleted;
-- fading_queues, fading_tables and fading_clusters: the slow ones already deleted.
-  The clusters are listed as inactive;
-- broken: operations that always fail.
+- slow: queues, tables, clusters, scaling policies and scalable targets that are
+  still listed after being deleted, and services that drain before they go away;
+- fading_<kind>: the slow ones already deleted. The clusters are listed as inactive.
+  The services are not listed, and make AWS refuse the first deletion of their
+  cluster;
+- vanished_clusters: still listed, and no longer found by any other operation;
+- broken: operations that always fail, with a message that carries the account ID,
+  as some of AWS do.
 """
 
 import fcntl
 import fnmatch
+import hashlib
 import json
+import operator
 import os
 import re
 import sys
@@ -25,9 +38,26 @@ from pathlib import Path
 ARN = "arn:aws:{}:ca-central-1:123456789012:{}"
 # The options that name a resource, and what comes before the name in its ARN.
 TARGETS = {
-    "rule": "rule/", "name": "rule/", "function-name": "function:", "layer-name": "layer:", "cluster": "cluster/",
-    "clusters": "cluster/", "log-group-name": "log-group:", "subscription-arn": "", "topic-arn": "", "queue-url": "",
-    "table-name": "table/", "role-name": "role/", "policy-arn": "policy/",
+    "rule": "rule/", "name": "rule/", "function-name": "function:", "layer-name": "layer:", "service": "service/",
+    "cluster": "cluster/", "clusters": "cluster/", "task-definition": "task-definition/",
+    "task-definitions": "task-definition/", "repository-name": "repository/",
+    "log-group-name": "log-group:", "subscription-arn": "", "topic-arn": "", "queue-url": "",
+    "table-name": "table/", "role-name": "role/", "policy-arn": "policy/", "group-id": "security-group/",
+    "resources": "security-group/", "resource-id": "scalable-target/", "resource-arn": "", "alarm-names": "alarm:",
+}
+BOUNDARY = "arn:aws:iam::123456789012:policy/tfbox-ci-test-boundary"
+# The kinds of resource that have tags here, by what comes before the identifier in their ARN.
+TAGGED = {"security-group": "security_groups", "scalable-target": "scalable_targets"}
+# The operations that AWS only authorizes for all the resources, although they name one.
+UNSCOPED = {"list-services", "deregister-task-definition"}
+# How each operator compares, and whether it asks for a value that matches or for none.
+OPERATORS = {
+    "StringEquals": (operator.eq, True),
+    "StringNotEquals": (operator.eq, False),
+    "StringLike": (fnmatch.fnmatchcase, True),
+    "StringNotLike": (fnmatch.fnmatchcase, False),
+    "ArnNotEquals": (fnmatch.fnmatchcase, False),
+    "ForAnyValue:StringEquals": (operator.eq, True),
 }
 
 path = Path(os.environ["FAKE_AWS"])
@@ -43,45 +73,166 @@ for argument in arguments:
         values = options.setdefault(argument[2:], [])
     else:
         values.append(argument)
+if "service" in options:
+    # Its name goes with the one of its cluster.
+    options["service"] = [f"{options['cluster'][0]}/{options['service'][0]}"]
 targets, before_name = next(((options[name], TARGETS[name]) for name in TARGETS if name in options), ([], ""))
 target = targets[0] if targets else None
+request_tags = dict(
+    re.findall(
+        r"([^,=]+)=([^,]*)" if service == "application-autoscaling" else r"Key=([^,}]+),Value=([^,}]*)",
+        " ".join(options.get("tag-specifications", []) + options.get("tags", [])),
+    )
+)
 
 
 def fail(code, message):
     sys.exit(f"\nAn error occurred ({code}) when calling the {operation} operation: {message}")
 
 
+def id_of(name):
+    """The ID that AWS gives to a scalable target. No policy can tell its service from it."""
+    return hashlib.md5(name.encode()).hexdigest()
+
+
 def arn_of(name):
     if name.startswith("arn:"):
         return name
+    if before_name == "scalable-target/":
+        name = id_of(name)
     arn = ARN.format(service, before_name + re.sub(r"^https:.*/", "", name))
     return arn.replace(":ca-central-1:", "::") if service == "iam" else arn
 
 
-def check_permission():
-    template = Path(__file__).parents[3].joinpath("infra/test-role/template.yaml").read_text()
-    policy = re.search(r"^  TestRolePolicy:\n(.*?)^  \w+:\n", template, re.S | re.M)[1]
-    policy = re.sub(r"^ *#.*\n", "", policy, flags=re.M)
-    policy = policy.replace("${AWS::Partition}", "aws").replace("${AWS::AccountId}", "123456789012")
-    statements = [
-        statement.partition(" Resource:") for statement in policy.split("- Sid: ")[1:] if "Condition:" not in statement
-    ]
+def as_list(value):
+    return value if isinstance(value, list) else [value]
 
-    def listed(value, lines):
-        return any(fnmatch.fnmatchcase(value, pattern) for pattern in re.findall(r'[^\s"]+(?="?$)', lines, re.M))
 
-    def matches(effect, resource):
-        return any(
-            f"Effect: {effect}\n" in actions and listed(f"{service}:{operation}", actions) and listed(resource, resources)
-            for actions, _, resources in statements
-        )
+def parse(lines):
+    """The value of a block of YAML, in the few forms that the template uses. "!Sub text" becomes {"!Sub": "text"}."""
+    first = lines[0].lstrip()
+    indentation = len(lines[0]) - len(first)
+    entries = []
+    for line in lines:
+        if line[indentation] == " ":
+            entries[-1].append(line)
+        else:
+            entries.append([line])
+    if first.startswith("- "):
+        return [parse([line.replace("-", " ", 1), *rest]) for line, *rest in entries]
+    if re.match(r"\S+:( |$)", first):
+        mapping = {}
+        for line, *rest in entries:
+            key, value = re.fullmatch(r" *(\S+):(?: (.+))?", line).groups()
+            content = parse(rest or [value])
+            mapping[key.strip('"')] = {value: content} if value and rest else content
+        return mapping
+    tag, _, value = first.partition(" ") if first.startswith("!") else ("", "", first)
+    if len(lines) > 1 or value[:1] in "[{|>&*":
+        sys.exit(f"the fake AWS CLI cannot read this YAML: {first}")
+    value = value.strip("'\"")
+    return {tag: value} if tag else value
 
-    if service != "iam" and f":{os.environ.get('AWS_REGION')}:" not in template:
-        fail("AccessDenied", "the policy does not allow this region")
+
+def role_statements():
+    """The statements of every policy of the role, as IAM receives them."""
+    template = os.environ.get("FAKE_AWS_TEMPLATE") or Path(__file__).parents[3] / "infra/test-role/template.yaml"
+    text = re.sub(r"(^| )#.*", "", Path(template).read_text(), flags=re.M)
+    block = re.search(r"^Resources:\n((?: .*\n|\n)+)", text, re.M)[1]
+    resources = parse([line for line in block.splitlines() if line.strip()])
+
+    def resolve(value):
+        match value:
+            case {"!Sub": text}:
+                text = text.replace("${AWS::Partition}", "aws").replace("${AWS::AccountId}", "123456789012")
+                # What CloudFormation leaves for IAM to read.
+                return text.replace("${!", "${")
+            case {"!Ref": name}:
+                return f"arn:aws:iam::123456789012:policy/{resources[name]['Properties']['ManagedPolicyName']}"
+            case dict() if not any(key.startswith("!") for key in value):
+                return {key: resolve(item) for key, item in value.items()}
+            case list():
+                return [resolve(item) for item in value]
+            case str():
+                return value
+        sys.exit(f"the fake AWS CLI cannot resolve this value: {value}")
+
+    policies = [resources[policy["!Ref"]] for policy in resources["TestRole"]["Properties"]["ManagedPolicyArns"]]
+    return [item for policy in policies for item in resolve(policy["Properties"]["PolicyDocument"]["Statement"])]
+
+
+def values_of(key, resource, part_of):
+    """The values of a condition key, none if the request does not have it. None if the fake cannot tell."""
+    name, _, tag = key.partition("/")
+    kind, _, identifier = resource.split(":")[-1].partition("/")
+    if name == "aws:RequestedRegion":
+        return [os.environ.get("AWS_REGION", "")]
+    if name == "iam:PermissionsBoundary" and target in account.get("roles", {}):
+        return [BOUNDARY]
+    if name == "ec2:CreateAction":
+        return [part_of] if part_of else []
+    # AWS checks the tag of a new scalable target without telling the tags of the request.
+    if identifier == "*" and name in ("aws:TagKeys", "aws:RequestTag"):
+        return []
+    # EC2 does not tell them when it checks a VPC, which has none here.
+    if kind in TAGGED and name == "aws:TagKeys":
+        return list(request_tags)
+    if kind in TAGGED and name in ("aws:RequestTag", "aws:ResourceTag"):
+        tags = request_tags
+        if name == "aws:ResourceTag":
+            existing = account.get(TAGGED[kind], {}).items()
+            tags = next((tags for resource, tags in existing if identifier in (resource, id_of(resource))), {})
+        # The key of a condition is not case-sensitive, so two tags may answer for it.
+        values = [value for key, value in tags.items() if key.lower() == tag.lower()]
+        return values if len(values) < 2 else None
+    return None
+
+
+def meets(condition, resource, part_of):
+    """Whether a request meets a condition. None if the fake cannot tell."""
+    answers = set()
+    for test, keys in condition.items():
+        for key, expected in keys.items():
+            values = values_of(key, resource, part_of)
+            if values is not None and test == "Null":
+                answers.add(expected == ("false" if values else "true"))
+            # Only aws:TagKeys has many values, and it needs an operator for them.
+            elif values is None or test not in OPERATORS or (key == "aws:TagKeys") != test.startswith("ForAnyValue:"):
+                answers.add(None)
+            else:
+                matches, wanted = OPERATORS[test]
+                answers.add(any(matches(value, item) for value in values for item in as_list(expected)) == wanted)
+    return False if False in answers else None if None in answers else True
+
+
+def authorizations():
+    """What AWS checks for this command: an action, a resource and the creation that the action is a part of."""
+    if command == "create-security-group":
+        group, vpc = ARN.format("ec2", "security-group/new"), ARN.format("ec2", f"vpc/{options['vpc-id'][0]}")
+        tagging = [("CreateTags", group, operation)] if request_tags else []
+        return [(operation, group, None), (operation, vpc, None), *tagging]
+    if command == "register-scalable-target" and request_tags:
+        # AWS checks the tag as another action, on an asterisk in the place of the ID.
+        return [(operation, arn_of(target), None), ("TagResource", ARN.format(service, "scalable-target/*"), None)]
     # An operation that names no resource needs a permission for all of them.
-    for resource in [arn_of(name) for name in targets] or ["*"]:
-        if not matches("Allow", resource) or matches("Deny", resource):
-            fail("AccessDenied", f"not authorized to perform: {service}:{operation} on {resource}")
+    named = [] if command in UNSCOPED else [arn_of(name) for name in targets]
+    return [(operation, resource, None) for resource in named or ["*"]]
+
+
+def check_permission():
+    def covers(statement, element, value):
+        # To IAM, ${*} is an asterisk and not a wildcard.
+        patterns = [item.replace("${*}", "[*]") for item in as_list(statement.get(element) or statement[f"Not{element}"])]
+        return any(fnmatch.fnmatchcase(value, pattern) for pattern in patterns) == (element in statement)
+
+    statements = role_statements()
+    for action, resource, part_of in authorizations():
+        answers = {"Allow": set(), "Deny": set()}
+        for statement in statements:
+            if covers(statement, "Action", f"{service}:{action}") and covers(statement, "Resource", resource):
+                answers[statement["Effect"]].add(meets(statement.get("Condition", {}), resource, part_of))
+        if True not in answers["Allow"] or answers["Deny"] - {False}:
+            fail("AccessDenied", f"not authorized to perform: {service}:{action} on {resource}")
 
 
 def names(kind):
@@ -138,6 +289,103 @@ def describe_clusters():
     }
 
 
+def services_of(cluster, *kinds):
+    return [service for kind in kinds for service in names(kind) if service.split("/")[0] == cluster]
+
+
+def delete_cluster():
+    cluster = last_part(target)
+    draining = services_of(cluster, "fading_services")
+    account["fading_services"] = [service for service in names("fading_services") if service not in draining]
+    delete("clusters", cluster, draining, services_of(cluster, "services"))
+
+
+def list_services():
+    cluster = last_part(target)
+    if cluster_statuses().get(cluster) != "ACTIVE":
+        fail("ClusterNotFoundException", "Cluster not found.")
+    return {"serviceArns": [ARN.format("ecs", f"service/{service}") for service in services_of(cluster, "services")]}
+
+
+def delete_service():
+    if account.get("services", {}).get(target) and "force" not in options:
+        fail("InvalidParameterException", "The service cannot be stopped while it is scaled above 0.")
+    delete("services", target)
+
+
+def list_task_definitions():
+    # Inactive revisions are still there, for whoever asks for them.
+    status = options.get("status", ["ACTIVE"])[0]
+    revisions = [name for name, current in account.get("task_definitions", {}).items() if current == status]
+    return {"taskDefinitionArns": [ARN.format("ecs", f"task-definition/{revision}") for revision in revisions]}
+
+
+def change_task_definition(allowed, status):
+    """Changes the status of a revision. None goes away: ECS may keep one for a day after it is deleted."""
+    revisions, revision = account.get("task_definitions", {}), target.rpartition("/")[2]
+    if revisions.get(revision) not in allowed:
+        return False
+    revisions[revision] = status
+    return True
+
+
+def deregister_task_definition():
+    if not change_task_definition(("ACTIVE", "INACTIVE"), "INACTIVE"):
+        fail("ClientException", "Unable to describe task definition.")
+
+
+def delete_task_definitions():
+    # A refusal does not make the command fail.
+    deleted = change_task_definition(("INACTIVE", "DELETE_IN_PROGRESS"), "DELETE_IN_PROGRESS")
+    return {"failures": [] if deleted else [{"arn": target, "reason": "It is ACTIVE or does not exist."}]}
+
+
+def delete_repository():
+    if account.get("repositories", {}).get(target) and "force" not in options:
+        fail("RepositoryNotEmptyException", f"The repository with name '{target}' still contains images")
+    delete("repositories", target)
+
+
+def describe_security_groups():
+    name, _, pattern = options["filters"][0].partition(",Values=")
+    tag = name.removeprefix("Name=tag:")
+    return {
+        "SecurityGroups": [
+            {"GroupId": group, "Tags": [{"Key": key, "Value": value} for key, value in tags.items()]}
+            for group, tags in account.get("security_groups", {}).items()
+            if fnmatch.fnmatchcase(tags.get(tag, ""), pattern)
+        ]
+    }
+
+
+def describe_scaling_policies():
+    policies = [policy.rpartition("/") for policy in names("scaling_policies") + names("fading_scaling_policies")]
+    return {"ScalingPolicies": [{"ResourceId": resource, "PolicyName": name} for resource, _, name in policies]}
+
+
+def delete_scaling_policy(policy):
+    alarms = account["scaling_policies"][policy]
+    account["alarms"] = [alarm for alarm in names("alarms") if alarm not in alarms]
+    delete("scaling_policies", policy)
+
+
+def register_scalable_target():
+    # The tags are only for a new one.
+    account.setdefault("scalable_targets", {}).setdefault(target, request_tags)
+
+
+def deregister_scalable_target():
+    for policy in names("scaling_policies"):
+        if policy.startswith(f"{target}/"):
+            delete_scaling_policy(policy)
+    delete("scalable_targets", target)
+
+
+def delete_alarms():
+    # One that does not exist is not an error.
+    account["alarms"] = [alarm for alarm in names("alarms") if alarm not in targets]
+
+
 def assume_role():
     if options["web-identity-token"] != ["token-for-sts.amazonaws.com"]:
         fail("InvalidIdentityToken", "the token is not valid")
@@ -147,6 +395,12 @@ def assume_role():
 def unsubscribe():
     subscription = target.split(":")
     account["topics"][subscription[-2]].remove(subscription[-1])
+
+
+def create_security_group():
+    identifier = f"sg-{len(names('security_groups')) + 1}"
+    account.setdefault("security_groups", {})[identifier] = request_tags
+    return {"GroupId": identifier}
 
 
 def remove_targets():
@@ -177,10 +431,40 @@ OPERATIONS = {
         account["layers"][target] or delete("layers", target),
     ),
     "ecs list-clusters": lambda: {
-        "clusterArns": [ARN.format("ecs", f"cluster/{name}") for name in cluster_statuses()]
+        "clusterArns": [
+            ARN.format("ecs", f"cluster/{name}") for name in [*cluster_statuses(), *names("vanished_clusters")]
+        ]
     },
     "ecs describe-clusters": describe_clusters,
-    "ecs delete-cluster": lambda: delete("clusters", last_part(target)),
+    "ecs delete-cluster": delete_cluster,
+    "ecs list-services": list_services,
+    "ecs delete-service": delete_service,
+    "ecs list-task-definitions": list_task_definitions,
+    "ecs deregister-task-definition": deregister_task_definition,
+    "ecs delete-task-definitions": delete_task_definitions,
+    "ecr describe-repositories": lambda: {
+        "repositories": [
+            {"repositoryArn": ARN.format("ecr", f"repository/{name}"), "repositoryName": name}
+            for name in names("repositories")
+        ]
+    },
+    "ecr delete-repository": delete_repository,
+    "ec2 create-security-group": create_security_group,
+    "ec2 describe-security-groups": describe_security_groups,
+    "ec2 delete-security-group": lambda: delete("security_groups", target),
+    "application-autoscaling describe-scalable-targets": lambda: {
+        "ScalableTargets": [
+            {"ResourceId": name} for name in names("scalable_targets") + names("fading_scalable_targets")
+        ]
+    },
+    "application-autoscaling register-scalable-target": register_scalable_target,
+    "application-autoscaling deregister-scalable-target": deregister_scalable_target,
+    "application-autoscaling describe-scaling-policies": describe_scaling_policies,
+    "application-autoscaling delete-scaling-policy": lambda: delete_scaling_policy(scaling),
+    "cloudwatch describe-alarms": lambda: {
+        "MetricAlarms": [{"AlarmName": name} for name in starting_with("alarm-name-prefix", "alarms")]
+    },
+    "cloudwatch delete-alarms": delete_alarms,
     "logs describe-log-groups": lambda: {
         "logGroups": [{"logGroupName": name} for name in starting_with("log-group-name-prefix", "log_groups")]
     },
@@ -231,10 +515,16 @@ OPERATIONS = {
     ),
 }
 
+# A scaling policy goes by its target and by its own name. One that does not exist, or
+# a target, has no tag to check, and AWS does not say what it answers first.
+scaling = "/".join(targets + options.get("policy-name", []))
+if service == "application-autoscaling" and target and command not in ("register-scalable-target", "tag-resource"):
+    if scaling not in names("scalable_targets") + names("scaling_policies"):
+        fail("ObjectNotFoundException", f"{scaling} does not exist")
 if service != "sts":
     check_permission()
 if command in account.get("broken", []):
-    fail("InternalError", "the service failed")
+    fail("InternalError", "the service failed in the account 123456789012")
 before = json.dumps(account, sort_keys=True)
 try:
     response = OPERATIONS[f"{service} {command}"]()

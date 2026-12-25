@@ -35,9 +35,14 @@ O que foge disto recebe `AccessDenied`:
 
 - A região é `ca-central-1`, que a CI entrega em `AWS_REGION`.
 - Todo nome começa com `tfbox-test-`, inclusive o que o módulo deriva: `<nome>-trigger`, e não `trigger-<nome>`.
+- Um security group ou um alvo de escala não tem nome no ARN, só um identificador. Ele leva a tag `Name`, escrita assim, com um valor que começa com `tfbox-test-`. A tag vai na criação e não muda depois. Regra de security group não leva tag.
 - Roles e políticas não usam `path`.
 - Toda role leva o permissions boundary `tfbox-ci-test-boundary`, cujo ARN a CI entrega em `TF_VAR_permissions_boundary_arn`.
 - Só o EventBridge e o SNS recebem permissão para invocar uma função, e o EventBridge só tem como alvo recursos de teste.
+- Um serviço ECS não tem IP público.
+- A rede é a VPC padrão da região, lida por data sources.
+
+Uma regra o IAM não cobra: **nenhum exemplo inicia uma tarefa ECS**. O serviço pede zero tarefas, e a escala dele tem mínimo zero, porque com mínimo 1 o Application Auto Scaling iniciaria uma em segundos. A opção que exige uma tarefa fica fora do apply real, pelo motivo de fronteira de segurança do [padrão de módulo](module-standard.md#testes).
 
 ## Pedir uma permissão nova
 
@@ -56,21 +61,28 @@ Antes de escrever a permissão, confira as fontes:
 
 Para um serviço novo:
 
-- acrescente `<serviço>:*` e o ARN com o prefixo `tfbox-test-` à declaração `TestResources`;
+- acrescente `<serviço>:*` e o ARN com o prefixo `tfbox-test-` à declaração `TestResources`. O que só uma parte opcional de um módulo usa vai na segunda política, `TestRoleOptionalPolicy`;
+- se o ARN só leva um identificador, confine pela tag `Name`, como nas declarações de security group: criar só com a tag no pedido, escrever tag só como parte da criação, e agir só sobre o que já a leva. Use uma declaração por tipo de recurso, porque a política permite todo par de ação e recurso de uma declaração;
 - acrescente à declaração `List` a ação de listagem de que a limpeza precisa;
 - acrescente à declaração `DenyDataAccessInvocationAndNewKeys` as ações que leem dados ou executam código;
 - ensine a limpeza, em `mise-tasks/ci/sweep`, a listar e apagar os recursos dele, com o caso em `mise-tasks/test/ci`.
 
-`mise run check:test-role` mostra o tamanho da política. Ele recusa a que passa do limite do IAM, de 6144 caracteres sem contar espaços, e a que permite algo fora do prefixo. As exceções estão em `.cfn-lint/test_role_policy.py`, e acrescentar uma é mudar a fronteira de segurança.
+`mise run check:test-role` mostra o tamanho de cada política. Ele recusa a que passa do limite do IAM, de 6144 caracteres sem contar espaços, e a que permite algo fora do prefixo, no nome ou na tag `Name`. As exceções (`ALLOWED`) e as formas aceitas de confinar por tag (`ALLOWED_BY_TAG`) estão em `.cfn-lint/test_role_policy.py`, e acrescentar uma é mudar a fronteira de segurança.
 
 ## O que o papel pode e não pode
 
-- Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch Logs, EventBridge, ECS e IAM.
+- Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch, EventBridge, ECS, ECR, EC2, Application Auto Scaling e IAM.
+- O que não tem nome no ARN é confinado pela tag `Name`: ele só cria com ela, só age sobre o que a leva e, depois da criação, não altera nem remove tags.
 - Não chama as APIs que leem mensagens, itens de tabela ou eventos de log, nem as que invocam função. Não cria chave KMS.
-- No ECS, só age sobre clusters de teste, e não executa contêiner: não cria serviço, não registra task definition, não roda task nem abre sessão num contêiner.
-- Toda role que ele cria leva o boundary, que ele não consegue remover. A exceção é a service-linked role do ECS, a única desse tipo que ele pode criar: as permissões dela são fixadas pela AWS, e só o ECS a assume. Só passa roles de teste, e só ao Lambda.
-- Não altera a si mesmo, a própria política nem o boundary.
+- No ECS, cria, altera e apaga clusters, serviços e task definitions. Não roda task avulsa, não inicia task, não abre sessão num contêiner e não cria serviço com IP público nem pelo Express Mode, que escolhe a rede sozinho.
+- No ECR, cria e apaga repositórios e envia imagens. Não altera a política de um repositório, que o abriria a outra conta.
+- No EC2, cria e apaga security groups e escreve as regras deles. Do resto da rede, só lê: não cria VPC, subnet, rota, gateway, NAT nem endpoint.
+- No Application Auto Scaling, registra e apaga alvos e políticas de escala. No CloudWatch, além dos log groups, cria e apaga alarmes, inclusive os que a AWS cria para o target tracking de um cluster de teste.
+- Toda role que ele cria leva o boundary, que ele não consegue remover. As exceções são duas service-linked roles, as únicas desse tipo que ele pode criar: a do ECS e a do Application Auto Scaling para o ECS. As permissões delas são fixadas pela AWS, e só o serviço de cada uma a assume. Só passa roles de teste, e só ao Lambda e às tarefas do ECS.
+- Não altera a si mesmo, as próprias políticas nem o boundary.
 - Só é assumido por este repositório, pelo environment `aws-test`, que só aceita a branch `feature/improving-modules`.
+
+**Nenhum contêiner de teste roda, mas não é o IAM que garante isso.** O IAM não limita quantas tarefas um serviço pede, e o auto scaling pode aumentá-las com a própria role. A garantia vem de duas coisas: os exemplos pedem zero tarefas, e uma tarefa de teste não teria IP público nem outra rota para a internet, de onde vem a imagem. Sem a imagem, o contêiner não começa.
 
 ## Limpar sobras
 
@@ -79,6 +91,14 @@ Toda execução que aplica algum módulo termina com a limpeza, mesmo se falhar 
 Para uma fila, basta que a AWS aceite a exclusão, que não tem volta: o SQS pode listar a fila apagada por mais um minuto, e a limpeza não espera por isso.
 
 Um cluster ECS com status inativo conta como apagado: a AWS pode continuar a devolvê-lo, e não documenta por quanto tempo. Em qualquer outro status, ele ainda é sobra.
+
+Uma revisão de task definition que não está ativa também conta como apagada: depois de desregistrada e apagada, a AWS pode mantê-la por até 24 horas.
+
+Um serviço apagado some da listagem na hora, mas pode continuar em drenagem e segurar a exclusão do cluster. A limpeza repete toda exclusão recusada até o tempo dela acabar, que é de 3 minutos.
+
+Uma política ou um alvo de escala que a AWS não encontra mais conta como apagado, mesmo que ela ainda o liste. Políticas, alvos e alarmes saem antes dos serviços, porque a AWS não documenta se remove sozinha o alvo de um serviço apagado.
+
+A limpeza reconhece um security group pela tag `Name`, e um serviço pelo cluster: tudo o que está num cluster de teste é apagado, com qualquer nome, junto do que o escala. Dos alarmes, ela apaga os que têm o prefixo de teste e os que a AWS cria para o target tracking de um cluster de teste. Um repositório é apagado com as imagens dele.
 
 Uma execução que não aplica nada não toca a AWS, nem para limpar. Para limpar à mão, com a branch de trabalho no remoto, que é a única que recebe credenciais:
 
@@ -90,7 +110,11 @@ gh workflow run apply.yml --ref feature/improving-modules
 
 O IAM não fecha estes pontos. Quem controla o código que roda na branch de trabalho controla o que o papel faz.
 
-- `ca-central-1` é reservada aos testes: **não crie nada nela**. Listagens não aceitam restrição por prefixo, e a limpeza depende delas, então o papel enxerga o que existir na região, inclusive as variáveis de ambiente das funções Lambda (`lambda:ListFunctions`) e o nome de todo cluster ECS (`ecs:ListClusters`).
+- `ca-central-1` é reservada aos testes: **não crie nada nela**. Listagens não aceitam restrição por prefixo, e a limpeza depende delas, então o papel enxerga o que existir na região, inclusive as variáveis de ambiente das funções Lambda (`lambda:ListFunctions`) e das task definitions (`ecs:DescribeTaskDefinition`), e o nome de todo cluster, serviço, repositório e alarme.
+- **A região não pode ganhar NAT, gateway nem endpoint de VPC.** O internet gateway que a VPC padrão já tem só atende quem tem IP público. Qualquer outra saída deixaria uma tarefa de teste puxar a imagem e rodar.
+- Quem controla a branch pode pedir uma tarefa, no serviço ou no mínimo da escala. Ela ficaria sem rota e falharia ao puxar a imagem.
+- Duas permissões só aceitam `*`. Desregistrar task definition (`ecs:DeregisterTaskDefinition`) alcançaria uma de fora dos testes. O token de login do ECR (`ecr:GetAuthorizationToken`) vale por 12 horas, mais que a sessão da CI, mas só abre o que a política já permite: os repositórios de teste.
+- No Application Auto Scaling, a mesma ação cria e muda um alvo de escala, e a política não distingue os dois casos. O papel não registra sobre um alvo que tenha outro `Name`, mas poderia mudar os limites de um de fora que não tivesse essa tag. Adotá-lo, não: pela documentação, a tag do registro é só para a criação, e a ação que marca um alvo que já existe é negada. A política também não confere para qual serviço um alvo aponta, nem o que um alarme de teste aciona.
 - O IAM é global: o papel lista todas as roles da conta, com a política de confiança de cada uma, e todas as políticas.
 - Uma regra de teste do EventBridge pode casar com **qualquer evento do barramento padrão da região de teste** e entregá-lo a uma função de teste, que tem saída para a internet. O IAM não distingue regra agendada de regra por padrão de evento. Ao trocar de região, evite `us-east-1`, `us-east-2`, `us-west-2`, `eu-north-1` e `ap-southeast-2`, que recebem eventos globais, de login no console ou cópias do AWS Health.
 - Nos próprios recursos de teste, as negações de leitura e invocação têm volta: uma política de fila libera a leitura a outro principal, e um agendamento ou uma assinatura SNS dispara a função.

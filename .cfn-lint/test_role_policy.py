@@ -16,15 +16,71 @@ ALLOWED = (
     (r".+", r"[^*?]*[:/]tfbox-test-\*"),
     (r"[a-z0-9-]+:(List|Describe)[A-Za-z]+", r".+"),
     (r"iam:GetPolicy(Version)?", r"arn:aws:iam::aws:policy/\*"),
+    # AWS fixes what these two can do, and only its service assumes them.
     (
         r"iam:CreateServiceLinkedRole",
-        rf"arn:aws:iam::{ACCOUNT}:role/aws-service-role/ecs\.amazonaws\.com/AWSServiceRoleForECS\*",
+        rf"arn:aws:iam::{ACCOUNT}:role/aws-service-role/(ecs\.amazonaws\.com/AWSServiceRoleForECS\*"
+        r"|ecs\.application-autoscaling\.amazonaws\.com/AWSServiceRoleForApplicationAutoScaling_ECSService)",
     ),
+    # Neither takes a resource or a condition. The provider deregisters a task
+    # definition to delete it or to replace it.
+    (r"ecs:DeregisterTaskDefinition", r"\*"),
+    # Without the token there is no login in the registry. It opens nothing that the
+    # rest of the policy does not allow.
+    (r"ecr:GetAuthorizationToken", r"\*"),
+)
+# A security group and a scalable target have no name in their ARN, and are
+# confined by the Name tag, as AWS documents it: asked for in the creation, looked
+# at in every later action, and never written again. The key of a condition is not
+# case-sensitive, so aws:TagKeys refuses a tag called "name".
+GIVES_THE_NAME = {
+    "StringLike": {"aws:RequestTag/Name": "tfbox-test-*"},
+    "ForAnyValue:StringEquals": {"aws:TagKeys": "Name"},
+}
+HAS_THE_NAME = {"StringLike": {"aws:ResourceTag/Name": "tfbox-test-*"}}
+# What an Allow may give by tag, as triples of action, resource and the condition
+# that the statement must have.
+ALLOWED_BY_TAG = (
+    (r"ec2:CreateSecurityGroup", r".+:security-group/\*", GIVES_THE_NAME),
+    # AWS also checks the creation against the VPC, without the tags of the request.
+    # This gives nothing by itself: the check against the group is still there.
+    (r"ec2:CreateSecurityGroup", r".+:vpc/\*", {}),
+    # Only as part of the creation. Otherwise it would take over any group.
+    (r"ec2:CreateTags", r".+:security-group/\*", {"StringEquals": {"ec2:CreateAction": "CreateSecurityGroup"}}),
+    # It also changes a target that exists, and no key tells a creation apart: a
+    # target that has a name already is refused.
+    (
+        r"application-autoscaling:RegisterScalableTarget",
+        r".+:scalable-target/\*",
+        GIVES_THE_NAME | {"Null": {"aws:ResourceTag/Name": "true"}},
+    ),
+    # AWS checks the tag of a new target apart, on an asterisk in the place of its id
+    # and without the tags of the request. To IAM, ${*} is that asterisk and not a
+    # wildcard, so this gives no tag to a target that exists.
+    (r"application-autoscaling:TagResource", r".+:scalable-target/\$\{\*\}", {}),
+    # No wildcard, which could include an action that writes tags.
+    (r"(ec2|application-autoscaling):(?!Create|(?i:\w*tag))[A-Za-z]+", r".+", HAS_THE_NAME),
 )
 
 
 def as_list(value):
     return value if isinstance(value, list) else [value]
+
+
+def requires(condition, required):
+    """Whether a condition has all that is required. More operators and keys only narrow it, and more values open it."""
+    return all(
+        as_list(condition.get(operator, {}).get(key)) == [value]
+        for operator, keys in required.items()
+        for key, value in keys.items()
+    )
+
+
+def is_confined(action, arn, condition):
+    return any(re.fullmatch(a, action) and re.fullmatch(r, arn) for a, r in ALLOWED) or any(
+        re.fullmatch(a, action) and re.fullmatch(r, arn) and requires(condition, required)
+        for a, r, required in ALLOWED_BY_TAG
+    )
 
 
 class TestRolePolicies(CloudFormationLintRule):
@@ -48,7 +104,7 @@ class TestRolePolicies(CloudFormationLintRule):
                 # NotAction and NotResource give everything but what they list.
                 pairs = product(as_list(statement.get("Action", "*")), as_list(statement.get("Resource", "*")))
                 for action, arn in pairs:
-                    if not any(re.fullmatch(a, action) and re.fullmatch(r, arn) for a, r in ALLOWED):
+                    if not is_confined(action, arn, statement.get("Condition", {})):
                         message = f"{statement['Sid']} allows {action} on {arn}, which is not only of the tests"
                         matches.append(RuleMatch([*path, "Statement", index], message))
         return matches
@@ -60,7 +116,9 @@ class TestRolePolicies(CloudFormationLintRule):
         if not isinstance(node, dict):
             return node
         if "Fn::Sub" in node:
-            return node["Fn::Sub"].replace("${AWS::Partition}", "aws").replace("${AWS::AccountId}", ACCOUNT)
+            text = node["Fn::Sub"].replace("${AWS::Partition}", "aws").replace("${AWS::AccountId}", ACCOUNT)
+            # What CloudFormation leaves for IAM to read.
+            return text.replace("${!", "${")
         if "Ref" in node:
             policy = cfn.get_resources("AWS::IAM::ManagedPolicy")[node["Ref"]]
             return f"arn:aws:iam::{ACCOUNT}:policy/{policy['Properties']['ManagedPolicyName']}"

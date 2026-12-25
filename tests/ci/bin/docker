@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""The Docker CLI, over a machine and an ECR repository kept in the JSON file $FAKE_DOCKER.
+
+It only knows the calls and the options below, and any other one fails. Like the
+real one, it:
+- finds the daemon through the context in use, which it does not see when another
+  configuration directory is given;
+- keeps the password in the keychain of the machine when the configuration
+  directory has no registry yet;
+- leaves the image out of the machine when another builder is in use, unless told
+  to load it;
+- is refused by ECR when it sends a tag that is already there, or logs in with
+  another password than $FAKE_ECR_PASSWORD.
+
+The keys of the file are:
+- built and sent: the images of the machine and of the repository, and how each
+  one was built;
+- logins: how many there were;
+- keychain: passwords left on the machine;
+- broken: commands that always fail;
+- interrupted: commands in the middle of which whoever called them is terminated.
+"""
+
+import argparse
+import json
+import os
+import signal
+import sys
+import time
+from pathlib import Path
+
+DAEMON = "unix:///home/user/.docker/run/docker.sock"
+
+parser = argparse.ArgumentParser(prog="docker", allow_abbrev=False)
+parser.add_argument("--config")
+parser.add_argument("--host")
+commands = parser.add_subparsers(dest="command", required=True)
+command = commands.add_parser("build", allow_abbrev=False)
+for option in ("--platform", "--file", "--tag", "--provenance", "--sbom"):
+    command.add_argument(option, required=True)
+command.add_argument("--build-arg", action="append", default=[])
+command.add_argument("--pull", action="store_true")
+command.add_argument("--load", action="store_true")
+command.add_argument("directory")
+command = commands.add_parser("context", allow_abbrev=False)
+command.add_argument("action", choices=["inspect"])
+command.add_argument("--format", choices=["{{.Endpoints.docker.Host}}"], required=True)
+command = commands.add_parser("login", allow_abbrev=False)
+command.add_argument("--username", choices=["AWS"], required=True)
+command.add_argument("--password-stdin", action="store_true", required=True)
+command.add_argument("registry")
+command = commands.add_parser("manifest", allow_abbrev=False)
+command.add_argument("action", choices=["inspect"])
+command.add_argument("image")
+command = commands.add_parser("push", allow_abbrev=False)
+command.add_argument("--quiet", action="store_true")
+command.add_argument("image")
+call = parser.parse_args()
+
+path = Path(os.environ["FAKE_DOCKER"])
+machine = json.loads(path.read_text())
+built, sent = machine.setdefault("built", {}), machine.setdefault("sent", {})
+
+
+def save():
+    path.write_text(json.dumps({key: value for key, value in machine.items() if value}, sort_keys=True))
+
+
+def credentials():
+    file = Path(call.config or "/missing", "config.json")
+    return json.loads(file.read_text())["auths"] if file.exists() else {}
+
+
+if call.command in machine.get("interrupted", []):
+    os.kill(os.getppid(), signal.SIGTERM)
+    time.sleep(10)
+if call.command in machine.get("broken", []):
+    sys.exit(f"ERROR: broken {call.command}")
+if call.config and call.command in ("login", "push") and call.host != DAEMON:
+    sys.exit("Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?")
+
+if call.command == "context":
+    print(DAEMON)
+elif call.command == "build":
+    if not Path(call.file).is_file() or not Path(call.directory).is_dir():
+        sys.exit("ERROR: failed to read dockerfile")
+    print("#1 [internal] load build definition from Dockerfile")
+    if call.load or "BUILDX_BUILDER" not in os.environ:
+        built[call.tag] = {
+            "args": call.build_arg,
+            "attestations": [name for name in ("provenance", "sbom") if getattr(call, name) != "false"],
+            "base image": "of the registry" if call.pull else "of the machine",
+            "platform": call.platform,
+        }
+elif call.command == "login":
+    password = sys.stdin.read()
+    if password != os.environ["FAKE_ECR_PASSWORD"]:
+        sys.exit("Error response from daemon: login attempt failed with status: 400 Bad Request")
+    if credentials():
+        Path(call.config, "config.json").write_text(json.dumps({"auths": {call.registry: {"auth": password}}}))
+    else:
+        machine.setdefault("keychain", []).append(password)
+    machine["logins"] = machine.get("logins", 0) + 1
+    print("Login Succeeded")
+elif not credentials().get(call.image.split("/")[0]):
+    sys.exit("no basic auth credentials")
+elif call.command == "manifest":
+    if call.image not in sent:
+        sys.exit(f"no such manifest: {call.image}")
+    print("{}")
+elif call.image not in built:
+    sys.exit(f"An image does not exist locally with the tag: {call.image}")
+elif call.image in sent:
+    sys.exit("tag invalid: The image tag already exists and cannot be changed because the repository is immutable.")
+else:
+    sent[call.image] = built[call.image]
+    print(call.image)
+save()
