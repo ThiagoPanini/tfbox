@@ -402,6 +402,9 @@ for operation in run-task start-task execute-command; do
   expect fails "(AccessDenied)" ci/session aws ecs "$operation" --cluster tfbox-test-7-a
 done
 
+new_case "region that is not the one of the tests"
+AWS_REGION=us-east-1 expect fails "(AccessDenied)" ci/session aws ecs list-clusters
+
 new_case "secret that is not there"
 AWS_TEST_ROLE_ARN='' expect fails "AWS_TEST_ROLE_ARN is not the ARN of a role" ci/session echo ran
 
@@ -692,6 +695,98 @@ new_case "sweep outside the CI"
 echo '{"queues": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
 GITHUB_ACTIONS='' expect fails "only the CI" "${sweep[@]}"
 expect_account '{"queues": ["tfbox-test-7-a"]}'
+
+# --- fake AWS CLI ---
+
+group_of_the_tests='{"security_groups": {"sg-1": {"Name": "tfbox-test-7-a"}}}'
+other_group='{"security_groups": {"sg-1": {"Name": "shop"}}}'
+
+# The cases above only prove something if the fake obeys the policies as IAM does.
+# These run it on a copy of a throwaway template, with a second policy that
+# confines security groups by tag, and start with a group of the tests.
+new_policy_case() {
+  new_case "$1"
+  export FAKE_AWS_TEMPLATE=$repo/test-role.yaml
+  cp tests/test-role/template.yaml "$FAKE_AWS_TEMPLATE"
+  echo "$group_of_the_tests" >"$FAKE_AWS"
+}
+
+# Puts a condition in the place of the one that asks for the tag of a group that
+# is changed, or adds a Deny of every change with it.
+change_only_if() {
+  sed -i "/Sid: ChangeSecurityGroups$/,/^ *aws:/{s/^\( *\)StringLike:/\1$1:/;s|^\( *\)aws:ResourceTag.*|\1$2|}" "$FAKE_AWS_TEMPLATE"
+}
+never_change_if() {
+  sed -i "s|^\( *\)- Sid: ChangeSecurityGroups$|\1- Sid: DenyChanges\n\1  Effect: Deny\n\1  Action: ec2:DeleteSecurityGroup\n\1  Resource: \"*\"\n\1  Condition:\n\1    $1:\n\1      $2\n&|" "$FAKE_AWS_TEMPLATE"
+}
+
+create_group=(ci/session aws ec2 create-security-group --group-name tfbox-test-7-a --description test --vpc-id vpc-1 --tag-specifications)
+tagged='ResourceType=security-group,Tags=[{Key=Name,Value=tfbox-test-7-a}]'
+delete_group=(ci/session aws ec2 delete-security-group --group-id sg-1)
+denied="(AccessDenied) when calling the"
+
+new_policy_case "group created with the tag of the tests"
+echo '{}' >"$FAKE_AWS"
+expect passes '"GroupId": "sg-1"' "${create_group[@]}" "$tagged"
+expect_account "$group_of_the_tests"
+
+new_policy_case "group created without the tag of the tests"
+echo '{}' >"$FAKE_AWS"
+for tags in "" "${tagged/tfbox-test-7-a/shop}" "${tagged/Name/Owner}" "${tagged/Name/name}"; do
+  expect fails "$denied CreateSecurityGroup operation: not authorized to perform: ec2:CreateSecurityGroup" "${create_group[@]}" "$tags"
+done
+expect_account '{}'
+
+new_policy_case "group created in a VPC that the policy leaves out"
+sed -i 's|:vpc/\*|:vpc/vpc-2|' "$FAKE_AWS_TEMPLATE"
+expect fails "ec2:CreateSecurityGroup on arn:aws:ec2:ca-central-1:123456789012:vpc/vpc-1" "${create_group[@]}" "$tagged"
+
+new_policy_case "group created with a tag that the policy does not let write"
+sed -i 's|ec2:CreateAction: .*|ec2:CreateAction: CreateVpc|' "$FAKE_AWS_TEMPLATE"
+expect fails "not authorized to perform: ec2:CreateTags" "${create_group[@]}" "$tagged"
+
+new_policy_case "group with the tag of the tests"
+expect passes "" "${delete_group[@]}"
+expect_account '{}'
+
+new_policy_case "group without the tag of the tests"
+for account in '{"security_groups": {"sg-1": {}}}' "$other_group"; do
+  echo "$account" >"$FAKE_AWS"
+  expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
+  expect fails "$denied CreateTags" ci/session aws ec2 create-tags --resources sg-1 --tags Key=Name,Value=tfbox-test-7-a
+  expect_account "$account"
+done
+
+new_policy_case "policy that the role does not have"
+sed -i '/- !Ref TestRoleTagPolicy/d' "$FAKE_AWS_TEMPLATE"
+expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
+
+new_policy_case "Allow with a condition that the fake does not know"
+change_only_if StringLike 'ec2:Vpc: "*"'
+expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
+
+new_policy_case "Allow with an operator that the fake does not know"
+change_only_if StringLikeIfExists 'aws:ResourceTag/Name: tfbox-test-*'
+expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
+
+new_policy_case "Deny with a condition that the fake does not know"
+never_change_if StringEquals 'ec2:Vpc: vpc-2'
+expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
+
+new_policy_case "Allow of what has no name yet"
+change_only_if '"Null"' 'aws:ResourceTag/Name: "true"'
+expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
+echo '{"security_groups": {"sg-1": {}}}' >"$FAKE_AWS"
+expect passes "" "${delete_group[@]}"
+
+new_policy_case "Deny by tag"
+change_only_if StringLike 'aws:ResourceTag/Name: "*"'
+never_change_if StringNotLike 'aws:ResourceTag/Name: tfbox-test-*'
+expect passes "" "${delete_group[@]}"
+echo "$other_group" >"$FAKE_AWS"
+expect fails "$denied DeleteSecurityGroup" "${delete_group[@]}"
+
+unset FAKE_AWS_TEMPLATE
 
 # --- workflows ---
 
