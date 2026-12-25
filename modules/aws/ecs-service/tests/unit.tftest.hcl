@@ -787,6 +787,8 @@ run "gives_the_container_more_time_to_end" {
   }
 }
 
+# Out of the real apply by exclusion: the paths are only used while the disk is read-only, and ECS Exec
+# in `complete` needs one that can be written to. The same goes for the next run.
 run "mounts_the_writable_paths_always_in_the_same_order" {
   command = plan
 
@@ -1602,7 +1604,7 @@ run "rejects_a_fraction_of_images_to_keep" {
   expect_failures = [var.build]
 }
 
-run "rejects_a_key_alias_in_place_of_the_arn_of_the_key" {
+run "rejects_an_alias_of_the_key_of_the_repository" {
   command = plan
 
   variables {
@@ -1914,7 +1916,7 @@ run "rejects_a_retention_cloudwatch_does_not_offer" {
   expect_failures = [var.log_retention_in_days]
 }
 
-run "rejects_a_key_alias_in_place_of_its_arn" {
+run "rejects_an_alias_of_the_key_of_the_logs" {
   command = plan
 
   variables {

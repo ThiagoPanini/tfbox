@@ -47,33 +47,49 @@ module "service" {
     start_period = 15
   }
 
-  # A terminal in the container needs a disk that can be written to.
+  # A terminal in the container needs a disk that can be written to and an image with a shell. This
+  # one has none, so ECS Exec is only turned on here, and opens nothing.
   enable_execute_command   = true
   readonly_root_filesystem = false
 
   log_retention_in_days = 7
 
-  # The tasks only talk to the VPC. A service with tasks needs rules that let them reach the image.
+  # Enough for the tasks to start in a VPC with endpoints: ECR, CloudWatch and SSM answer inside the
+  # VPC, and S3, where the layers of the image are, on addresses of its own.
   security_group = {
     vpc_id = data.aws_vpc.default.id
 
     egress_rules = {
-      https = {
-        description = "HTTPS to the VPC"
+      vpc = {
+        description = "HTTPS to the endpoints of the VPC"
         ip_protocol = "tcp"
         from_port   = 443
         to_port     = 443
         cidr_ipv4   = data.aws_vpc.default.cidr_block
       }
+      s3 = {
+        description    = "HTTPS to S3"
+        ip_protocol    = "tcp"
+        from_port      = 443
+        to_port        = 443
+        prefix_list_id = data.aws_prefix_list.s3.id
+      }
     }
 
     ingress_rules = {
-      http = {
-        description = "HTTP from the VPC"
+      clients = {
+        description                  = "HTTP from the clients of the service"
+        ip_protocol                  = "tcp"
+        from_port                    = 8080
+        to_port                      = 8080
+        referenced_security_group_id = aws_security_group.clients.id
+      }
+      private_ipv6 = {
+        description = "HTTP from private IPv6 networks"
         ip_protocol = "tcp"
         from_port   = 8080
         to_port     = 8080
-        cidr_ipv4   = data.aws_vpc.default.cidr_block
+        cidr_ipv6   = "fd00::/8"
       }
     }
   }
@@ -118,6 +134,21 @@ data "aws_subnets" "default" {
   filter {
     name   = "vpc-id"
     values = [data.aws_vpc.default.id]
+  }
+}
+
+data "aws_prefix_list" "s3" {
+  name = "com.amazonaws.${data.aws_region.current.region}.s3"
+}
+
+# For whatever calls the service. It has no rule of its own.
+resource "aws_security_group" "clients" {
+  name        = "${var.name_prefix}complete-clients"
+  description = "Clients of the service ${var.name_prefix}complete"
+  vpc_id      = data.aws_vpc.default.id
+
+  tags = {
+    Name = "${var.name_prefix}complete-clients"
   }
 }
 
