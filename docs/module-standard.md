@@ -40,7 +40,7 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
 7. **Nada é gravado entre os arquivos de quem chama.** O módulo pode ler arquivos de quem o chama. Um artefato de que o módulo precisa só pode ser gravado em `.terraform`, no diretório raiz de quem chama ou no do próprio módulo. Shell só é permitido para construir o artefato que o recurso principal exige, quando não há caminho declarativo, e numa lista fechada de módulos, cada um com decisão registrada: `lambda-layer` ([ADR-0004](adr/0004-local-build-in-lambda-layer.md)) e `ecs-service` ([ADR-0006](adr/0006-image-build-in-ecs-service.md)). Neles usa-se `terraform_data`, o comentário de abertura documenta o que a máquina precisa ter e o segundo `plan` do [apply real](#apply-real) prova a idempotência.
    O shell é cobrado por `check:standard`. Os providers que gravam arquivos ou executam comandos (`local`, `null`, `external`) não estão disponíveis, o que é cobrado por `check:unit`. O resto, por revisão.
 
-8. **Nome e tags passam sem transformação.** A convenção de nomes é de quem consome. Só se acrescenta o sufixo que a AWS exige, como `.fifo`. Todo nome que o módulo deriva começa com o nome do recurso principal (`<nome>-trigger`, nunca `trigger-<nome>`), e o teste unitário confere isso, comparando o nome inteiro ou, no mínimo, com `startswith`: o [papel de teste](aws-test-role.md#regras-para-exemplos-e-testes) nega o que foge do prefixo.
+8. **Nome e tags passam sem transformação.** A convenção de nomes é de quem consome. Só se acrescenta o sufixo que a AWS exige, como `.fifo`. Todo nome que o módulo deriva começa com o nome do recurso principal (`<nome>-trigger`, nunca `trigger-<nome>`), e o teste unitário confere isso, comparando o nome inteiro ou, no mínimo, com `startswith`: o [papel de teste](aws-test-role.md#regras-para-exemplos-e-testes) nega o que foge do prefixo. A ressalva é o log group, que leva o prefixo do serviço da AWS antes do nome, como `/aws/lambda/<nome>` e `/ecs/<nome>`: é o nome que a própria AWS usa.
    Cobrado por revisão.
 
 9. **Interface descrita e testada.** Toda variável e todo output têm descrição, e toda variável tem tipo. Cada bloco `validation` tem um `run` próprio que espera a falha dele (`expect_failures`).
@@ -67,6 +67,15 @@ O que `modules/aws/sqs-queue` resolve e nenhum check cobra:
 `tests/unit.tftest.hcl` leva `mock_provider "aws" {}` e `command = plan` em todo `run`. Roda sem credencial, cobre a lógica condicional e cada validação, e confere o comportamento pela interface do módulo. No `plan`, ARN e URL ainda são desconhecidos: para conferi-los, use `override_during = plan`. Um `run` que planeja um exemplo só é simulado se o `versions.tf` do exemplo declara o provider.
 
 Nenhum outro arquivo `.tftest.hcl` é aceito, porque o gate não o executaria. O que só a AWS sabe responder é provado pelos exemplos, no [apply real](#apply-real). Por isso o `complete` usa toda opção que cria um recurso ou que a AWS pode recusar.
+
+Uma opção pode ficar fora do apply real por quatro motivos, e só por eles:
+
+- **Tempo**: estoura o orçamento do [ADR-0001](adr/0001-real-apply-only-in-ci.md).
+- **Custo**: exige um recurso caro.
+- **Fronteira de segurança**: o papel de teste a nega de propósito, ou ela iniciaria um contêiner, que os testes nunca rodam.
+- **Exclusão**: não combina com outra que o `complete` usa, nem cabe no `basic`.
+
+Toda opção nessa condição tem teste unitário, com o motivo num comentário acima dele. O registro fica só ali: nada disso aparece no comentário de abertura, nas descrições de variáveis nem na Wiki. Tudo isso é conferido por revisão.
 
 ## Apply real
 
