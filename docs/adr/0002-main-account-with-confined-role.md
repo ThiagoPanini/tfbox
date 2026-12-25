@@ -8,8 +8,8 @@ O apply real cria e destrói recursos de verdade, e os que não são de teste pr
 
 Os testes usam a conta principal, e o confinamento está na política do papel de teste:
 
-- ele só age sobre recursos com o prefixo `tfbox-test-`, nos serviços que os módulos cobrem;
-- ele só cria roles que levam um permissions boundary, para não conseguir criar uma mais poderosa que ele, com a exceção registrada em ["Reaberturas"](#reaberturas);
+- ele só age sobre recursos com o prefixo `tfbox-test-`, no nome ou na tag `Name`, nos serviços que os módulos cobrem;
+- ele só cria roles que levam um permissions boundary, para não conseguir criar uma mais poderosa que ele, com as exceções registradas em ["Reaberturas"](#reaberturas);
 - ele só age na região `ca-central-1`, reservada aos testes: nada além deles é criado nela. As listagens da AWS e o barramento padrão do EventBridge não aceitam restrição por prefixo, e a região reservada limita o que o papel enxerga.
 
 ## Consequências
@@ -22,3 +22,4 @@ Os testes usam a conta principal, e o confinamento está na política do papel d
 ## Reaberturas
 
 - **2026-12-24, por causa do ECS: mantida.** Clusters não executam código e aceitam confinamento por prefixo. O papel também pode criar a service-linked role do ECS, a única role sem o permissions boundary: a AWS fixa as permissões dela, e só o ECS a assume. Um módulo que execute contêiner exige reabrir de novo.
+- **2026-12-25, por causa do `ecs-service`: mantida, com a garantia mudando de natureza.** Antes, o IAM impedia o papel de executar contêiner. Agora ele cria serviços, e o IAM não limita quantas tarefas um serviço pede. O que garante que nenhum contêiner de teste rode é que os exemplos pedem zero tarefas e que uma tarefa não teria rota para a internet, de onde vem a imagem: o papel nega serviço com IP público e não cria rota, gateway, NAT nem endpoint. Rodar task avulsa e abrir sessão em contêiner continuam negados. Security groups e alvos de escala não têm nome no ARN, e passam a ser confinados pela tag `Name`. O papel também pode criar a service-linked role do Application Auto Scaling para o ECS, a segunda sem o permissions boundary, pela mesma razão da primeira. Um módulo que precise de uma tarefa rodando exige reabrir de novo.
