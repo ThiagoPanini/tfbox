@@ -964,6 +964,69 @@ run "tracks_a_single_target_with_its_own_cooldowns" {
   }
 }
 
+# Out of the real apply for being a security boundary: it takes a minimum of one task, and the tests
+# never run a container.
+run "keeps_the_messages_waiting_per_task_at_the_target" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 1
+      max_capacity = 10
+      cpu_target   = 60
+      queue        = { name = "jobs", backlog_per_task = 100 }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_appautoscaling_policy.queue[0].name == "orders-queue" &&
+      aws_appautoscaling_policy.queue[0].policy_type == "TargetTrackingScaling" &&
+      aws_appautoscaling_policy.queue[0].service_namespace == "ecs" &&
+      aws_appautoscaling_policy.queue[0].scalable_dimension == "ecs:service:DesiredCount" &&
+      aws_appautoscaling_policy.queue[0].resource_id == "service/main/orders" &&
+      one(aws_appautoscaling_policy.queue[0].target_tracking_scaling_policy_configuration).target_value == 100 &&
+      one(aws_appautoscaling_policy.queue[0].target_tracking_scaling_policy_configuration).scale_in_cooldown == 300 &&
+      one(aws_appautoscaling_policy.queue[0].target_tracking_scaling_policy_configuration).scale_out_cooldown == 60
+    )
+    error_message = "The policy must track the given number of messages per task, and be named after the service."
+  }
+
+  # The task count of AWS/ECS, because the one of Container Insights only exists in a cluster that turns it on.
+  assert {
+    condition = {
+      for query in one(one(aws_appautoscaling_policy.queue[0].target_tracking_scaling_policy_configuration).customized_metric_specification).metrics :
+      query.id => try(
+        "${one(one(query.metric_stat).metric).namespace} ${one(one(query.metric_stat).metric).metric_name}, ${one(query.metric_stat).stat}, ${join(" ", sort([for dimension in one(one(query.metric_stat).metric).dimensions : "${dimension.name}=${dimension.value}"]))}",
+        query.expression
+      )
+      } == {
+      visible = "AWS/SQS ApproximateNumberOfMessagesVisible, Sum, QueueName=jobs"
+      tasks   = "AWS/ECS LiveTaskCount, Average, ClusterName=main ServiceName=orders"
+      backlog = "visible / tasks"
+    }
+    error_message = "The metric must be the messages that wait in the queue divided by the tasks of this service."
+  }
+
+  assert {
+    condition = {
+      for query in one(one(aws_appautoscaling_policy.queue[0].target_tracking_scaling_policy_configuration).customized_metric_specification).metrics :
+      query.id => query.return_data
+    } == { visible = false, tasks = false, backlog = true }
+    error_message = "The policy must track the division, and nothing else."
+  }
+
+  assert {
+    condition = (
+      keys(aws_appautoscaling_policy.utilization) == ["cpu"] &&
+      length(aws_appautoscaling_policy.queue_steps) == 0 &&
+      length(aws_cloudwatch_metric_alarm.queue_out) == 0 &&
+      length(aws_cloudwatch_metric_alarm.queue_in) == 0
+    )
+    error_message = "It must work along with the CPU target, and without the alarms of the steps."
+  }
+}
+
 run "adds_tasks_in_steps_as_the_queue_grows" {
   command = plan
 
@@ -1971,6 +2034,48 @@ run "rejects_a_memory_target_of_zero" {
   expect_failures = [var.autoscaling]
 }
 
+run "rejects_a_queue_with_a_minimum_of_no_tasks" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 2
+      queue        = { name = "jobs", backlog_per_task = 100 }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_queue_url_in_place_of_its_name" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 1
+      max_capacity = 2
+      queue        = { name = "https://sqs.ca-central-1.amazonaws.com/123456789012/jobs", backlog_per_task = 100 }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_backlog_of_no_messages" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 1
+      max_capacity = 2
+      queue        = { name = "jobs", backlog_per_task = 0 }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
 run "rejects_queue_steps_along_with_another_target" {
   command = plan
 
@@ -1979,6 +2084,21 @@ run "rejects_queue_steps_along_with_another_target" {
       min_capacity = 0
       max_capacity = 2
       cpu_target   = 60
+      queue_steps  = { name = "jobs", scale_out = [{ messages = 1, add = 1 }] }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_queue_steps_along_with_queue" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 1
+      max_capacity = 2
+      queue        = { name = "jobs", backlog_per_task = 100 }
       queue_steps  = { name = "jobs", scale_out = [{ messages = 1, add = 1 }] }
     }
   }

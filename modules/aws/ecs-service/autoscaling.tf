@@ -1,9 +1,12 @@
 locals {
+  cluster_name = split("/", var.cluster_arn)[1]
+
   utilization = var.autoscaling == null ? {} : {
     cpu    = { metric = "ECSServiceAverageCPUUtilization", target = var.autoscaling.cpu_target }
     memory = { metric = "ECSServiceAverageMemoryUtilization", target = var.autoscaling.memory_target }
   }
 
+  queue       = var.autoscaling == null ? null : var.autoscaling.queue
   queue_steps = var.autoscaling == null ? null : var.autoscaling.queue_steps
 
   # AWS reads the bounds of a step as a distance from the threshold of the alarm.
@@ -32,7 +35,7 @@ resource "aws_appautoscaling_target" "this" {
 
   service_namespace  = "ecs"
   scalable_dimension = "ecs:service:DesiredCount"
-  resource_id        = "service/${split("/", var.cluster_arn)[1]}/${aws_ecs_service.autoscaled[0].name}"
+  resource_id        = "service/${local.cluster_name}/${aws_ecs_service.autoscaled[0].name}"
 
   min_capacity = var.autoscaling.min_capacity
   max_capacity = var.autoscaling.max_capacity
@@ -61,6 +64,80 @@ resource "aws_appautoscaling_policy" "utilization" {
 
     predefined_metric_specification {
       predefined_metric_type = each.value.metric
+    }
+  }
+
+  lifecycle {
+    replace_triggered_by = [aws_appautoscaling_target.this[0].id]
+  }
+}
+
+resource "aws_appautoscaling_policy" "queue" {
+  count = local.queue == null ? 0 : 1
+
+  name        = "${var.name}-queue"
+  policy_type = "TargetTrackingScaling"
+
+  service_namespace  = aws_appautoscaling_target.this[0].service_namespace
+  scalable_dimension = aws_appautoscaling_target.this[0].scalable_dimension
+  resource_id        = aws_appautoscaling_target.this[0].resource_id
+
+  target_tracking_scaling_policy_configuration {
+    target_value       = local.queue.backlog_per_task
+    scale_in_cooldown  = var.autoscaling.scale_in_cooldown
+    scale_out_cooldown = var.autoscaling.scale_out_cooldown
+
+    customized_metric_specification {
+      metrics {
+        id          = "visible"
+        return_data = false
+
+        metric_stat {
+          stat = "Sum"
+
+          metric {
+            namespace   = "AWS/SQS"
+            metric_name = "ApproximateNumberOfMessagesVisible"
+
+            dimensions {
+              name  = "QueueName"
+              value = local.queue.name
+            }
+          }
+        }
+      }
+
+      # Not the RunningTaskCount of the AWS example: it only exists in a cluster with Container
+      # Insights, and without it the policy is accepted and never scales.
+      metrics {
+        id          = "tasks"
+        return_data = false
+
+        metric_stat {
+          stat = "Average"
+
+          metric {
+            namespace   = "AWS/ECS"
+            metric_name = "LiveTaskCount"
+
+            dimensions {
+              name  = "ClusterName"
+              value = local.cluster_name
+            }
+
+            dimensions {
+              name  = "ServiceName"
+              value = var.name
+            }
+          }
+        }
+      }
+
+      metrics {
+        id          = "backlog"
+        expression  = "visible / tasks"
+        return_data = true
+      }
     }
   }
 

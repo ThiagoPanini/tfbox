@@ -40,11 +40,13 @@
  * scaling of an ECS service in an account creates a service-linked role, and
  * whoever applies it needs permission for `iam:CreateServiceLinkedRole`.
  *
- * `queue_steps` follows the size of an SQS queue, and lets a worker have no tasks
- * while the queue is empty. It takes a few minutes to start one when a message
- * arrives, or up to 15 when the queue went unused for more than six hours. A task
- * can be stopped in the middle of a message, which goes back to the queue. The use
- * of CPU and memory only scales a service that already has tasks.
+ * A worker can follow the size of an SQS queue in one of two ways. `queue` keeps
+ * the messages that wait for each task at a target, and never goes below one task.
+ * `queue_steps` lets the worker have no tasks while the queue is empty, and takes a
+ * few minutes to start one when a message arrives, or up to 15 when the queue went
+ * unused for more than six hours. In both, a task can be stopped in the middle of a
+ * message, which goes back to the queue. The use of CPU and memory only scales a
+ * service that already has tasks.
  *
  * Turning the scaling on or off changes the address of the service inside the
  * module, and Terraform would destroy the service and create another. To keep a

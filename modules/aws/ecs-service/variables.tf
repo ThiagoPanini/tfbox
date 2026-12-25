@@ -509,19 +509,22 @@ variable "security_group" {
 
 variable "autoscaling" {
   description = <<-EOT
-    Scales the number of tasks between a minimum and a maximum, or null to keep `desired_count`. It follows the use of CPU and memory, or the size of an SQS queue. It needs at least one of `cpu_target`, `memory_target` and `queue_steps`. With both CPU and memory, tasks are added when either one asks for it, and removed only when both allow it.
+    Scales the number of tasks between a minimum and a maximum, or null to keep `desired_count`. It needs at least one target: `cpu_target`, `memory_target`, `queue` or `queue_steps`. With more than one, tasks are added when any of them asks for it, and removed only when all of them allow it.
 
-    - `min_capacity`: lowest number of tasks, of 0 or more. A new service starts with it. With 0, only `queue_steps` starts a task again in a service that got to none, because without tasks there is no use to measure.
+    - `min_capacity`: lowest number of tasks, of 0 or more. A new service starts with it. With 0, only `queue_steps` starts a task again in a service that got to none, because the other targets measure its running tasks.
     - `max_capacity`: highest number of tasks, of 1 or more.
     - `cpu_target`: average CPU use to keep, as a percentage of `cpu`, from 1 to 100.
     - `memory_target`: average memory use to keep, as a percentage of `memory`, from 1 to 100.
-    - `queue_steps`: adds tasks in steps as a queue grows, and removes them when it is empty. It excludes the other targets, and is the one that lets a worker have no tasks while there is no work. Starting again takes a few minutes, or up to 15 if the queue went unused for more than six hours, because SQS stops measuring it.
+    - `queue`: keeps the number of messages that wait in an SQS queue for each task, which is what AWS recommends for most workers. It always pays for at least one task: it needs a `min_capacity` of 1 or more.
+      - `name`: name of the queue, in the account and region of the service.
+      - `backlog_per_task`: messages that can wait for each task, above 0. Divide the wait that is acceptable by the time a task takes with one message: 10 seconds by 0.1 second is 100.
+    - `queue_steps`: adds tasks in steps as an SQS queue grows, and removes them when it is empty. It excludes the other targets, and is the one that lets a worker have no tasks while there is no work. Starting again takes a few minutes, or up to 15 if the queue went unused for more than six hours, because SQS stops measuring it.
       - `name`: name of the queue, in the account and region of the service.
       - `scale_out`: steps in ascending order of `messages`. When the messages that wait reach `messages`, the service gets `add` tasks, and gets them again after each `scale_out_cooldown` while the queue stays there. With a minimum of 0, a queue that never reaches the first step is never consumed.
     - `scale_in_cooldown`: seconds to wait after removing tasks before removing more. Defaults to 300.
     - `scale_out_cooldown`: seconds to wait after adding tasks before adding more. Defaults to 60.
 
-    With `queue_steps`, tasks are removed one at a time, once the queue has been empty for five minutes in a row, counting the messages in progress. A task can still be stopped in the middle of a message that has just arrived, and the message goes back to the queue. `stop_timeout` gives the task more time to finish.
+    With `queue_steps`, tasks are removed one at a time, once the queue has been empty for five minutes in a row, counting the messages in progress. With `queue`, they are removed as the backlog falls, even with messages in progress. Either way, a task can be stopped in the middle of a message, which goes back to the queue. `stop_timeout` gives the task more time to finish.
 
     Turning the scaling on or off recreates a service that already exists, unless there is a `moved` block next to the call of the module. This one turns the scaling on. To turn it off, swap the two addresses:
 
@@ -539,6 +542,10 @@ variable "autoscaling" {
     max_capacity  = number
     cpu_target    = optional(number)
     memory_target = optional(number)
+    queue = optional(object({
+      name             = string
+      backlog_per_task = number
+    }))
     queue_steps = optional(object({
       name      = string
       scale_out = list(object({ messages = number, add = number }))
@@ -564,8 +571,8 @@ variable "autoscaling" {
   }
 
   validation {
-    condition     = var.autoscaling == null ? true : var.autoscaling.cpu_target != null || var.autoscaling.memory_target != null || var.autoscaling.queue_steps != null
-    error_message = "autoscaling must have cpu_target, memory_target or queue_steps."
+    condition     = var.autoscaling == null ? true : var.autoscaling.cpu_target != null || var.autoscaling.memory_target != null || var.autoscaling.queue != null || var.autoscaling.queue_steps != null
+    error_message = "autoscaling must have cpu_target, memory_target, queue or queue_steps."
   }
 
   validation {
@@ -579,8 +586,23 @@ variable "autoscaling" {
   }
 
   validation {
-    condition     = try(var.autoscaling.queue_steps == null || (var.autoscaling.cpu_target == null && var.autoscaling.memory_target == null), true)
-    error_message = "autoscaling.queue_steps must be the only target: cpu_target and memory_target could remove tasks while the queue still has messages."
+    condition     = try(var.autoscaling.queue == null || var.autoscaling.min_capacity >= 1, true)
+    error_message = "autoscaling.min_capacity must be at least 1 with queue: the backlog is divided by the running tasks, so a service without any would never start one again. queue_steps works with 0."
+  }
+
+  validation {
+    condition     = try(length(regexall("^[0-9A-Za-z_-]+(\\.fifo)?$", var.autoscaling.queue.name)) == 1, true)
+    error_message = "autoscaling.queue.name must be the name of an SQS queue, and not its URL or ARN."
+  }
+
+  validation {
+    condition     = try(var.autoscaling.queue.backlog_per_task > 0, true)
+    error_message = "autoscaling.queue.backlog_per_task must be above 0."
+  }
+
+  validation {
+    condition     = try(var.autoscaling.queue_steps == null || (var.autoscaling.cpu_target == null && var.autoscaling.memory_target == null && var.autoscaling.queue == null), true)
+    error_message = "autoscaling.queue_steps must be the only target: cpu_target, memory_target and queue could remove tasks while the queue still has messages."
   }
 
   validation {
