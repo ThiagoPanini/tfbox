@@ -121,7 +121,9 @@ sed -i 's/">= 6.0"/">= 6.0, < 7.0"/' "$copy/versions.tf"
 defect old-provider standard 'versions.tf: aws must be ">= 6.0"'
 sed -i 's/">= 6.0"/">= 5.50"/' "$copy/versions.tf"
 
-defect shell standard 'main.tf: shell is only allowed in'
+# The message carries the whole list, so a module only joins it by changing this
+# case too.
+defect shell standard 'main.tf: shell is only allowed in modules/aws/ecs-service, modules/aws/lambda-layer (rule 7)'
 cat >>"$copy/main.tf" <<'TF'
 
 resource "terraform_data" "this" {
