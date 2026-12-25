@@ -1577,6 +1577,17 @@ run "rejects_a_directory_without_the_dockerfile" {
   expect_failures = [var.build]
 }
 
+run "rejects_a_build_argument_without_a_value" {
+  command = plan
+
+  variables {
+    image = null
+    build = { source_dir = "tests/source", args = { VERSION = null } }
+  }
+
+  expect_failures = [var.build]
+}
+
 run "rejects_a_fraction_of_images_to_keep" {
   command = plan
 

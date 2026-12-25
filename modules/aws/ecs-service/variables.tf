@@ -95,6 +95,7 @@ variable "build" {
     dockerfile = optional(string, "Dockerfile")
     exclude_patterns = optional(list(string), [
       "**/.env*",
+      "**/.git",
       "**/.git/**",
       "**/.gitignore",
       "**/.DS_Store",
@@ -115,6 +116,11 @@ variable "build" {
   validation {
     condition     = var.build == null ? true : length(fileset(var.build.source_dir, var.build.dockerfile)) == 1
     error_message = "build.source_dir must be a directory that has the file of build.dockerfile, \"Dockerfile\" by default. A path relative to the calling module starts with path.module."
+  }
+
+  validation {
+    condition     = var.build == null ? true : alltrue([for value in values(var.build.args) : value != null])
+    error_message = "build.args[*] must have a value, which may be an empty string."
   }
 
   validation {
