@@ -4,7 +4,6 @@ module "service" {
   name               = "${var.name_prefix}complete"
   cluster_arn        = aws_ecs_cluster.main.arn
   subnet_ids         = data.aws_subnets.default.ids
-  security_group_ids = [aws_security_group.service.id]
   execution_role_arn = aws_iam_role.this["execution"].arn
   task_role_arn      = aws_iam_role.this["task"].arn
 
@@ -49,7 +48,33 @@ module "service" {
 
   log_retention_in_days = 7
 
+  # The tasks only talk to the VPC. A service with tasks needs rules that let them reach the image.
+  security_group = {
+    vpc_id = data.aws_vpc.default.id
+
+    egress_rules = {
+      https = {
+        description = "HTTPS to the VPC"
+        ip_protocol = "tcp"
+        from_port   = 443
+        to_port     = 443
+        cidr_ipv4   = data.aws_vpc.default.cidr_block
+      }
+    }
+
+    ingress_rules = {
+      http = {
+        description = "HTTP from the VPC"
+        ip_protocol = "tcp"
+        from_port   = 8080
+        to_port     = 8080
+        cidr_ipv4   = data.aws_vpc.default.cidr_block
+      }
+    }
+  }
+
   tags = {
+    Name    = "${var.name_prefix}complete"
     example = "complete"
   }
 
@@ -83,17 +108,6 @@ resource "aws_ecs_cluster" "main" {
 resource "aws_ecs_cluster_capacity_providers" "main" {
   cluster_name       = aws_ecs_cluster.main.name
   capacity_providers = ["FARGATE", "FARGATE_SPOT"]
-}
-
-# It lets nothing in or out. A service with tasks needs a rule that lets them reach the image.
-resource "aws_security_group" "service" {
-  name        = "${var.name_prefix}complete"
-  description = "Tasks of the service ${var.name_prefix}complete"
-  vpc_id      = data.aws_vpc.default.id
-
-  tags = {
-    Name = "${var.name_prefix}complete"
-  }
 }
 
 resource "aws_iam_role" "this" {

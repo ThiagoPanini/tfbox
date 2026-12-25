@@ -1,7 +1,7 @@
 /**
  * Creates an ECS service on Fargate, with the task definition of its single
- * container and its log group. The cluster, the subnets, the security groups,
- * the roles and the image come from outside.
+ * container and its log group, and optionally a security group. The cluster, the
+ * subnets, the roles and the image come from outside.
  *
  * Terraform owns the deployment. A change to the image or to a setting of the
  * task registers a new revision of the task definition and deploys it. The new
@@ -38,13 +38,20 @@
  * to pull the image or to reach AWS, and they never stay up. Use private subnets
  * with a NAT gateway or VPC endpoints, or set `assign_public_ip`.
  *
+ * The tasks use existing security groups, one that `security_group` creates for
+ * the service, or both, and never the default group of the VPC. The created group
+ * only has the rules it is given. Without an egress rule that reaches the image,
+ * the tasks cannot pull it and never stay up. An image in ECR takes port 443 to
+ * ECR and to S3, where the layers are, and the logs take port 443 to CloudWatch.
+ * More rules can be added from outside, through the `security_group_id` output.
+ *
  * Logs never block the application: when CloudWatch is slow, the container keeps
  * running and may lose log lines. The policy of the key in `log_kms_key_arn` must
  * let the CloudWatch Logs service use it.
  */
 
 locals {
-  security_group_ids = var.security_group_ids
+  security_group_ids = concat(var.security_group_ids, aws_security_group.this[*].id)
 }
 
 resource "aws_ecs_service" "this" {
@@ -97,4 +104,10 @@ resource "aws_ecs_service" "this" {
   propagate_tags          = "SERVICE"
 
   tags = var.tags
+
+  # Without the rules of the created group, the first tasks could not pull the image.
+  depends_on = [
+    aws_vpc_security_group_egress_rule.this,
+    aws_vpc_security_group_ingress_rule.this,
+  ]
 }

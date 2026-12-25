@@ -23,6 +23,11 @@ output "log_group_arn" {
   value       = module.service.log_group_arn
 }
 
+output "security_group_id" {
+  description = "ID of the security group created for the service."
+  value       = module.service.security_group_id
+}
+
 output "image" {
   description = "Reference of the image the container runs."
   value       = module.service.image

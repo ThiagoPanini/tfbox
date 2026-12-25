@@ -368,14 +368,72 @@ variable "assign_public_ip" {
 }
 
 variable "security_group_ids" {
-  description = "IDs of the security groups of the tasks, at least one. They must let the tasks out to where the image is, or the tasks never start."
+  description = "IDs of existing security groups for the tasks, at least one unless `security_group` is set. Together, the groups must let the tasks out to where the image is, or the tasks never start."
   type        = list(string)
   default     = []
   nullable    = false
 
   validation {
-    condition     = length(var.security_group_ids) >= 1
-    error_message = "security_group_ids must have at least one security group. Without one, ECS would use the default group of the VPC."
+    condition     = length(var.security_group_ids) >= 1 || var.security_group != null
+    error_message = "security_group_ids must have at least one security group, unless security_group is set. Without any, ECS would use the default group of the VPC."
+  }
+}
+
+variable "security_group" {
+  description = <<-EOT
+    Security group that the module creates for this service alone, or null to create none. The tasks use it along with the ones of `security_group_ids`.
+
+    It only has the rules given here: without an egress rule that lets the tasks out to where the image is, they never start. A rule is identified in the state by its key. To rename a key, use `terraform state mv` first: AWS refuses a rule equal to one that the group already has.
+
+    - `vpc_id`: ID of the VPC of the subnets.
+    - `egress_rules`: where the tasks may connect to. Set to `{}` to let nothing out.
+    - `ingress_rules`: who may connect to the tasks. Defaults to none.
+
+    Each rule has exactly one of `cidr_ipv4`, `cidr_ipv6`, `prefix_list_id` and `referenced_security_group_id`, and:
+
+    - `ip_protocol`: `tcp`, `udp`, `icmp`, `icmpv6`, the number of another protocol, or `-1` for all of them.
+    - `from_port` and `to_port`: first and last port, both included. With ICMP, the type and the code. Leave them out with `-1`.
+    - `description`: what the rule is for.
+  EOT
+  type = object({
+    vpc_id = string
+    egress_rules = map(object({
+      description                  = optional(string)
+      ip_protocol                  = string
+      from_port                    = optional(number)
+      to_port                      = optional(number)
+      cidr_ipv4                    = optional(string)
+      cidr_ipv6                    = optional(string)
+      prefix_list_id               = optional(string)
+      referenced_security_group_id = optional(string)
+    }))
+    ingress_rules = optional(map(object({
+      description                  = optional(string)
+      ip_protocol                  = string
+      from_port                    = optional(number)
+      to_port                      = optional(number)
+      cidr_ipv4                    = optional(string)
+      cidr_ipv6                    = optional(string)
+      prefix_list_id               = optional(string)
+      referenced_security_group_id = optional(string)
+    })), {})
+  })
+  default = null
+
+  validation {
+    condition = var.security_group == null ? true : alltrue([
+      for rule in var.security_group.egress_rules :
+      length(compact([rule.cidr_ipv4, rule.cidr_ipv6, rule.prefix_list_id, rule.referenced_security_group_id])) == 1
+    ])
+    error_message = "security_group.egress_rules[*] must have exactly one of cidr_ipv4, cidr_ipv6, prefix_list_id and referenced_security_group_id."
+  }
+
+  validation {
+    condition = var.security_group == null ? true : alltrue([
+      for rule in var.security_group.ingress_rules :
+      length(compact([rule.cidr_ipv4, rule.cidr_ipv6, rule.prefix_list_id, rule.referenced_security_group_id])) == 1
+    ])
+    error_message = "security_group.ingress_rules[*] must have exactly one of cidr_ipv4, cidr_ipv6, prefix_list_id and referenced_security_group_id."
   }
 }
 
@@ -387,7 +445,7 @@ variable "wait_for_steady_state" {
 }
 
 variable "tags" {
-  description = "Tags of the service, of its task definition and of its log group. ECS copies them to the tasks."
+  description = "Tags of the service, of its task definition, of its log group and of its security group, but not of the rules of the group. ECS copies them to the tasks."
   type        = map(string)
   default     = {}
   nullable    = false

@@ -23,6 +23,11 @@ output "log_group_arn" {
   value       = aws_cloudwatch_log_group.this.arn
 }
 
+output "security_group_id" {
+  description = "ID of the security group created for the service, or null when there is none."
+  value       = one(aws_security_group.this[*].id)
+}
+
 output "image" {
   description = "Reference of the image the container runs."
   value       = local.image
