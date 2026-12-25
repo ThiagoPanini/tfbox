@@ -142,6 +142,7 @@ Resources:
               - ec2:DescribeVpcs
               - ec2:DescribeVpcAttribute
               - ec2:DescribeSubnets
+              - ec2:DescribePrefixLists
               - ec2:DescribeRouteTables
               - ec2:DescribeSecurityGroups
               - ec2:DescribeSecurityGroupRules
@@ -269,8 +270,7 @@ Resources:
             Effect: Deny
             Action: iam:PassRole
             NotResource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/tfbox-test-*
-          # The tasks of ECS came later than the name of this statement.
-          - Sid: DenyPassingRolesBeyondLambda
+          - Sid: DenyPassingRolesToOtherServices
             Effect: Deny
             Action: iam:PassRole
             Resource: "*"
