@@ -3,7 +3,8 @@
 
 run-<id> has the jobs of a run, and artifacts has the artifacts of the repository.
 For `gh run`, every run is of the commit asked for, and its jobs ran one after the other,
-62 seconds each.
+62 seconds each. A job with the conclusion "running" ends well after it is seen once, and
+one with "queued" is running by then.
 """
 
 import json
@@ -22,6 +23,8 @@ def run_command(command, *arguments):
     if command == "list":
         ids = (int(file.name.removeprefix("run-")) for file in Path(os.environ["FAKE_GITHUB"]).glob("run-*"))
         return json.dumps([{"databaseId": run} for run in sorted(ids, reverse=True)])
+    if command == "view" and arguments[0] == "--job":
+        return Path(os.environ["FAKE_GITHUB"], f"log-{arguments[1]}").read_text()
     jobs = lines(f"run-{arguments[0]}")
     failed = [job["name"] for job in jobs if job["conclusion"] == "failure"]
     if command == "watch":
@@ -36,8 +39,16 @@ def run_command(command, *arguments):
     for position, job in enumerate(jobs):
         job["startedAt"] = (start + timedelta(seconds=62 * position)).isoformat()
         job["completedAt"] = (start + timedelta(seconds=62 * (position + 1))).isoformat()
+        job["databaseId"] = position
+        job["status"] = "completed"
+    unfinished = [job for job in jobs if job["conclusion"] in ("running", "queued")]
+    if unfinished:
+        file = Path(os.environ["FAKE_GITHUB"], f"run-{arguments[0]}")
+        file.write_text(file.read_text().replace('"running"', '"success"').replace('"queued"', '"running"'))
+    for job in unfinished:
+        job.update(conclusion="", status="in_progress" if job["conclusion"] == "running" else "queued")
     attempt = max(job["run_attempt"] for job in jobs)
-    conclusion = "failure" if failed else "success"
+    conclusion = "" if unfinished else "failure" if failed else "success"
     return json.dumps({"attempt": attempt, "conclusion": conclusion, "url": "https://example.com", "jobs": jobs})
 
 
