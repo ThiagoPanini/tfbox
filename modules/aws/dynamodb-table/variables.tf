@@ -86,6 +86,133 @@ variable "provisioned_capacity" {
   }
 }
 
+variable "global_secondary_indexes" {
+  description = <<-EOT
+    Global indexes, by name, to query the table by other keys. AWS charges for what an index stores and for each write to it.
+
+    - `partition_keys`: attributes of the partition key, from 1 to 4. A query must give the value of every one.
+    - `sort_keys`: attributes of the sort key, up to 4. A query uses them in the given order, without skipping one. Defaults to none.
+    - `projection_type`: what the index has of each item. `ALL` for the whole item, `KEYS_ONLY` for the keys of the index and of the table, or `INCLUDE` for the keys and `non_key_attributes`. Defaults to `ALL`.
+    - `non_key_attributes`: attributes to project with `INCLUDE`, and only with it. All indexes together can have up to 100, and an attribute in two indexes counts twice.
+    - `provisioned_capacity`: capacity to reserve for the index, with `read_units` and `write_units`, at least 1 each. Required when the table has `provisioned_capacity`, and refused when it does not.
+
+    Each attribute in `partition_keys` and `sort_keys` has:
+
+    - `name`: name of the attribute. An item without it stays out of the index.
+    - `type`: `S` for string, `N` for number or `B` for binary, the same in every key that uses the attribute. Defaults to `S`.
+
+    Changing the key or the projection of an index recreates it, and the queries to it fail until it is ready. The exception is a new type alone, in a part of the key with several attributes: the index stays as it was, unless its name changes too.
+
+    A new index on a full table takes a while, because AWS reads the whole table to build it.
+
+    Terraform cannot delete the last index of a table: taking it out of the map is an error in the plan while the index exists, because AWS would keep charging for it. Delete it with `aws dynamodb update-table --table-name <table> --global-secondary-index-updates '[{"Delete":{"IndexName":"<index>"}}]'`, wait for it to be gone and plan again.
+  EOT
+  type = map(object({
+    partition_keys = list(object({
+      name = string
+      type = optional(string, "S")
+    }))
+    sort_keys = optional(list(object({
+      name = string
+      type = optional(string, "S")
+    })), [])
+    projection_type    = optional(string, "ALL")
+    non_key_attributes = optional(set(string), [])
+    provisioned_capacity = optional(object({
+      read_units  = number
+      write_units = number
+    }))
+  }))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for name in keys(var.global_secondary_indexes) : can(regex("^[0-9A-Za-z_.-]{3,255}$", name))])
+    error_message = "global_secondary_indexes must have only names from 3 to 255 characters, with only letters, digits, hyphens, underscores and dots."
+  }
+
+  validation {
+    condition = alltrue([
+      for index in values(var.global_secondary_indexes) : try(length(index.partition_keys) >= 1 && length(index.partition_keys) <= 4, false)
+    ])
+    error_message = "global_secondary_indexes[*].partition_keys must have from 1 to 4 attributes."
+  }
+
+  validation {
+    condition     = alltrue([for index in values(var.global_secondary_indexes) : length(index.sort_keys) <= 4])
+    error_message = "global_secondary_indexes[*].sort_keys must have at most 4 attributes."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for index in values(var.global_secondary_indexes) : [
+        for key in try(concat(index.partition_keys, index.sort_keys), []) : try(length(key.name) >= 1 && length(key.name) <= 255, false)
+      ]
+    ]))
+    error_message = "global_secondary_indexes[*].partition_keys[*].name and global_secondary_indexes[*].sort_keys[*].name must have from 1 to 255 characters."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for index in values(var.global_secondary_indexes) : [
+        for key in try(concat(index.partition_keys, index.sort_keys), []) : contains(["S", "N", "B"], key.type)
+      ]
+    ]))
+    error_message = "global_secondary_indexes[*].partition_keys[*].type and global_secondary_indexes[*].sort_keys[*].type must be \"S\", \"N\" or \"B\"."
+  }
+
+  validation {
+    condition = alltrue([
+      for types in values({
+        for key in concat(
+          [var.partition_key],
+          var.sort_key == null ? [] : [var.sort_key],
+          flatten([for index in values(var.global_secondary_indexes) : try(concat(index.partition_keys, index.sort_keys), [])]),
+        ) : key.name => key.type... if key.name != null
+      }) : length(distinct(types)) == 1
+    ])
+    error_message = "global_secondary_indexes[*].partition_keys[*].type and global_secondary_indexes[*].sort_keys[*].type must be the same for an attribute in every index and in the key of the table, because DynamoDB has a single type for it."
+  }
+
+  validation {
+    condition     = alltrue([for index in values(var.global_secondary_indexes) : contains(["ALL", "KEYS_ONLY", "INCLUDE"], index.projection_type)])
+    error_message = "global_secondary_indexes[*].projection_type must be \"ALL\", \"KEYS_ONLY\" or \"INCLUDE\"."
+  }
+
+  validation {
+    condition = alltrue([
+      for index in values(var.global_secondary_indexes) : (index.projection_type == "INCLUDE") == (length(index.non_key_attributes) > 0)
+    ])
+    error_message = "global_secondary_indexes[*].non_key_attributes must have at least one attribute when projection_type is \"INCLUDE\", and none when it is not."
+  }
+
+  validation {
+    condition     = length(flatten([for index in values(var.global_secondary_indexes) : tolist(index.non_key_attributes)])) <= 100
+    error_message = "global_secondary_indexes[*].non_key_attributes must have at most 100 attributes in all indexes together, where an attribute in two indexes counts twice."
+  }
+
+  validation {
+    condition = alltrue([
+      for index in values(var.global_secondary_indexes) : (index.provisioned_capacity == null) == (var.provisioned_capacity == null)
+    ])
+    error_message = "global_secondary_indexes[*].provisioned_capacity must be given when the table has provisioned_capacity, and must be null when it does not."
+  }
+
+  validation {
+    condition = alltrue([
+      for index in values(var.global_secondary_indexes) : index.provisioned_capacity == null ? true : try(index.provisioned_capacity.read_units >= 1, false)
+    ])
+    error_message = "global_secondary_indexes[*].provisioned_capacity.read_units must be at least 1."
+  }
+
+  validation {
+    condition = alltrue([
+      for index in values(var.global_secondary_indexes) : index.provisioned_capacity == null ? true : try(index.provisioned_capacity.write_units >= 1, false)
+    ])
+    error_message = "global_secondary_indexes[*].provisioned_capacity.write_units must be at least 1."
+  }
+}
+
 variable "stream" {
   description = <<-EOT
     Stream with the changes of the items, or null to have none.

@@ -13,6 +13,18 @@ module "table" {
     type = "N"
   }
 
+  global_secondary_indexes = {
+    by_place = {
+      partition_keys     = [{ name = "country" }, { name = "city" }]
+      sort_keys          = [{ name = "status" }, { name = "read_at", type = "N" }]
+      projection_type    = "INCLUDE"
+      non_key_attributes = ["temperature"]
+    }
+    by_status = {
+      partition_keys = [{ name = "status" }]
+    }
+  }
+
   stream = {
     view_type = "NEW_AND_OLD_IMAGES"
   }
@@ -55,6 +67,14 @@ module "provisioned_table" {
   provisioned_capacity = {
     read_units  = 1
     write_units = 1
+  }
+
+  global_secondary_indexes = {
+    by_email = {
+      partition_keys       = [{ name = "email" }]
+      projection_type      = "KEYS_ONLY"
+      provisioned_capacity = { read_units = 1, write_units = 1 }
+    }
   }
 
   deletion_protection    = false

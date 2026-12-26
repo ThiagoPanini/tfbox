@@ -1,5 +1,6 @@
 /**
- * Creates a DynamoDB table and, optionally, its stream and its access policy.
+ * Creates a DynamoDB table and, optionally, its global indexes, its stream and its access
+ * policy.
  *
  * The table is protected by default. AWS refuses to delete it, and a continuous backup
  * restores it, as a new table, to any second of the last 35 days. AWS charges for the
@@ -14,6 +15,9 @@
  * The type of a key is only applied when the table is created: changing it later has no
  * effect.
  *
+ * Changing the key or the projection of a global index recreates the index, and not the
+ * table. The queries to the index fail until AWS reads the whole table to build it again.
+ *
  * The table is paid per request. Set `provisioned_capacity` to reserve capacity
  * instead. The module keeps the reserved capacity at the given values, so it does
  * not work with Application Auto Scaling.
@@ -25,6 +29,15 @@
  * module.
  */
 
+locals {
+  # DynamoDB takes each key attribute once, even when the table and several indexes use it.
+  key_attributes = toset(concat(
+    [var.partition_key],
+    var.sort_key == null ? [] : [var.sort_key],
+    flatten([for index in values(var.global_secondary_indexes) : concat(index.partition_keys, index.sort_keys)]),
+  ))
+}
+
 resource "aws_dynamodb_table" "this" {
   name = var.name
 
@@ -32,7 +45,7 @@ resource "aws_dynamodb_table" "this" {
   range_key = var.sort_key == null ? null : var.sort_key.name
 
   dynamic "attribute" {
-    for_each = var.sort_key == null ? [var.partition_key] : [var.partition_key, var.sort_key]
+    for_each = local.key_attributes
 
     content {
       name = attribute.value.name
@@ -43,6 +56,30 @@ resource "aws_dynamodb_table" "this" {
   billing_mode   = var.provisioned_capacity == null ? "PAY_PER_REQUEST" : "PROVISIONED"
   read_capacity  = var.provisioned_capacity == null ? null : var.provisioned_capacity.read_units
   write_capacity = var.provisioned_capacity == null ? null : var.provisioned_capacity.write_units
+
+  dynamic "global_secondary_index" {
+    for_each = var.global_secondary_indexes
+
+    content {
+      name               = global_secondary_index.key
+      projection_type    = global_secondary_index.value.projection_type
+      non_key_attributes = global_secondary_index.value.non_key_attributes
+      read_capacity      = var.provisioned_capacity == null ? null : global_secondary_index.value.provisioned_capacity.read_units
+      write_capacity     = var.provisioned_capacity == null ? null : global_secondary_index.value.provisioned_capacity.write_units
+
+      dynamic "key_schema" {
+        for_each = concat(
+          [for key in global_secondary_index.value.partition_keys : { name = key.name, type = "HASH" }],
+          [for key in global_secondary_index.value.sort_keys : { name = key.name, type = "RANGE" }],
+        )
+
+        content {
+          attribute_name = key_schema.value.name
+          key_type       = key_schema.value.type
+        }
+      }
+    }
+  }
 
   stream_enabled   = var.stream != null
   stream_view_type = var.stream == null ? null : var.stream.view_type
@@ -68,6 +105,25 @@ resource "aws_dynamodb_table" "this" {
     postcondition {
       condition     = var.encryption == null ? true : var.encryption.kms_key_arn != null || try(length(self.server_side_encryption[0].kms_key_arn), 0) == 0
       error_message = "encryption = {} does not move the table from its current KMS key to the one managed by AWS. If the table is on a key of yours, apply encryption = null first, and only then encryption = {}. If it is already on the key managed by AWS, whoever applies lacks kms:DescribeKey on alias/aws/dynamodb, which is how that key is recognized."
+    }
+
+    # Without any index in the code, the provider plans no change and leaves in AWS the ones that are there.
+    # can() drops the deprecation mark of the indexes, which would show a warning in every plan. The message
+    # has no such way out, so it does not tell their names.
+    postcondition {
+      condition = !can([
+        for index in self.global_secondary_index : index.name
+        if !contains(keys(var.global_secondary_indexes), index.name)
+      ][0])
+      error_message = <<-EOT
+        The table "${self.name}" still has an index that is not in global_secondary_indexes, and AWS keeps charging for it. Terraform cannot delete the last index of a table. To keep the index, declare it in global_secondary_indexes. To delete it, run this command, wait for it to be gone and plan again:
+
+          aws dynamodb update-table --region ${self.region} --table-name ${self.name} --global-secondary-index-updates '[{"Delete":{"IndexName":"<index>"}}]'
+
+        This one tells the names of the indexes that the table has:
+
+          aws dynamodb describe-table --region ${self.region} --table-name ${self.name} --query 'Table.GlobalSecondaryIndexes[].IndexName'
+      EOT
     }
   }
 }
