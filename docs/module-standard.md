@@ -55,7 +55,7 @@ Declaração sem uso, provider usado e não declarado e formatação fora do pad
 
 O que `modules/aws/sqs-queue` resolve e nenhum check cobra:
 
-- **`null` tem um só sentido, "desligado".** Vale num objeto opcional e num ARN opcional, como o do permissions boundary. Nas outras variáveis com default, `nullable = false` faz o `null` de quem repassa variáveis cair no default, e não no default da AWS.
+- **`null` tem um só sentido, "desligado".** Vale num objeto opcional e num ARN opcional, como o do permissions boundary. Nas outras variáveis com default, `nullable = false` faz o `null` de quem repassa variáveis cair no default, e não no default da AWS. A exceção é a opção que só existe num dos tipos do recurso, como `idle_timeout` e `cross_zone` no `load-balancer`: nela, `null` quer dizer "não informada", porque o módulo precisa distinguir isso do default para recusar a opção no outro tipo.
 - **Documento opcional vai num objeto** (`{ json, file }`), e o obrigatório é uma string. O `count` que liga o recurso compara a variável com `null`, e o Terraform recusa o `plan` quando essa comparação só se resolve no apply, como a de um documento que cita o ARN de um recurso ainda não criado. O objeto é conhecido mesmo quando o conteúdo dele não é.
 - **Desligar um default seguro é um atributo com nome** (`encryption = { enabled = false }`), nunca um `null`, que poderia vir de um descuido.
 - **Os atributos de um objeto são descritos na `description` da variável**, um por item de lista. É o que a Wiki mostra.
