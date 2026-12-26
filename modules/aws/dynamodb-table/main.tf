@@ -32,6 +32,9 @@
  *
  * The access policy may name the table it belongs to, through the `arn` output of this
  * module.
+ *
+ * The module does not cover local indexes, replicas in other regions, the export of the
+ * changes to Kinesis or alarms.
  */
 
 locals {
