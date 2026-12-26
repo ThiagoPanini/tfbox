@@ -17,6 +17,8 @@ scaling policy with the alarms that AWS created for it, a bucket with the versio
 each object, where the delete markers start with "marker", and a load balancer, as
 <type>/<name>/<id>, with the target groups, as <name>/<id>, the certificates and the
 security groups that it uses, and:
+- security_group_rules: the group of each rule, its direction and the group or the range
+  that it refers to. A group cannot be deleted while a rule of another refers to it;
 - busy: names whose first deletion is refused;
 - slow: queues, tables, clusters, scaling policies, scalable targets, load balancers,
   target groups, certificates and buckets that are still listed after being deleted,
@@ -458,6 +460,34 @@ def describe_security_groups():
     }
 
 
+def describe_security_group_rules():
+    group = options["filters"][0].removeprefix("Name=group-id,Values=")
+    return {
+        "SecurityGroupRules": [
+            {"SecurityGroupRuleId": rule, "GroupId": owner, "IsEgress": direction == "egress"}
+            for rule, (owner, direction, _) in account.get("security_group_rules", {}).items()
+            if owner == group
+        ]
+    }
+
+
+def revoke_security_group_rules():
+    direction = command.rpartition("-")[2]
+    for rule in options["security-group-rule-ids"]:
+        if account.get("security_group_rules", {}).get(rule, [])[:2] != [target, direction]:
+            fail("InvalidSecurityGroupRuleId.NotFound", f"The security group rule ID '{rule}' does not exist")
+        del account["security_group_rules"][rule]
+
+
+def delete_security_group():
+    rules = account.get("security_group_rules", {})
+    if any(referred == target != owner for owner, _, referred in rules.values()):
+        fail("DependencyViolation", f"resource {target} has a dependent object")
+    delete_from_load_balancers("security_groups", target)
+    # The ones of the group go away with it.
+    account["security_group_rules"] = {rule: value for rule, value in rules.items() if value[0] != target}
+
+
 def describe_scaling_policies():
     policies = [policy.rpartition("/") for policy in names("scaling_policies") + names("fading_scaling_policies")]
     return {"ScalingPolicies": [{"ResourceId": resource, "PolicyName": name} for resource, _, name in policies]}
@@ -583,7 +613,10 @@ OPERATIONS = {
     "ecr delete-repository": delete_repository,
     "ec2 create-security-group": create_security_group,
     "ec2 describe-security-groups": describe_security_groups,
-    "ec2 delete-security-group": lambda: delete_from_load_balancers("security_groups", target),
+    "ec2 describe-security-group-rules": describe_security_group_rules,
+    "ec2 revoke-security-group-ingress": revoke_security_group_rules,
+    "ec2 revoke-security-group-egress": revoke_security_group_rules,
+    "ec2 delete-security-group": delete_security_group,
     "application-autoscaling describe-scalable-targets": lambda: {
         "ScalableTargets": [
             {"ResourceId": name} for name in names("scalable_targets") + names("fading_scalable_targets")

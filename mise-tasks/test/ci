@@ -785,8 +785,21 @@ cannot delete target group tfbox-test-7-a/9e2b: $busy DeleteTargetGroup operatio
 cannot delete server certificate tfbox-test-7-a-cert: $busy DeleteServerCertificate operation: tfbox-test-7-a-cert is busy
 cannot delete security group tfbox-test-7-a/sg-1: $busy DeleteSecurityGroup operation: sg-1 is busy" "${sweep_once[@]}"
 echo "$held_by_load_balancer" >"$FAKE_AWS"
-expect passes "nothing left" "${sweep[@]}"
+expect passes "AWS only let go of server certificate tfbox-test-7-a-cert after " "${sweep[@]}"
 expect_account '{"fading_load_balancers": ["app/tfbox-test-7-a/1f0c"]}'
+
+new_case "security groups whose rules refer to each other"
+cat >"$FAKE_AWS" <<'JSON'
+{
+  "security_groups": {"sg-1": {"Name": "tfbox-test-7-a"}, "sg-2": {"Name": "tfbox-test-7-b"}, "sg-3": {"Name": "shop"}},
+  "security_group_rules": {
+    "sgr-1": ["sg-1", "ingress", "sg-2"], "sgr-2": ["sg-1", "egress", "10.0.0.0/8"], "sgr-3": ["sg-1", "ingress", "sg-1"],
+    "sgr-4": ["sg-2", "egress", "sg-1"], "sgr-5": ["sg-3", "ingress", "sg-3"]
+  }
+}
+JSON
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{"security_group_rules": {"sgr-5": ["sg-3", "ingress", "sg-3"]}, "security_groups": {"sg-3": {"Name": "shop"}}}'
 
 new_case "bucket with objects"
 cat >"$FAKE_AWS" <<'JSON'

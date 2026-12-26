@@ -113,9 +113,11 @@ Um cluster ECS com status inativo conta como apagado: a AWS pode continuar a dev
 
 Uma revisão de task definition que não está ativa também conta como apagada: depois de desregistrada e apagada, a AWS pode mantê-la por até 24 horas.
 
-Um serviço apagado some da listagem na hora, mas pode continuar em drenagem e segurar a exclusão do cluster. A limpeza repete toda exclusão recusada até o tempo dela acabar, que é de 3 minutos.
+Um serviço apagado some da listagem na hora, mas pode continuar em drenagem e segurar a exclusão do cluster. A limpeza repete toda exclusão recusada até o tempo dela acabar, que é de 8 minutos, e o log diz quanto cada uma demorou.
 
-Antes de apagar um load balancer, a limpeza desliga a proteção contra exclusão dele. Os listeners e as regras somem com ele. As interfaces de rede que ele deixa seguram os security groups por um tempo, de 18 a 50 segundos nos casos conhecidos, e os target groups e os certificados dele também podem continuar em uso. Por isso os três são apagados depois dele, e a exclusão recusada é repetida como as outras.
+Antes de apagar um load balancer, a limpeza desliga a proteção contra exclusão dele. Os listeners e as regras somem com ele. As interfaces de rede que ele deixa seguram os security groups por um tempo, de 18 a 50 segundos nos casos conhecidos, e os target groups e os certificados dele também podem continuar em uso. Por isso os três são apagados depois dele, e a exclusão recusada é repetida como as outras. O certificado de um Network Load Balancer é o que mais demora, mais de 3 minutos.
+
+Um security group perde as regras antes de ser apagado. As de um load balancer e as de um serviço citam o grupo um do outro, e a AWS recusa a exclusão de um grupo citado por outro.
 
 Um bucket é esvaziado antes de ser apagado, com todas as versões dos objetos e os marcadores de exclusão. Se ele receber um objeto nesse intervalo, a AWS recusa a exclusão, e a rodada seguinte o esvazia de novo. A limpeza só procura os buckets da região de teste.
 

@@ -21,7 +21,12 @@ with its target.
 A load balancer takes its listeners and rules with it. Its deletion protection is
 turned off first. The network interfaces that it leaves hold its security groups for a
 while, and its target groups and certificates may still be in use: those deletions are
-tried again, as any other that AWS refuses.
+tried again, as any other that AWS refuses. The log tells how long each one took. The
+certificate of a Network Load Balancer takes the longest, more than 3 minutes.
+
+A security group loses its rules before it is deleted: the ones of a load balancer and
+of a service refer to each other, and AWS refuses to delete a group that a rule of
+another refers to.
 
 A bucket is emptied before it is deleted, with every version of the objects and the
 delete markers. AWS refuses to delete one that receives an object in between, and the
@@ -255,7 +260,18 @@ def security_groups():
 
 
 def delete_security_group(identifier):
-    aws("ec2", "delete-security-group", group_id=identifier.rpartition("/")[2])
+    """Its rules go first, or two groups whose rules refer to each other would never go away."""
+    group = identifier.rpartition("/")[2]
+    found = aws("ec2", "describe-security-group-rules", filters=f"Name=group-id,Values={group}")
+    for direction in ("ingress", "egress"):
+        rules = [
+            rule["SecurityGroupRuleId"]
+            for rule in found.get("SecurityGroupRules", [])
+            if rule["IsEgress"] == (direction == "egress")
+        ]
+        if rules:
+            aws("ec2", f"revoke-security-group-{direction}", group_id=group, security_group_rule_ids=rules)
+    aws("ec2", "delete-security-group", group_id=group)
 
 
 def log_groups():
@@ -369,7 +385,7 @@ def survey():
 
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--timeout", type=float, default=180, help="seconds to insist on what is still there")
+parser.add_argument("--timeout", type=float, default=480, help="seconds to insist on what is still there")
 parser.add_argument("--interval", type=float, default=2, help="seconds between two listings")
 arguments = parser.parse_args()
 if not os.environ.get("GITHUB_ACTIONS"):
@@ -377,16 +393,19 @@ if not os.environ.get("GITHUB_ACTIONS"):
 
 deadline = time.monotonic() + arguments.timeout
 # What is gone may still be in the listings.
-attempted, gone, last_error = set(), set(), {}
+attempted, gone, last_error = {}, set(), {}
 
 
 def delete(resource):
     kind, identifier = resource
     if resource not in attempted:
-        attempted.add(resource)
+        attempted[resource] = time.monotonic()
         print(f"deleting {kind} {label(identifier)}", flush=True)
     try:
         KINDS[kind][1](identifier)
+        if last_error.pop(resource, None):
+            waited = time.monotonic() - attempted[resource]
+            print(f"AWS only let go of {kind} {label(identifier)} after {waited:.0f}s", flush=True)
         if kind in GONE_ONCE_ACCEPTED:
             gone.add(resource)
     except AwsError as error:
