@@ -535,8 +535,8 @@ run "keeps_the_target_group_when_the_port_changes" {
   }
 }
 
-# Out of the real apply by exclusion: a target group has a single protocol and a single version, and
-# the service of `complete` that has a rule uses the default ones. The same goes for the next run.
+# Out of the real apply by exclusion: a target group has a single protocol, and the services of `complete`
+# that have a rule use HTTP.
 run "speaks_https_to_the_container_in_another_target_group" {
   command = plan
 
@@ -578,6 +578,34 @@ run "speaks_grpc_to_the_container_in_another_target_group" {
 
   assert {
     condition     = aws_lb_target_group.this[0].name == "orders-8dfc"
+    error_message = "Another version must give another name, because AWS refuses a second target group with the same one."
+  }
+}
+
+# Out of the real apply by exclusion: a target group has a single version, and the services of `complete`
+# that have a rule use HTTP/1.1 and gRPC.
+run "speaks_http2_to_the_container_in_another_target_group" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main", protocol_version = "HTTP2" }
+  }
+
+  assert {
+    condition     = aws_lb_target_group.this[0].protocol == "HTTP" && aws_lb_target_group.this[0].protocol_version == "HTTP2"
+    error_message = "The load balancer must speak HTTP/2 to the container."
+  }
+
+  assert {
+    condition = one([
+      for item in aws_lb_target_group.this[0].health_check : "${item.protocol} ${item.path} answers ${item.matcher}"
+    ]) == "HTTP / answers 200"
+    error_message = "The health check must be the one of HTTP, and not the one of gRPC."
+  }
+
+  assert {
+    condition     = aws_lb_target_group.this[0].name == "orders-ec6b"
     error_message = "Another version must give another name, because AWS refuses a second target group with the same one."
   }
 }
@@ -709,8 +737,6 @@ run "routes_by_path_alone" {
   }
 }
 
-# Out of the real apply by exclusion: a rule has a single priority, and the one of `complete` leaves it
-# to the provider.
 run "routes_by_host_and_path_in_the_given_priority" {
   command = plan
 
@@ -855,8 +881,6 @@ run "leaves_the_rules_to_the_caller_without_the_group_of_the_load_balancer" {
   }
 }
 
-# Out of the real apply by exclusion: a listener has a single protocol, and the one of `complete` that
-# is on a Network Load Balancer uses TLS.
 run "creates_the_target_group_and_a_tcp_listener_in_the_given_load_balancer" {
   command = plan
 
@@ -952,8 +976,6 @@ run "checks_whether_the_port_opens_behind_a_network_load_balancer_by_default" {
   }
 }
 
-# Out of the real apply by exclusion: a target group has a single health check, and the one of
-# `complete` that is behind a Network Load Balancer uses the default one.
 run "checks_the_health_of_the_tasks_over_http_behind_a_network_load_balancer_on_request" {
   command = plan
 
@@ -981,7 +1003,6 @@ run "checks_the_health_of_the_tasks_over_http_behind_a_network_load_balancer_on_
   }
 }
 
-# Out of the real apply for the same reason.
 run "accepts_any_answer_over_http_behind_a_network_load_balancer" {
   command = plan
 
@@ -1046,8 +1067,6 @@ run "decrypts_tls_in_the_load_balancer_with_the_recommended_policy_by_default" {
   }
 }
 
-# Out of the real apply by exclusion: a listener has a single policy, and the one of `complete` uses
-# the default one.
 run "decrypts_tls_with_the_given_policy" {
   command = plan
 
@@ -1071,8 +1090,6 @@ run "decrypts_tls_with_the_given_policy" {
   }
 }
 
-# Out of the real apply by exclusion: a target group either preserves the address or not, and the one of
-# `complete` that is behind a Network Load Balancer uses the default one.
 run "shows_the_address_of_the_client_to_the_container_only_on_request" {
   command = plan
 
@@ -1154,7 +1171,10 @@ run "goes_behind_a_load_balancer_created_in_the_same_apply" {
   }
 
   assert {
-    condition     = output.web_name == "tfbox-test-12345-1-es-web" && output.tcp_name == "tfbox-test-12345-1-es-tcp"
+    condition = (
+      output.web_name == "tfbox-test-12345-1-es-web" && output.grpc_name == "tfbox-test-12345-1-es-grpc" &&
+      output.tcp_name == "tfbox-test-12345-1-es-tcp" && output.site_name == "tfbox-test-12345-1-es-site"
+    )
     error_message = "The names of the example must fit the limits of AWS after the prefix the CI gives."
   }
 }
@@ -3287,7 +3307,8 @@ run "rejects_a_rule_for_a_target_group_that_already_exists" {
   command = plan
 
   variables {
-    port = 8080
+    port           = 8080
+    security_group = { vpc_id = "vpc-main", egress_rules = {} }
     load_balancer = {
       target_group_arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders/73e2d6bc24d8a067"
       rule             = var.listener_rule

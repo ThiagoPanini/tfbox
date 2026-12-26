@@ -63,6 +63,11 @@ output "listener_rule_arn" {
   value       = module.web.listener_rule_arn
 }
 
+output "grpc_name" {
+  description = "Name of the gRPC service behind the same load balancer."
+  value       = module.grpc.name
+}
+
 output "tcp_name" {
   description = "Name of the service behind the Network Load Balancer."
   value       = module.tcp.name
@@ -71,4 +76,9 @@ output "tcp_name" {
 output "listener_arn" {
   description = "ARN of the listener created for the service behind the Network Load Balancer."
   value       = module.tcp.listener_arn
+}
+
+output "site_name" {
+  description = "Name of the web server behind the Network Load Balancer."
+  value       = module.site.name
 }

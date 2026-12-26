@@ -158,8 +158,12 @@ module "web" {
     health_check_grace_period_seconds = 30
 
     health_check = {
-      path    = "/index.html"
-      matcher = "200-299"
+      path                = "/index.html"
+      matcher             = "200-299"
+      interval            = 15
+      timeout             = 6
+      healthy_threshold   = 3
+      unhealthy_threshold = 4
     }
   }
 
@@ -177,6 +181,46 @@ module "web" {
 
   tags = {
     Name    = "${var.name_prefix}web"
+    example = "complete"
+  }
+
+  # ECS refuses a strategy with a provider that the cluster does not have yet.
+  depends_on = [aws_ecs_cluster_capacity_providers.main]
+}
+
+# On the same listener, for the paths of its gRPC services.
+module "grpc" {
+  source = "../../"
+
+  name               = "${var.name_prefix}grpc"
+  cluster_arn        = aws_ecs_cluster.main.arn
+  subnet_ids         = data.aws_subnets.default.ids
+  execution_role_arn = aws_iam_role.this["execution"].arn
+  image              = "docker.io/otel/opentelemetry-collector:0.140.0"
+  port               = 4317
+
+  # No task runs while this example is applied as a test.
+  desired_count = 0
+
+  security_group = {
+    vpc_id       = data.aws_vpc.default.id
+    egress_rules = {}
+  }
+
+  load_balancer = {
+    protocol_version = "GRPC"
+
+    rule = {
+      listener_arn = aws_lb_listener.https.arn
+      paths        = ["/opentelemetry.proto.collector.*"]
+      priority     = 100
+    }
+
+    security_group = { id = aws_security_group.load_balancer.id }
+  }
+
+  tags = {
+    Name    = "${var.name_prefix}grpc"
     example = "complete"
   }
 
@@ -213,6 +257,9 @@ module "tcp" {
       port              = 6380
       protocol          = "TLS"
       certificate_arn   = aws_iam_server_certificate.main.arn
+
+      # Only TLS 1.3, for clients that all have it.
+      ssl_policy = "ELBSecurityPolicy-TLS13-1-3-PQ-2025-09"
     }
 
     security_group = { id = aws_security_group.network.id }
@@ -220,6 +267,56 @@ module "tcp" {
 
   tags = {
     Name    = "${var.name_prefix}tcp"
+    example = "complete"
+  }
+
+  # ECS refuses a strategy with a provider that the cluster does not have yet.
+  depends_on = [aws_ecs_cluster_capacity_providers.main]
+}
+
+# A web server that sees the address of each client, on another port of the same load balancer.
+module "site" {
+  source = "../../"
+
+  name               = "${var.name_prefix}site"
+  cluster_arn        = aws_ecs_cluster.main.arn
+  subnet_ids         = data.aws_subnets.default.ids
+  execution_role_arn = aws_iam_role.this["execution"].arn
+  image              = "public.ecr.aws/docker/library/nginx:1.29"
+  port               = 80
+
+  # What nginx writes to on a read-only disk.
+  writable_paths = {
+    "/tmp"             = 16
+    "/var/cache/nginx" = 32
+    "/var/run"         = 1
+  }
+
+  # No task runs while this example is applied as a test.
+  desired_count = 0
+
+  # The module writes no rule in a group that comes from outside. A service with tasks needs the ones
+  # between this group and the one of the load balancer.
+  security_group_ids = [aws_security_group.site.id]
+
+  load_balancer = {
+    listener = {
+      load_balancer_arn  = aws_lb.network.arn
+      port               = 80
+      preserve_client_ip = true
+    }
+
+    vpc_id = data.aws_vpc.default.id
+
+    # Any answer shows that the server is up.
+    health_check = {
+      path    = "/"
+      matcher = "200-599"
+    }
+  }
+
+  tags = {
+    Name    = "${var.name_prefix}site"
     example = "complete"
   }
 
@@ -261,6 +358,16 @@ resource "aws_security_group" "clients" {
   }
 }
 
+resource "aws_security_group" "site" {
+  name        = "${var.name_prefix}complete-site"
+  description = "Tasks of the service ${var.name_prefix}site"
+  vpc_id      = data.aws_vpc.default.id
+
+  tags = {
+    Name = "${var.name_prefix}complete-site"
+  }
+}
+
 resource "aws_lb" "application" {
   name               = "${var.name_prefix}app"
   load_balancer_type = "application"
@@ -289,11 +396,11 @@ resource "aws_lb_listener" "https" {
   }
 }
 
-# The service writes the rule that lets the load balancer reach it. Whoever calls the load balancer
+# Each service writes the rule that lets the load balancer reach it. Whoever calls the load balancer
 # needs one here too.
 resource "aws_security_group" "load_balancer" {
   name        = "${var.name_prefix}complete-load-balancer"
-  description = "Load balancer in front of the service ${var.name_prefix}web"
+  description = "Load balancer in front of the services ${var.name_prefix}web and ${var.name_prefix}grpc"
   vpc_id      = data.aws_vpc.default.id
 
   tags = {
@@ -313,7 +420,7 @@ resource "aws_lb" "network" {
 
 resource "aws_security_group" "network" {
   name        = "${var.name_prefix}complete-network"
-  description = "Load balancer in front of the service ${var.name_prefix}tcp"
+  description = "Load balancer in front of the services ${var.name_prefix}tcp and ${var.name_prefix}site"
   vpc_id      = data.aws_vpc.default.id
 
   tags = {
