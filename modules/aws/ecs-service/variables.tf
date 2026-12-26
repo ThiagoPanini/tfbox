@@ -692,7 +692,9 @@ variable "load_balancer" {
 
     The load balancer must have a subnet in every availability zone of `subnet_ids`. A task in a zone that it does not have never passes the health check.
 
-    A change of `protocol`, of `protocol_version` or of the VPC replaces the target group, and the service stops answering for 1 to 3 minutes, until its new tasks pass the health check. A change of `port` is a deployment like any other.
+    A change of `protocol`, of `protocol_version` or of the VPC replaces the target group, and the service stops answering for 1 to 3 minutes, until its new tasks pass the health check. So does a change from one of the three forms to another. A change of `port` is a deployment like any other, unless `wait_for_steady_state` is false: the rules of the two security groups then close the old port before the old tasks leave.
+
+    A service that goes from `target_group_arn` to `rule` or `listener` may already let the load balancer in, with a rule of yours in `ingress_rules` of the `security_group` variable. With `load_balancer.security_group`, the module writes the same rule, and AWS refuses it while yours exists. Take yours out, and say that the two are the same in a `moved` block next to the call of the module, from `module.<name>.aws_vpc_security_group_ingress_rule.this["<key>"]` to `module.<name>.aws_vpc_security_group_ingress_rule.load_balancer["<port>"]`. A rule of yours in the group of the load balancer goes, in the same way, to `module.<name>.aws_vpc_security_group_egress_rule.load_balancer["<port>"]`.
   EOT
   type = object({
     target_group_arn = optional(string)
@@ -723,7 +725,7 @@ variable "load_balancer" {
       timeout             = optional(number, 5)
       healthy_threshold   = optional(number, 2)
       unhealthy_threshold = optional(number, 3)
-    }), {})
+    }))
     health_check_grace_period_seconds = optional(number, 60)
   })
   default = null
@@ -745,9 +747,10 @@ variable "load_balancer" {
 
   validation {
     condition = var.load_balancer == null ? true : var.load_balancer.target_group_arn == null ? true : (
-      var.load_balancer.vpc_id == null && var.load_balancer.security_group == null && var.load_balancer.deregistration_delay == null
+      var.load_balancer.vpc_id == null && var.load_balancer.security_group == null &&
+      var.load_balancer.deregistration_delay == null && var.load_balancer.health_check == null
     )
-    error_message = "load_balancer.vpc_id, load_balancer.security_group and load_balancer.deregistration_delay must be left out with target_group_arn. They are for the target group that the module creates, and whoever created the existing one takes care of them."
+    error_message = "load_balancer.vpc_id, load_balancer.security_group, load_balancer.deregistration_delay and load_balancer.health_check must be left out with target_group_arn. They are for the target group that the module creates, and whoever created the existing one takes care of them."
   }
 
   validation {
@@ -771,8 +774,8 @@ variable "load_balancer" {
   }
 
   validation {
-    condition     = try(length(regexall("^arn:aws[a-z-]*:elasticloadbalancing:[a-z0-9-]+:[0-9]{12}:listener/app/.+$", var.load_balancer.rule.listener_arn)) == 1, true)
-    error_message = "load_balancer.rule.listener_arn must be the ARN of a listener of an Application Load Balancer, such as \"arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/main/50dc6c495c0c9188/f2f7dc8efc522ab2\"."
+    condition     = var.load_balancer == null ? true : var.load_balancer.rule == null ? true : can(regex("^arn:aws[a-z-]*:elasticloadbalancing:[a-z0-9-]+:[0-9]{12}:listener/app/.+$", var.load_balancer.rule.listener_arn))
+    error_message = "load_balancer.rule.listener_arn must be the ARN of a listener of an Application Load Balancer, such as \"arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/main/50dc6c495c0c9188/f2f7dc8efc522ab2\". A null usually comes from a load balancer that does not have the listener, such as the output https_listener_arn of a load-balancer module without https."
   }
 
   validation {
@@ -793,8 +796,13 @@ variable "load_balancer" {
   }
 
   validation {
-    condition     = try(length(regexall("^arn:aws[a-z-]*:elasticloadbalancing:[a-z0-9-]+:[0-9]{12}:loadbalancer/net/.+$", var.load_balancer.listener.load_balancer_arn)) == 1, true)
+    condition     = var.load_balancer == null ? true : var.load_balancer.listener == null ? true : can(regex("^arn:aws[a-z-]*:elasticloadbalancing:[a-z0-9-]+:[0-9]{12}:loadbalancer/net/.+$", var.load_balancer.listener.load_balancer_arn))
     error_message = "load_balancer.listener.load_balancer_arn must be the ARN of a Network Load Balancer, such as \"arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/net/main/50dc6c495c0c9188\"."
+  }
+
+  validation {
+    condition     = var.load_balancer == null ? true : var.load_balancer.listener == null ? true : try(var.load_balancer.listener.port >= 1 && var.load_balancer.listener.port <= 65535 && floor(var.load_balancer.listener.port) == var.load_balancer.listener.port, false)
+    error_message = "load_balancer.listener.port must be a whole number from 1 to 65535."
   }
 
   validation {
@@ -875,7 +883,7 @@ variable "load_balancer" {
 }
 
 variable "wait_for_steady_state" {
-  description = "Whether the apply waits, for up to 20 minutes, until the deployment ends, and fails if the new tasks do not stay up. With false, it ends as soon as ECS accepts the change, and a deployment that fails later goes unnoticed."
+  description = "Whether the apply waits, for up to 20 minutes, until the deployment ends, and fails if the new tasks do not stay up. With false, it ends as soon as ECS accepts the change, and a deployment that fails later goes unnoticed. With `load_balancer.security_group`, false also makes a change of `port` close the old port before the old tasks leave: the load balancer stops reaching them, and does not reach the ones that a rollback starts either."
   type        = bool
   default     = true
   nullable    = false

@@ -9,20 +9,25 @@
  * A service behind an Application Load Balancer only needs the listener and the
  * host. The module creates the target group and the listener rule, lets the traffic
  * through the two security groups, and creates the service after all of it. With the
- * modules of this library, and without the `source` of each one, the whole
- * declaration is:
+ * modules of this library, this is the whole declaration of a cluster, an Application
+ * Load Balancer and a service:
  *
  * ```hcl
  * module "cluster" {
+ *   source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/ecs-cluster/vX.Y.Z"
+ *
  *   name = "main"
  * }
  *
  * module "load_balancer" {
+ *   source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/load-balancer/vX.Y.Z"
+ *
  *   name       = "main"
  *   type       = "application"
  *   subnet_ids = var.subnet_ids
  *   https      = { certificate_arn = var.certificate_arn }
  *
+ *   # Who may connect to the load balancer.
  *   security_group = {
  *     vpc_id = var.vpc_id
  *     ingress_rules = {
@@ -32,6 +37,8 @@
  * }
  *
  * module "orders" {
+ *   source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/ecs-service/vX.Y.Z"
+ *
  *   name               = "orders"
  *   cluster_arn        = module.cluster.arn
  *   subnet_ids         = var.subnet_ids
@@ -39,6 +46,7 @@
  *   image              = "123456789012.dkr.ecr.us-east-1.amazonaws.com/orders:1.4.0"
  *   port               = 8080
  *
+ *   # Lets the tasks out to the image and to the logs.
  *   security_group = {
  *     vpc_id = var.vpc_id
  *     egress_rules = {

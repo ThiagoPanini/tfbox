@@ -2,6 +2,16 @@ locals {
   rule     = var.load_balancer == null ? null : var.load_balancer.rule
   listener = var.load_balancer == null ? null : var.load_balancer.listener
 
+  # The defaults of the variable only fill in an object that is given. These are the same ones.
+  target_health_check = var.load_balancer == null ? null : var.load_balancer.health_check == null ? {
+    path                = null
+    matcher             = null
+    interval            = 10
+    timeout             = 5
+    healthy_threshold   = 2
+    unhealthy_threshold = 3
+  } : var.load_balancer.health_check
+
   # What each form of load_balancer that creates a target group puts in it.
   rule_target_group = local.rule == null ? null : {
     protocol             = coalesce(var.load_balancer.protocol, "HTTP")
@@ -12,8 +22,8 @@ locals {
     # Over gRPC, the defaults of AWS. They are sent because AWS keeps the last value of what is left out.
     health_check = {
       protocol = coalesce(var.load_balancer.protocol, "HTTP")
-      path     = coalesce(var.load_balancer.health_check.path, var.load_balancer.protocol_version == "GRPC" ? "/AWS.ALB/healthcheck" : "/")
-      matcher  = coalesce(var.load_balancer.health_check.matcher, var.load_balancer.protocol_version == "GRPC" ? "12" : "200")
+      path     = coalesce(local.target_health_check.path, var.load_balancer.protocol_version == "GRPC" ? "/AWS.ALB/healthcheck" : "/")
+      matcher  = coalesce(local.target_health_check.matcher, var.load_balancer.protocol_version == "GRPC" ? "12" : "200")
     }
   }
 
@@ -25,10 +35,10 @@ locals {
 
     # Without a path, the check is over TCP. The empty strings clear what an earlier HTTP check had: the
     # provider keeps the last value of a null, and refuses it in a TCP check.
-    health_check = var.load_balancer.health_check.path == null ? { protocol = "TCP", path = "", matcher = "" } : {
+    health_check = local.target_health_check.path == null ? { protocol = "TCP", path = "", matcher = "" } : {
       protocol = "HTTP"
-      path     = var.load_balancer.health_check.path
-      matcher  = coalesce(var.load_balancer.health_check.matcher, "200")
+      path     = local.target_health_check.path
+      matcher  = coalesce(local.target_health_check.matcher, "200")
     }
   }
 
@@ -71,10 +81,10 @@ resource "aws_lb_target_group" "this" {
     protocol            = local.target_group.health_check.protocol
     path                = local.target_group.health_check.path
     matcher             = local.target_group.health_check.matcher
-    interval            = var.load_balancer.health_check.interval
-    timeout             = var.load_balancer.health_check.timeout
-    healthy_threshold   = var.load_balancer.health_check.healthy_threshold
-    unhealthy_threshold = var.load_balancer.health_check.unhealthy_threshold
+    interval            = local.target_health_check.interval
+    timeout             = local.target_health_check.timeout
+    healthy_threshold   = local.target_health_check.healthy_threshold
+    unhealthy_threshold = local.target_health_check.unhealthy_threshold
   }
 
   tags = var.tags

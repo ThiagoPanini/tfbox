@@ -969,9 +969,10 @@ run "checks_the_health_of_the_tasks_over_http_behind_a_network_load_balancer_on_
 
   assert {
     condition = one([
-      for item in aws_lb_target_group.this[0].health_check : "${item.protocol} ${item.path} answers ${item.matcher}"
-    ]) == "HTTP /health answers 200"
-    error_message = "A path must be enough to check the health over HTTP."
+      for item in aws_lb_target_group.this[0].health_check :
+      "${item.protocol} ${item.path} answers ${item.matcher}, every ${item.interval}s, in ${item.timeout}s, ${item.healthy_threshold} up, ${item.unhealthy_threshold} down"
+    ]) == "HTTP /health answers 200, every 10s, in 5s, 2 up, 3 down"
+    error_message = "A path must be enough to check the health over HTTP, and must not change the times."
   }
 
   assert {
@@ -3352,6 +3353,20 @@ run "rejects_the_deregistration_delay_of_a_target_group_that_already_exists" {
   expect_failures = [var.load_balancer]
 }
 
+run "rejects_the_health_check_of_a_target_group_that_already_exists" {
+  command = plan
+
+  variables {
+    port = 8080
+    load_balancer = {
+      target_group_arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders/73e2d6bc24d8a067"
+      health_check     = { path = "/health" }
+    }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
 run "rejects_writing_the_rules_of_a_target_group_that_already_exists" {
   command = plan
 
@@ -3410,6 +3425,17 @@ run "rejects_the_arn_of_a_listener_of_a_network_load_balancer" {
       vpc_id = "vpc-main"
       rule   = { listener_arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/net/main/50dc6c495c0c9188/f2f7dc8efc522ab2", hosts = ["orders.example.com"] }
     }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_rule_without_the_arn_of_its_listener" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { rule = { listener_arn = null, hosts = ["orders.example.com"] }, vpc_id = "vpc-main" }
   }
 
   expect_failures = [var.load_balancer]
@@ -3687,6 +3713,61 @@ run "rejects_a_listener_in_an_application_load_balancer" {
         port              = 6379
       }
     }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_listener_without_the_arn_of_its_load_balancer" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { listener = { load_balancer_arn = null, port = 6379 }, vpc_id = "vpc-main" }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_listener_without_a_port" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { listener = { load_balancer_arn = var.network_listener.load_balancer_arn, port = null }, vpc_id = "vpc-main" }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_listener_on_port_0" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { listener = { load_balancer_arn = var.network_listener.load_balancer_arn, port = 0 }, vpc_id = "vpc-main" }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_listener_on_a_port_above_65535" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { listener = { load_balancer_arn = var.network_listener.load_balancer_arn, port = 65536 }, vpc_id = "vpc-main" }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_listener_on_a_fraction_of_a_port" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { listener = { load_balancer_arn = var.network_listener.load_balancer_arn, port = 80.5 }, vpc_id = "vpc-main" }
   }
 
   expect_failures = [var.load_balancer]

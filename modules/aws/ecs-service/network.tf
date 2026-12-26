@@ -2,7 +2,8 @@ locals {
   # The object of the group decides, and not its ID: the ID of a group created in the same apply is only
   # known after it, and a for_each that compares it with null fails in the plan.
   # The key is the port, so a change of port is two rules more and two less: with create_before_destroy,
-  # the new port opens before the deployment, and the previous one closes after it.
+  # the new port opens before the service changes, and the previous one closes after it. That is only
+  # after the deployment if the apply waits for it, which wait_for_steady_state can turn off.
   load_balancer_groups = var.load_balancer == null ? {} : var.load_balancer.security_group == null ? {} : {
     (var.port) = var.load_balancer.security_group.id
   }
