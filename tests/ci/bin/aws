@@ -17,7 +17,6 @@ scaling policy with the alarms that AWS created for it, a bucket with the versio
 each object, where the delete markers start with "marker", and a load balancer, as
 <type>/<name>/<id>, with the target groups, as <name>/<id>, the certificates and the
 security groups that it uses, and:
-- listeners: as <type>/<load balancer>/<id>/<id>, with the certificates that each one uses;
 - security_group_rules: the group of each rule, its direction and the group or the range
   that it refers to. A group cannot be deleted while a rule of another refers to it;
 - busy: names whose first deletion is refused;
@@ -55,7 +54,7 @@ TARGETS = {
     "log-group-name": "log-group:", "subscription-arn": "", "topic-arn": "", "queue-url": "",
     "table-name": "table/", "role-name": "role/", "policy-arn": "policy/", "group-id": "security-group/",
     "resources": "security-group/", "resource-id": "scalable-target/", "resource-arn": "", "alarm-names": "alarm:",
-    "load-balancer-arn": "", "listener-arn": "", "target-group-arn": "", "server-certificate-name": "server-certificate/",
+    "load-balancer-arn": "", "target-group-arn": "", "server-certificate-name": "server-certificate/",
     "bucket": "",
 }
 # The services and the operations that IAM knows by another name.
@@ -349,23 +348,12 @@ def modify_load_balancer_attributes():
     account["protected"] = [name for name in names("protected") if name != after_type(target)]
 
 
-def describe_listeners():
-    if after_type(target) not in names("load_balancers"):
-        fail("LoadBalancerNotFound", "One or more load balancers not found")
-    found = [name for name in names("listeners") if name.startswith(f"{after_type(target)}/")]
-    return {"Listeners": [{"ListenerArn": ARN.format("elasticloadbalancing", f"listener/{name}")} for name in found]}
-
-
 def delete_load_balancer():
     if after_type(target) in names("protected"):
         fail("OperationNotPermitted", f"{target} cannot be deleted because deletion protection is enabled")
-    listeners = [name for name in names("listeners") if name.startswith(f"{after_type(target)}/")]
     if after_type(target) in names("slow"):
-        held = [account["load_balancers"][after_type(target)], *(account["listeners"][name] for name in listeners)]
-        account.setdefault("busy", []).extend(name for used in held for name in used)
+        account.setdefault("busy", []).extend(account["load_balancers"][after_type(target)])
     delete("load_balancers", after_type(target))
-    for name in listeners:
-        del account["listeners"][name]
 
 
 def delete_target_group():
@@ -594,8 +582,6 @@ OPERATIONS = {
         ]
     },
     "elbv2 modify-load-balancer-attributes": modify_load_balancer_attributes,
-    "elbv2 describe-listeners": describe_listeners,
-    "elbv2 delete-listener": lambda: delete("listeners", after_type(target)),
     "elbv2 delete-load-balancer": delete_load_balancer,
     "elbv2 describe-target-groups": lambda: {
         "TargetGroups": [

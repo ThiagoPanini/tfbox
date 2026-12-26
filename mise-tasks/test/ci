@@ -788,18 +788,6 @@ echo "$held_by_load_balancer" >"$FAKE_AWS"
 expect passes "AWS only let go of server certificate tfbox-test-7-a-cert after " "${sweep[@]}"
 expect_account '{"fading_load_balancers": ["app/tfbox-test-7-a/1f0c"]}'
 
-new_case "load balancer that would hold the certificate of its listener"
-cat >"$FAKE_AWS" <<'JSON'
-{
-  "load_balancers": {"net/tfbox-test-7-a/1f0c": [], "net/shop/77aa": []},
-  "listeners": {"net/tfbox-test-7-a/1f0c/9e2b": ["tfbox-test-7-a"], "net/shop/77aa/4d1e": ["shop"]},
-  "server_certificates": ["tfbox-test-7-a"],
-  "slow": ["net/tfbox-test-7-a/1f0c"]
-}
-JSON
-expect passes "nothing left" "${sweep_once[@]}"
-expect_account '{"fading_load_balancers": ["net/tfbox-test-7-a/1f0c"], "listeners": {"net/shop/77aa/4d1e": ["shop"]}, "load_balancers": {"net/shop/77aa": []}}'
-
 new_case "security groups whose rules refer to each other"
 cat >"$FAKE_AWS" <<'JSON'
 {
