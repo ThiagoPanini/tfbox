@@ -6,7 +6,7 @@ variables {
 }
 
 # The simulated provider plans every run from nothing, so it never replaces a resource. That a new mode, or a
-# table or an index that is recreated, replaces the diagnosis cannot be seen here.
+# table or an index that is recreated, replaces the diagnosis is proven in plans.py.
 run "diagnoses_nothing_by_default" {
   command = plan
 
