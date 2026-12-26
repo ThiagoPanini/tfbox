@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+#MISE description="Prove what ci:watch tells of a CI run"
+#MISE hide=true
+#MISE quiet=true
+set -euo pipefail
+
+. tests/ci/lib.sh
+use_fakes
+
+# Starts a case with the jobs of its run, as the function jobs takes them.
+new_run() {
+  new_case "$1"
+  shift
+  jobs 51 "$@"
+}
+
+new_run "run that succeeded" "success 1 check / aws/alpha" "success 1 check / aws/beta"
+expect passes "success    62s  check / aws/alpha" ci/watch
+
+new_run "run that failed" "failure 1 check / aws/alpha" "success 1 check / aws/beta" "skipped 1 apply"
+expect fails "FAIL in check / aws/alpha" ci/watch
+expect_absent "a line that is not about the failure"
+
+new_case "commit that was not pushed"
+rm "$FAKE_GITHUB/run-51"
+usage_timeout=0 expect fails "was it pushed?" ci/watch
+
+exit "$status"

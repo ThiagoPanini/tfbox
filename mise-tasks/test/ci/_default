@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Prove what the CI scripts accept and refuse: all of it, or a section, such as test:ci:sweep"
+#MISE quiet=true
+#MISE output="interleave"
+set -euo pipefail
+
+tasks=()
+for section in mise-tasks/test/ci/[!_]*; do
+  tasks+=(::: "test:ci:${section##*/}")
+done
+# None of them starts a real Terraform, which is what the number of jobs in mise.toml is for.
+mise run --jobs 16 --continue-on-error --output summary "${tasks[@]:1}"

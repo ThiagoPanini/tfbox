@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+#MISE description="Prove what check:module-codes accepts and refuses"
+#MISE hide=true
+#MISE quiet=true
+set -euo pipefail
+
+. tests/ci/lib.sh
+
+new_case "modules with a code each"
+expect passes $'a alpha\nb beta' check/module-codes
+
+new_case "two modules with the same code"
+commit "feat(ecs-service): adds a module" modules/aws/ecs-service/main.tf
+commit "feat(event-schedule): adds another" modules/aws/event-schedule/main.tf
+expect fails 'ecs-service and event-schedule have the same code, "es"' check/module-codes
+
+exit "$status"
