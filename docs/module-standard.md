@@ -16,7 +16,7 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
    main.tf  variables.tf  outputs.tf  versions.tf
    examples/basic/     main.tf  variables.tf  outputs.tf  versions.tf
    examples/complete/  main.tf  variables.tf  outputs.tf  versions.tf
-   tests/unit.tftest.hcl
+   tests/unit.tftest.hcl, ou um arquivo por assunto
    ```
 
    Outros arquivos `.tf` agrupam recursos por assunto, como no guia de estilo da HashiCorp. Os exemplos são só esses dois, aplicáveis sem edição, e todo nome de recurso neles começa com a variável `name_prefix`. Os testes estão descritos [abaixo](#testes).
@@ -64,9 +64,11 @@ O que `modules/aws/sqs-queue` resolve e nenhum check cobra:
 
 ## Testes
 
-`tests/unit.tftest.hcl` leva `mock_provider "aws" {}` e `command = plan` em todo `run`. Roda sem credencial, cobre a lógica condicional e cada validação, e confere o comportamento pela interface do módulo. No `plan`, ARN e URL ainda são desconhecidos: para conferi-los, use `override_during = plan`. Um `run` que planeja um exemplo só é simulado se o `versions.tf` do exemplo declara o provider.
+Os testes unitários ficam em `tests/unit.tftest.hcl`. Quando ele passa de umas mil linhas, vira um arquivo por assunto, com o nome do `.tf` que prova, como em `modules/aws/ecs-service/tests`: quem mexe num assunto lê só o arquivo dele. O Terraform não tem como dividir valores entre arquivos, então cada um repete no topo os que usa.
 
-Nenhum outro arquivo `.tftest.hcl` é aceito, porque o gate não o executaria. O que só a AWS sabe responder é provado pelos exemplos, no [apply real](#apply-real). Por isso o `complete` usa toda opção que cria um recurso ou que a AWS pode recusar.
+Cada arquivo leva `mock_provider "aws" {}` e `command = plan` em todo `run`. Roda sem credencial, cobre a lógica condicional e cada validação, e confere o comportamento pela interface do módulo. No `plan`, ARN e URL ainda são desconhecidos: para conferi-los, use `override_during = plan`. Um `run` que planeja um exemplo só é simulado se o `versions.tf` do exemplo declara o provider.
+
+Um arquivo de teste fora de `tests/`, ou numa pasta dentro dela, é recusado, porque o gate não o executaria. O que só a AWS sabe responder é provado pelos exemplos, no [apply real](#apply-real). Por isso o `complete` usa toda opção que cria um recurso ou que a AWS pode recusar.
 
 Uma opção pode ficar fora do apply real por quatro motivos, e só por eles:
 

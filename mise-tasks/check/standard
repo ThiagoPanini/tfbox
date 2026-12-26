@@ -19,11 +19,10 @@ SHELL_MODULES = {"modules/aws/ecs-service", "modules/aws/lambda-layer"}
 
 EXAMPLES = {"basic", "complete"}
 CONFIGURATION_FILES = ("main.tf", "variables.tf", "outputs.tf", "versions.tf")
-UNIT_TESTS = "tests/unit.tftest.hcl"
+UNIT_TESTS = re.compile(r"tests/[^/]+\.tftest\.hcl")
 REQUIRED_FILES = [
     *CONFIGURATION_FILES,
     *(f"examples/{example}/{name}" for example in sorted(EXAMPLES) for name in CONFIGURATION_FILES),
-    UNIT_TESTS,
 ]
 
 EXCEPTION = re.compile(r"(trivy|tfsec):ignore|tflint-ignore")
@@ -61,12 +60,14 @@ def check_layout():
     for name in REQUIRED_FILES:
         if name not in files:
             report(name, "missing (rule 1)")
+    if not any(map(UNIT_TESTS.fullmatch, files)):
+        report("tests", "has no .tftest.hcl file (rule 1)")
     examples = {name.split("/")[1] for name in files if re.match(r"examples/[^/]+/", name)}
     for example in sorted(examples - EXAMPLES):
         report(f"examples/{example}", "only basic and complete are allowed (rule 1)")
     for name in files:
-        if re.search(r"\.tftest\.(hcl|json)$", name) and name != UNIT_TESTS:
-            report(name, "the gate would never run it (rule 1)")
+        if re.search(r"\.tftest\.(hcl|json)$", name) and not UNIT_TESTS.fullmatch(name):
+            report(name, "the gate only runs tests/*.tftest.hcl (rule 1)")
         if Path(name).name.lower().startswith("readme"):
             report(name, "the documentation is generated from the code (rule 1)")
     for example in sorted(EXAMPLES):
@@ -130,17 +131,16 @@ def check_versions():
 
 
 def check_unit_tests():
-    if UNIT_TESTS not in texts:
-        return
-    text = without_comments(texts[UNIT_TESTS])
-    runs = blocks("run", text)
-    if not runs:
-        report(UNIT_TESTS, "has no run block (rule 9)")
-    if not re.search(r'^mock_provider "aws"', text, re.M):
-        report(UNIT_TESTS, "must mock the aws provider (rule 1)")
-    for run, body in runs:
-        if not re.search(r"^  command\s*= plan$", body, re.M):
-            report(UNIT_TESTS, f'run "{run}" must set command = plan (rule 1)')
+    for name in filter(UNIT_TESTS.fullmatch, texts):
+        text = without_comments(texts[name])
+        runs = blocks("run", text)
+        if not runs:
+            report(name, "has no run block (rule 9)")
+        if not re.search(r'^mock_provider "aws"', text, re.M):
+            report(name, "must mock the aws provider (rule 1)")
+        for run, body in runs:
+            if not re.search(r"^  command\s*= plan$", body, re.M):
+                report(name, f'run "{run}" must set command = plan (rule 1)')
 
 
 def check_region():

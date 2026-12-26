@@ -78,7 +78,7 @@ sed -i '/type        = string/d' "$copy/examples/basic/variables.tf"
 
 # --- standard ---
 
-defect no-tests standard 'tests/unit.tftest.hcl: missing'
+defect no-tests standard 'tests: has no .tftest.hcl file'
 rm -r "$copy/tests"
 
 defect no-examples standard 'examples/complete/main.tf: missing'
@@ -91,8 +91,9 @@ rm "$copy/versions.tf"
 defect extra-example standard 'examples/fifo: only basic and complete'
 cp -R "$copy/examples/basic" "$copy/examples/fifo"
 
-defect stray-test-file standard 'tests/fifo.tftest.hcl: the gate would never run it'
-cp "$copy/tests/unit.tftest.hcl" "$copy/tests/fifo.tftest.hcl"
+defect stray-test-file standard 'tests/fifo/unit.tftest.hcl: the gate only runs tests/*.tftest.hcl'
+mkdir "$copy/tests/fifo"
+cp "$copy/tests/unit.tftest.hcl" "$copy/tests/fifo"
 
 defect readme standard 'README.md: the documentation is generated'
 echo '# Queue' >"$copy/README.md"
@@ -141,8 +142,8 @@ provider "aws" {
 }
 TF
 
-defect unit-without-mock standard 'tests/unit.tftest.hcl: must mock the aws provider'
-sed -i '/^mock_provider/d' "$copy/tests/unit.tftest.hcl"
+defect unit-without-mock standard 'tests/fifo.tftest.hcl: must mock the aws provider'
+sed '/^mock_provider/d' "$copy/tests/unit.tftest.hcl" >"$copy/tests/fifo.tftest.hcl"
 
 defect unit-with-apply standard 'tests/unit.tftest.hcl: run "rejects_a_long_name" must set command = plan'
 sed -i '/^run "rejects_a_long_name"/,/^}/s/command = plan/command = apply/' "$copy/tests/unit.tftest.hcl"
@@ -203,6 +204,9 @@ sed -i 's/^  tags  *= var.tags$/&\n  colour = "red"/' "$copy/main.tf"
 
 defect failing-unit-test unit 'The queue must keep the given name.'
 sed -i '0,/== "orders"/s//== "invoices"/' "$copy/tests/unit.tftest.hcl"
+
+defect failing-test-in-another-file unit 'The queue must keep the given name.'
+sed '0,/== "orders"/s//== "invoices"/' "$copy/tests/unit.tftest.hcl" >"$copy/tests/fifo.tftest.hcl"
 
 defect no-unit-test-ran unit 'no unit test ran'
 sed -i '/^run/,$d' "$copy/tests/unit.tftest.hcl"
