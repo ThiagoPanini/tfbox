@@ -89,6 +89,11 @@ module "provisioned_table" {
     }
   }
 
+  ttl = {
+    attribute_name = "expires_at"
+    enabled        = false
+  }
+
   deletion_protection    = false
   point_in_time_recovery = { enabled = false }
 }
