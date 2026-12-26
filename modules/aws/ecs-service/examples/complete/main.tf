@@ -135,9 +135,6 @@ module "web" {
     "/var/run"         = 1
   }
 
-  # No task runs while this example is applied as a test.
-  desired_count = 0
-
   # The module lets the load balancer in. A service with tasks also needs an egress rule that lets them
   # reach the image, as the service above has.
   security_group = {
@@ -148,8 +145,11 @@ module "web" {
   load_balancer = {
     rule = {
       listener_arn = aws_lb_listener.https.arn
-      hosts        = ["www.example.com"]
+      hosts        = ["www.example.com", "www.example.org"]
       paths        = ["/", "/index.html"]
+
+      # The one of the listener is not valid for the second domain.
+      certificate = { arn = aws_iam_server_certificate.web.arn }
     }
 
     security_group = { id = aws_security_group.load_balancer.id }
@@ -161,6 +161,18 @@ module "web" {
       path    = "/index.html"
       matcher = "200-299"
     }
+  }
+
+  # A service that answers requests has a minimum of 1 or more. With 0, no task runs while this
+  # example is applied as a test.
+  autoscaling = {
+    min_capacity       = 0
+    max_capacity       = 4
+    cpu_target         = 60
+    memory_target      = 80
+    requests_target    = 1000
+    scale_in_cooldown  = 600
+    scale_out_cooldown = 30
   }
 
   tags = {
@@ -266,6 +278,24 @@ resource "tls_self_signed_cert" "main" {
 resource "aws_iam_server_certificate" "main" {
   name             = "${var.name_prefix}complete"
   certificate_body = tls_self_signed_cert.main.cert_pem
+  private_key      = tls_private_key.main.private_key_pem
+}
+
+# The one of the service itself, for the domain that the listener has no certificate for.
+resource "tls_self_signed_cert" "web" {
+  private_key_pem       = tls_private_key.main.private_key_pem
+  dns_names             = ["www.example.org"]
+  validity_period_hours = 24
+  allowed_uses          = ["digital_signature", "key_encipherment", "server_auth"]
+
+  subject {
+    common_name = "www.example.org"
+  }
+}
+
+resource "aws_iam_server_certificate" "web" {
+  name             = "${var.name_prefix}complete-web"
+  certificate_body = tls_self_signed_cert.web.cert_pem
   private_key      = tls_private_key.main.private_key_pem
 }
 

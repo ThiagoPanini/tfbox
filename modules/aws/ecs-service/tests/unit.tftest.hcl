@@ -463,6 +463,11 @@ run "creates_the_target_group_and_the_rule_of_the_given_listener" {
     )
     error_message = "The tasks must be registered in the target group that the module creates."
   }
+
+  assert {
+    condition     = length(aws_lb_listener_certificate.this) == 0
+    error_message = "The listener must keep only its own certificates when the service brings none."
+  }
 }
 
 # Written out, because another way of computing the four characters would replace the target group of
@@ -720,6 +725,51 @@ run "routes_by_host_and_path_in_the_given_priority" {
   assert {
     condition     = length(aws_lb_listener_rule.this[0].condition) == 2 && aws_lb_listener_rule.this[0].priority == 50000
     error_message = "The host and the path must be two conditions, which AWS asks for together, in the given priority."
+  }
+}
+
+run "adds_the_certificate_of_the_service_to_the_listener" {
+  command = plan
+
+  variables {
+    port = 8080
+    load_balancer = {
+      vpc_id = "vpc-main"
+      rule = {
+        listener_arn = var.listener_rule.listener_arn
+        hosts        = ["orders.example.com"]
+        certificate  = { arn = "arn:aws:acm:ca-central-1:123456789012:certificate/11111111-2222-3333-4444-555555555555" }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_lb_listener_certificate.this[0].listener_arn == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/app/main/50dc6c495c0c9188/f2f7dc8efc522ab2" &&
+      aws_lb_listener_certificate.this[0].certificate_arn == "arn:aws:acm:ca-central-1:123456789012:certificate/11111111-2222-3333-4444-555555555555"
+    )
+    error_message = "The certificate must go to the listener of the rule, next to the ones it already has."
+  }
+}
+
+run "accepts_a_server_certificate_from_iam" {
+  command = plan
+
+  variables {
+    port = 8080
+    load_balancer = {
+      vpc_id = "vpc-main"
+      rule = {
+        listener_arn = var.listener_rule.listener_arn
+        hosts        = ["orders.example.com"]
+        certificate  = { arn = "arn:aws:iam::123456789012:server-certificate/orders" }
+      }
+    }
+  }
+
+  assert {
+    condition     = aws_lb_listener_certificate.this[0].certificate_arn == "arn:aws:iam::123456789012:server-certificate/orders"
+    error_message = "The listener must receive the certificate from IAM as it receives the one from ACM."
   }
 }
 
@@ -1333,8 +1383,6 @@ run "leaves_the_number_of_tasks_to_the_scaling_on_request" {
   }
 }
 
-# Out of the real apply by exclusion: `complete` uses queue_steps, which excludes
-# the CPU and memory targets. The same goes for the next run.
 run "keeps_the_cpu_and_the_memory_of_the_service_at_their_targets" {
   command = plan
 
@@ -1392,6 +1440,75 @@ run "tracks_a_single_target_with_its_own_cooldowns" {
       one([for item in policy.target_tracking_scaling_policy_configuration : "${policy.name}, ${item.scale_in_cooldown}s in, ${item.scale_out_cooldown}s out"])
     ] == ["orders-memory, 900s in, 0s out"]
     error_message = "A target left out must have no policy, and the cooldowns must be the given ones."
+  }
+}
+
+run "keeps_the_requests_of_each_task_at_the_target" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main" }
+    autoscaling   = { min_capacity = 1, max_capacity = 10, requests_target = 1000, scale_in_cooldown = 600, scale_out_cooldown = 30 }
+  }
+
+  override_resource {
+    target          = aws_lb_target_group.this
+    override_during = plan
+    values = {
+      arn        = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders-6641/73e2d6bc24d8a067"
+      arn_suffix = "targetgroup/orders-6641/73e2d6bc24d8a067"
+    }
+  }
+
+  assert {
+    condition = (
+      aws_appautoscaling_policy.requests[0].name == "orders-requests" &&
+      aws_appautoscaling_policy.requests[0].policy_type == "TargetTrackingScaling" &&
+      aws_appautoscaling_policy.requests[0].service_namespace == "ecs" &&
+      aws_appautoscaling_policy.requests[0].scalable_dimension == "ecs:service:DesiredCount" &&
+      aws_appautoscaling_policy.requests[0].resource_id == "service/main/orders"
+    )
+    error_message = "The policy must be named after the service and act on its number of tasks."
+  }
+
+  assert {
+    condition = one([
+      for item in aws_appautoscaling_policy.requests[0].target_tracking_scaling_policy_configuration :
+      "${one(item.predefined_metric_specification).predefined_metric_type} at ${item.target_value}, ${item.scale_in_cooldown}s in, ${item.scale_out_cooldown}s out"
+    ]) == "ALBRequestCountPerTarget at 1000, 600s in, 30s out"
+    error_message = "The policy must keep the requests of each task at the target, with the given cooldowns."
+  }
+
+  assert {
+    condition = one([
+      for item in aws_appautoscaling_policy.requests[0].target_tracking_scaling_policy_configuration :
+      one(item.predefined_metric_specification).resource_label
+    ]) == "app/main/50dc6c495c0c9188/targetgroup/orders-6641/73e2d6bc24d8a067"
+    error_message = "The metric must be the one of the load balancer of the listener and of the target group of the service."
+  }
+
+  assert {
+    condition     = length(aws_appautoscaling_policy.utilization) == 0
+    error_message = "A target left out must have no policy."
+  }
+}
+
+run "tracks_the_requests_along_with_the_cpu" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main" }
+    autoscaling   = { min_capacity = 1, max_capacity = 10, requests_target = 1000, cpu_target = 60 }
+  }
+
+  assert {
+    condition = (
+      aws_appautoscaling_policy.requests[0].name == "orders-requests" &&
+      keys(aws_appautoscaling_policy.utilization) == ["cpu"]
+    )
+    error_message = "Each target must be a policy of its own."
   }
 }
 
@@ -2584,6 +2701,40 @@ run "rejects_a_memory_target_of_zero" {
   expect_failures = [var.autoscaling]
 }
 
+run "rejects_a_target_of_no_requests" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main" }
+    autoscaling   = { min_capacity = 1, max_capacity = 2, requests_target = 0 }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_requests_target_without_a_load_balancer" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = 1, max_capacity = 2, requests_target = 1000 }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_requests_target_for_a_target_group_that_already_exists" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { target_group_arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders/73e2d6bc24d8a067" }
+    autoscaling   = { min_capacity = 1, max_capacity = 2, requests_target = 1000 }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
 run "rejects_a_queue_with_a_minimum_of_no_tasks" {
   command = plan
 
@@ -2635,6 +2786,23 @@ run "rejects_queue_steps_along_with_another_target" {
       max_capacity = 2
       cpu_target   = 60
       queue_steps  = { name = "jobs", scale_out = [{ messages = 1, add = 1 }] }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_queue_steps_along_with_requests_target" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main" }
+    autoscaling = {
+      min_capacity    = 0
+      max_capacity    = 2
+      requests_target = 1000
+      queue_steps     = { name = "jobs", scale_out = [{ messages = 1, add = 1 }] }
     }
   }
 
@@ -2945,6 +3113,34 @@ run "rejects_a_fraction_of_priority" {
     load_balancer = {
       vpc_id = "vpc-main"
       rule   = { listener_arn = var.listener_rule.listener_arn, hosts = ["orders.example.com"], priority = 1.5 }
+    }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_domain_in_place_of_the_arn_of_its_certificate" {
+  command = plan
+
+  variables {
+    port = 8080
+    load_balancer = {
+      vpc_id = "vpc-main"
+      rule   = { listener_arn = var.listener_rule.listener_arn, hosts = ["orders.example.com"], certificate = { arn = "orders.example.com" } }
+    }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_certificate_without_an_arn" {
+  command = plan
+
+  variables {
+    port = 8080
+    load_balancer = {
+      vpc_id = "vpc-main"
+      rule   = { listener_arn = var.listener_rule.listener_arn, hosts = ["orders.example.com"], certificate = { arn = null } }
     }
   }
 

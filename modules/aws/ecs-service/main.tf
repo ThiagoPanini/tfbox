@@ -54,9 +54,10 @@
  * ```
  *
  * The service only takes ARNs and IDs, so the load balancer can be in another state
- * and serve many services. Whoever applies the service needs permission in Elastic
- * Load Balancing, for the target group and the rule, and in the security group of
- * the load balancer, which receives a rule.
+ * and serve many services. One with a domain of its own adds its certificate, created
+ * outside the module, to the listener. Whoever applies the service needs permission in
+ * Elastic Load Balancing, for the target group, the rule and that certificate, and in
+ * the security group of the load balancer, which receives a rule.
  *
  * `image` runs a ready image. `build` makes one from a directory with a Dockerfile
  * and sends it to a repository that goes away with the service. For that, the

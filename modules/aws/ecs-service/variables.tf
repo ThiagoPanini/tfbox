@@ -528,12 +528,13 @@ variable "security_group" {
 
 variable "autoscaling" {
   description = <<-EOT
-    Scales the number of tasks between a minimum and a maximum, or null to keep `desired_count`. It needs at least one target: `cpu_target`, `memory_target`, `queue` or `queue_steps`. With more than one, tasks are added when any of them asks for it, and removed only when all of them allow it.
+    Scales the number of tasks between a minimum and a maximum, or null to keep `desired_count`. It needs at least one target: `cpu_target`, `memory_target`, `requests_target`, `queue` or `queue_steps`. With more than one, tasks are added when any of them asks for it, and removed only when all of them allow it.
 
     - `min_capacity`: lowest number of tasks, of 0 or more. A new service starts with it. With 0, only `queue_steps` starts a task again in a service that got to none, because the other targets measure its running tasks.
     - `max_capacity`: highest number of tasks, of 1 or more.
     - `cpu_target`: average CPU use to keep, as a percentage of `cpu`, from 1 to 100.
     - `memory_target`: average memory use to keep, as a percentage of `memory`, from 1 to 100.
+    - `requests_target`: average number of requests per minute to keep for each task, above 0: 600 is 10 per second. It needs `load_balancer.rule`, because only an Application Load Balancer counts them. With a `min_capacity` of 0, a service without requests can get to no tasks, and new requests do not start one again.
     - `queue`: keeps the messages that wait in an SQS queue at `backlog_per_task` for each task, which is what AWS recommends for most workers. It always pays for at least one task: it needs a `min_capacity` of 1 or more.
       - `name`: name of the queue, in the account and region of the service.
       - `backlog_per_task`: messages that can wait for each task, above 0. Divide the wait that is acceptable by the time a task takes with one message: 10 seconds by 0.1 second is 100.
@@ -550,10 +551,11 @@ variable "autoscaling" {
     Turning the scaling on or off recreates a service that already exists, unless there is a `moved` block, which the introduction of the module shows. It also says which permission the first scaling of an account takes.
   EOT
   type = object({
-    min_capacity  = number
-    max_capacity  = number
-    cpu_target    = optional(number)
-    memory_target = optional(number)
+    min_capacity    = number
+    max_capacity    = number
+    cpu_target      = optional(number)
+    memory_target   = optional(number)
+    requests_target = optional(number)
     queue = optional(object({
       name             = string
       backlog_per_task = number
@@ -583,8 +585,8 @@ variable "autoscaling" {
   }
 
   validation {
-    condition     = var.autoscaling == null ? true : var.autoscaling.cpu_target != null || var.autoscaling.memory_target != null || var.autoscaling.queue != null || var.autoscaling.queue_steps != null
-    error_message = "autoscaling must have cpu_target, memory_target, queue or queue_steps."
+    condition     = var.autoscaling == null ? true : var.autoscaling.cpu_target != null || var.autoscaling.memory_target != null || var.autoscaling.requests_target != null || var.autoscaling.queue != null || var.autoscaling.queue_steps != null
+    error_message = "autoscaling must have cpu_target, memory_target, requests_target, queue or queue_steps."
   }
 
   validation {
@@ -595,6 +597,16 @@ variable "autoscaling" {
   validation {
     condition     = try(var.autoscaling.memory_target >= 1 && var.autoscaling.memory_target <= 100, true)
     error_message = "autoscaling.memory_target must be between 1 and 100, as a percentage."
+  }
+
+  validation {
+    condition     = try(var.autoscaling.requests_target > 0, true)
+    error_message = "autoscaling.requests_target must be above 0."
+  }
+
+  validation {
+    condition     = var.autoscaling == null ? true : var.autoscaling.requests_target == null ? true : var.load_balancer == null ? false : var.load_balancer.rule != null
+    error_message = "autoscaling.requests_target requires load_balancer.rule. A Network Load Balancer has no metric of requests, and with target_group_arn the module does not know the load balancer."
   }
 
   validation {
@@ -613,8 +625,8 @@ variable "autoscaling" {
   }
 
   validation {
-    condition     = try(var.autoscaling.queue_steps == null || (var.autoscaling.cpu_target == null && var.autoscaling.memory_target == null && var.autoscaling.queue == null), true)
-    error_message = "autoscaling.queue_steps must be the only target: cpu_target, memory_target and queue could remove tasks while the queue still has messages."
+    condition     = try(var.autoscaling.queue_steps == null || (var.autoscaling.cpu_target == null && var.autoscaling.memory_target == null && var.autoscaling.requests_target == null && var.autoscaling.queue == null), true)
+    error_message = "autoscaling.queue_steps must be the only target: cpu_target, memory_target, requests_target and queue could remove tasks while the queue still has messages."
   }
 
   validation {
@@ -648,6 +660,8 @@ variable "load_balancer" {
       - `hosts`: domains the service answers for, such as `orders.example.com` or `*.orders.example.com`. Defaults to any.
       - `paths`: paths the service answers for, such as `/orders` or `/orders/*`, which reach the container as they are. Defaults to any.
       - `priority`: place of the rule in the listener, from 1 to 50000, where the lowest number is tried first. Defaults to null, which puts a new rule after all the others. That is enough when each service has its own host, and rules that overlap need a number.
+      - `certificate`: certificate for the domains of this service, which the module adds to the ones of the listener. The load balancer chooses among them by the domain the client asks for. It only makes sense in an HTTPS listener, and a load balancer takes up to 25 besides the default ones. Defaults to null, which adds none. A certificate that several services use, such as a wildcard one, belongs to the listener: if two services add it, the first one to go away takes it from the other.
+        - `arn`: ARN of a certificate from ACM, already issued, or of a server certificate from IAM. The module does not create it.
 
     The next attributes are for the target group that the module creates, and are left out with `target_group_arn`:
 
@@ -680,6 +694,7 @@ variable "load_balancer" {
       hosts        = optional(list(string), [])
       paths        = optional(list(string), [])
       priority     = optional(number)
+      certificate  = optional(object({ arn = string }))
     }))
     vpc_id               = optional(string)
     security_group       = optional(object({ id = string }))
@@ -753,6 +768,13 @@ variable "load_balancer" {
   validation {
     condition     = try(var.load_balancer.rule.priority >= 1 && var.load_balancer.rule.priority <= 50000 && floor(var.load_balancer.rule.priority) == var.load_balancer.rule.priority, true)
     error_message = "load_balancer.rule.priority must be a whole number from 1 to 50000, or null."
+  }
+
+  validation {
+    condition = var.load_balancer == null ? true : var.load_balancer.rule == null ? true : var.load_balancer.rule.certificate == null ? true : can(
+      regex("^arn:aws[a-z-]*:(acm:[a-z0-9-]+:[0-9]{12}:certificate|iam::[0-9]{12}:server-certificate)/.+$", var.load_balancer.rule.certificate.arn)
+    )
+    error_message = "load_balancer.rule.certificate.arn must be the ARN of an ACM certificate or of an IAM server certificate. To add none, leave out the whole load_balancer.rule.certificate."
   }
 
   validation {

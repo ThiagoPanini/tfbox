@@ -103,3 +103,16 @@ resource "aws_lb_listener_rule" "this" {
 
   tags = var.tags
 }
+
+# The object decides, because the ARN of a certificate created in the same apply is unknown in the plan.
+resource "aws_lb_listener_certificate" "this" {
+  count = local.rule == null ? 0 : local.rule.certificate == null ? 0 : 1
+
+  listener_arn    = local.rule.listener_arn
+  certificate_arn = local.rule.certificate.arn
+
+  # The domain always has one of the two certificates while one takes the place of the other.
+  lifecycle {
+    create_before_destroy = true
+  }
+}
