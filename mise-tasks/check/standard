@@ -142,18 +142,6 @@ def check_unit_tests():
         if not re.search(r"^  command\s*= plan$", body, re.M):
             report(UNIT_TESTS, f'run "{run}" must set command = plan (rule 1)')
 
-    failures = re.findall(r"\bexpect_failures\s*=\s*\[(.*?)\]", text, re.S)
-    expected = re.findall(r"\bvar\.(\w+)", " ".join(failures))
-    for name in (name for name in texts if "/" not in name):
-        for variable, body in blocks("variable", texts[name]):
-            validations = len(re.findall(r"^  validation \{", body, re.M))
-            if expected.count(variable) < validations:
-                report(
-                    name,
-                    f"{variable} has {validations} validation(s) and "
-                    f"{expected.count(variable)} expected failure(s) in {UNIT_TESTS} (rule 9)",
-                )
-
 
 def check_region():
     for name, text in texts.items():

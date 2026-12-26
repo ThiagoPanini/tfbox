@@ -25,7 +25,7 @@ for module in "${modules[@]}"; do
     echo "not a module directory: $module (expected a path such as modules/aws/sqs-queue)" >&2
     exit 1
   fi
-  for check in format lint standard security unit; do
+  for check in format lint standard security unit validations; do
     tasks+=(::: "check:$check" "$module")
   done
   # A module without examples does not slip through: check:standard requires them.

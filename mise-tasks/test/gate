@@ -141,9 +141,6 @@ provider "aws" {
 }
 TF
 
-defect untested-validation standard 'variables.tf: dead_letter_queue has 1 validation(s) and 0 expected failure(s)'
-sed -i 's/expect_failures = \[var.dead_letter_queue\]/expect_failures = [var.name]/' "$copy/tests/unit.tftest.hcl"
-
 defect unit-without-mock standard 'tests/unit.tftest.hcl: must mock the aws provider'
 sed -i '/^mock_provider/d' "$copy/tests/unit.tftest.hcl"
 
@@ -212,6 +209,42 @@ sed -i '/^run/,$d' "$copy/tests/unit.tftest.hcl"
 
 defect unavailable-provider unit 'hashicorp/random'
 sed -i 's/^  required_providers {$/&\n    random = {\n      source  = "hashicorp\/random"\n      version = ">= 3.0"\n    }/' "$copy/versions.tf"
+
+# --- validations ---
+
+defect untested-validation validations 'variables.tf:18: no run breaks this validation of dead_letter_queue alone'
+sed -i '/^run "rejects_a_short_retention"/,$d' "$copy/tests/unit.tftest.hcl"
+
+# The unit test of the new validation passes, because the other one refuses its value.
+defect validation-tested-by-mistake validations 'variables.tf:10: no run breaks this validation of name alone'
+sed -i '8a\
+\
+  validation {\
+    condition     = length(var.name) > 0\
+    error_message = "The name must not be empty."\
+  }' "$copy/variables.tf"
+cat >>"$copy/tests/unit.tftest.hcl" <<'TF'
+
+run "rejects_an_empty_name" {
+  command = plan
+
+  variables {
+    name = join("", [for _ in range(77) : "x"])
+  }
+
+  expect_failures = [var.name]
+}
+TF
+
+defect two-validations-at-once validations 'run "rejects_a_long_name" must break one validation, and breaks: variables.tf:18; variables.tf:5 (rule 9)'
+sed -i -e 's/^    name = join.*/&\n    dead_letter_queue = { message_retention_seconds = 59 }/' \
+  -e 's/\[var.name\]/[var.name, var.dead_letter_queue]/' "$copy/tests/unit.tftest.hcl"
+
+defect expected-failure-that-does-not-come validations 'run "rejects_a_long_name" must break one validation, and breaks: none'
+sed -i 's/range(77)/range(76)/' "$copy/tests/unit.tftest.hcl"
+
+defect value-that-breaks-the-condition validations 'run "rejects_a_long_name" must break one validation, and breaks: Invalid function argument'
+sed -i 's/^    name = join.*/    name = null/' "$copy/tests/unit.tftest.hcl"
 
 # --- example ---
 
@@ -340,7 +373,7 @@ if ! mise run check "$work/correct" "$work/justified-exceptions" >"$output" 2>&1
   cat "$output" >&2
   fail "correct modules: the gate must pass"
 fi
-for run in format lint standard security unit example; do
+for run in format lint standard security unit validations example; do
   if grep -qF "[check:$run $work/correct" "$output"; then
     echo "ok   correct module: $run"
   else

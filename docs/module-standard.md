@@ -43,8 +43,8 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
 8. **Nome e tags passam sem transformação.** A convenção de nomes é de quem consome. Só se acrescenta o sufixo que a AWS exige, como `.fifo`. Todo nome que o módulo deriva começa com o nome do recurso principal (`<nome>-trigger`, nunca `trigger-<nome>`), e o teste unitário confere isso, comparando o nome inteiro ou, no mínimo, com `startswith`: o [papel de teste](aws-test-role.md#regras-para-exemplos-e-testes) nega o que foge do prefixo. A ressalva é o log group, que leva o prefixo do serviço da AWS antes do nome, como `/aws/lambda/<nome>` e `/ecs/<nome>`: é o nome que a própria AWS usa.
    Cobrado por revisão.
 
-9. **Interface descrita e testada.** Toda variável e todo output têm descrição, e toda variável tem tipo. Cada bloco `validation` tem um `run` próprio que espera a falha dele (`expect_failures`).
-   Cobrado por `check:lint` e `check:standard`. Que a falha esperada é a daquela validação, por revisão.
+9. **Interface descrita e testada.** Toda variável e todo output têm descrição, e toda variável tem tipo. Cada bloco `validation` tem um `run` próprio que espera a falha dele (`expect_failures`) e não viola nenhum outro.
+   Cobrado por `check:lint` e `check:validations`.
 
 10. **Versões sem teto.** `required_version = ">= 1.15"` e provider AWS `">= 6.0"`, ou um piso maior dentro da 6 se o módulo usa algo que a 6.0 não tem. Outros providers também só declaram piso. Tudo fica no `versions.tf`.
     Cobrado por `check:standard`, `check:lint` e `check:unit`. O piso do Terraform é declarado, e não testado: tudo roda só na versão do `mise.toml`. Que o módulo não usa um recurso da linguagem mais novo que a 1.15, por revisão.
