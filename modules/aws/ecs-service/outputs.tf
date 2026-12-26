@@ -1,3 +1,8 @@
+locals {
+  # Only one of the two exists.
+  service = one(concat(aws_ecs_service.this, aws_ecs_service.autoscaled))
+}
+
 output "name" {
   description = "Service name."
   value       = local.service.name

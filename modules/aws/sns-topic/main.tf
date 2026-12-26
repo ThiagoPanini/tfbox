@@ -18,10 +18,6 @@
  * of this module.
  */
 
-locals {
-  fifo_suffix = var.fifo == null ? "" : ".fifo"
-}
-
 resource "aws_sns_topic" "this" {
   name         = "${var.name}${local.fifo_suffix}"
   display_name = var.display_name

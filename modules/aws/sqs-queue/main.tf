@@ -17,8 +17,6 @@
  */
 
 locals {
-  fifo_suffix = var.fifo == null ? "" : ".fifo"
-
   # The provider refuses a KMS key next to any value of sqs_managed_sse_enabled, even false.
   sqs_managed_sse_enabled           = var.encryption.kms_key_id == null ? var.encryption.enabled : null
   kms_data_key_reuse_period_seconds = var.encryption.kms_key_id == null ? null : var.encryption.kms_data_key_reuse_period_seconds

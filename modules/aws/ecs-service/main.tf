@@ -155,8 +155,10 @@
 locals {
   security_group_ids = concat(var.security_group_ids, aws_security_group.this[*].id)
 
-  # Only one of the two exists.
-  service = one(concat(aws_ecs_service.this, aws_ecs_service.autoscaled))
+  target_group_arn = (
+    var.load_balancer == null ? null :
+    length(aws_lb_target_group.this) == 0 ? var.load_balancer.target_group_arn : aws_lb_target_group.this[0].arn
+  )
 }
 
 resource "aws_ecs_service" "this" {

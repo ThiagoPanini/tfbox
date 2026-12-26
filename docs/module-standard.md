@@ -16,16 +16,19 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
    main.tf  variables.tf  outputs.tf  versions.tf
    examples/basic/     main.tf  variables.tf  outputs.tf  versions.tf
    examples/complete/  main.tf  variables.tf  outputs.tf  versions.tf
-   tests/unit.tftest.hcl
+   tests/unit.tftest.hcl, ou um arquivo por assunto
    ```
 
-   Outros arquivos `.tf` agrupam recursos por assunto, como no guia de estilo da HashiCorp. Os exemplos são só esses dois, aplicáveis sem edição, e todo nome de recurso neles começa com a variável `name_prefix`. Os testes estão descritos [abaixo](#testes).
+   Outros arquivos `.tf` agrupam recursos por assunto, como no guia de estilo da HashiCorp. Um valor local fica no topo do arquivo que o usa ou, se mais de um o usa, em `locals.tf`. Um data source segue a mesma regra, com `data.tf`. Assim cada um só pode estar em dois lugares, e nenhum outro arquivo tem só valores locais.
+
+   Os exemplos são só esses dois, aplicáveis sem edição, e todo nome de recurso neles começa com a variável `name_prefix`. Os testes estão descritos [abaixo](#testes).
    Cobrado por `check:standard`, `check:lint` e `check:example`.
 
 2. **Documentação no código.** O `main.tf` abre com um único comentário `/** ... */`, que diz o que o módulo cria, as decisões de desenho e as ressalvas. Ele vira a introdução do módulo na Wiki, no meio da página, então não começa com título (`# ...`). Fora dele só há comentários `#`, e nenhum arquivo tem cabeçalho.
    Cobrado por `check:standard`; o conteúdo, por revisão.
 
-3. **Um recurso principal.** O módulo leva o nome do recurso principal e cria tudo o que é preciso para entregá-lo. Composição de vários recursos principais não pertence a este repositório.
+3. **Um recurso principal.** O módulo cria um recurso principal e tudo o que é preciso para entregá-lo. O que nasce e some com ele é opção do módulo dele. O que tem dono ou ciclo de vida próprio é outro módulo, mesmo que seja do mesmo serviço da AWS. Composição de vários recursos principais não pertence a este repositório.
+   O nome do módulo diz o que uma chamada entrega, com o serviço na frente quando o nome sozinho não o identifica: `sqs-queue` e `route53-zone`, mas `load-balancer` e `api-gateway`. O serviço sozinho, como `sqs` ou `route53`, não diz o que a chamada cria.
    Cobrado por revisão.
 
 4. **Uma instância por chamada.** Quem quer várias usa `for_each` no bloco `module`. O módulo não recebe lista de instâncias nem configura provider, o que impediria o `for_each`.
@@ -43,8 +46,9 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
 8. **Nome e tags passam sem transformação.** A convenção de nomes é de quem consome. Só se acrescenta o sufixo que a AWS exige, como `.fifo`. Todo nome que o módulo deriva começa com o nome do recurso principal (`<nome>-trigger`, nunca `trigger-<nome>`), e o teste unitário confere isso, comparando o nome inteiro ou, no mínimo, com `startswith`: o [papel de teste](aws-test-role.md#regras-para-exemplos-e-testes) nega o que foge do prefixo. A ressalva é o log group, que leva o prefixo do serviço da AWS antes do nome, como `/aws/lambda/<nome>` e `/ecs/<nome>`: é o nome que a própria AWS usa.
    Cobrado por revisão.
 
-9. **Interface descrita e testada.** Toda variável e todo output têm descrição, e toda variável tem tipo. Cada bloco `validation` tem um `run` próprio que espera a falha dele (`expect_failures`).
-   Cobrado por `check:lint` e `check:standard`. Que a falha esperada é a daquela validação, por revisão.
+9. **Interface descrita e testada.** Toda variável e todo output têm descrição, e toda variável tem tipo. Cada bloco `validation` tem um `run` próprio que espera a falha dele (`expect_failures`) e não viola nenhum outro.
+   Avaliar uma condição sobre `null` é erro, então a de um objeto opcional começa com `<objeto> == null ? true :`. Depois disso, a de um atributo opcional vai em `try(<condição>, true)`, e a de um obrigatório, em `try(<condição>, false)` ou `can(regex(...))`, que recusam o `null` com a mensagem da validação. Ele chega de um output ou de uma variável sem valor, e `try(<condição>, true)` o aceitaria.
+   Cobrado por `check:lint`, `check:standard` e `check:validations`.
 
 10. **Versões sem teto.** `required_version = ">= 1.15"` e provider AWS `">= 6.0"`, ou um piso maior dentro da 6 se o módulo usa algo que a 6.0 não tem. Outros providers também só declaram piso. Tudo fica no `versions.tf`.
     Cobrado por `check:standard`, `check:lint` e `check:unit`. O piso do Terraform é declarado, e não testado: tudo roda só na versão do `mise.toml`. Que o módulo não usa um recurso da linguagem mais novo que a 1.15, por revisão.
@@ -59,14 +63,16 @@ O que `modules/aws/sqs-queue` resolve e nenhum check cobra:
 - **Documento opcional vai num objeto** (`{ json, file }`), e o obrigatório é uma string. O `count` que liga o recurso compara a variável com `null`, e o Terraform recusa o `plan` quando essa comparação só se resolve no apply, como a de um documento que cita o ARN de um recurso ainda não criado. O objeto é conhecido mesmo quando o conteúdo dele não é.
 - **Desligar um default seguro é um atributo com nome** (`encryption = { enabled = false }`), nunca um `null`, que poderia vir de um descuido.
 - **Os atributos de um objeto são descritos na `description` da variável**, um por item de lista. É o que a Wiki mostra.
-- **A mensagem de validação diz o caminho do atributo e os valores aceitos.** Avaliar a condição sobre `null` é erro. Por isso, em objeto ou atributo opcional, ela fica em `<objeto> == null ? true : <condição>` ou em `try(<condição>, true)`. O `try` aceita também um nome digitado errado, e é o teste de falha esperada que denuncia isso.
+- **A mensagem de validação diz o caminho do atributo e os valores aceitos.**
 - **Política que cita o recurso fica num recurso separado** (`aws_sqs_queue_policy`), e não no argumento do recurso principal. Assim quem chama pode usar o ARN que o módulo devolve sem criar um ciclo, e desligar a política a remove de fato.
 
 ## Testes
 
-`tests/unit.tftest.hcl` leva `mock_provider "aws" {}` e `command = plan` em todo `run`. Roda sem credencial, cobre a lógica condicional e cada validação, e confere o comportamento pela interface do módulo. No `plan`, ARN e URL ainda são desconhecidos: para conferi-los, use `override_during = plan`. Um `run` que planeja um exemplo só é simulado se o `versions.tf` do exemplo declara o provider.
+Os testes unitários ficam em `tests/unit.tftest.hcl`. Quando ele passa de umas mil linhas, vira um arquivo por assunto, com o nome do `.tf` que prova, como em `modules/aws/ecs-service/tests`: quem mexe num assunto lê só o arquivo dele. O Terraform não tem como dividir valores entre arquivos, então cada um repete no topo os que usa.
 
-Nenhum outro arquivo `.tftest.hcl` é aceito, porque o gate não o executaria. O que só a AWS sabe responder é provado pelos exemplos, no [apply real](#apply-real). Por isso o `complete` usa toda opção que cria um recurso ou que a AWS pode recusar.
+Cada arquivo leva `mock_provider "aws" {}` e `command = plan` em todo `run`. Roda sem credencial, cobre a lógica condicional e cada validação, e confere o comportamento pela interface do módulo. No `plan`, ARN e URL ainda são desconhecidos: para conferi-los, use `override_during = plan`. Um `run` que planeja um exemplo só é simulado se o `versions.tf` do exemplo declara o provider.
+
+Um arquivo de teste fora de `tests/`, ou numa pasta dentro dela, é recusado, porque o gate não o executaria. O que só a AWS sabe responder é provado pelos exemplos, no [apply real](#apply-real). Por isso o `complete` usa toda opção que cria um recurso ou que a AWS pode recusar.
 
 Uma opção pode ficar fora do apply real por quatro motivos, e só por eles:
 

@@ -19,11 +19,10 @@ SHELL_MODULES = {"modules/aws/ecs-service", "modules/aws/lambda-layer"}
 
 EXAMPLES = {"basic", "complete"}
 CONFIGURATION_FILES = ("main.tf", "variables.tf", "outputs.tf", "versions.tf")
-UNIT_TESTS = "tests/unit.tftest.hcl"
+UNIT_TESTS = re.compile(r"tests/[^/]+\.tftest\.hcl")
 REQUIRED_FILES = [
     *CONFIGURATION_FILES,
     *(f"examples/{example}/{name}" for example in sorted(EXAMPLES) for name in CONFIGURATION_FILES),
-    UNIT_TESTS,
 ]
 
 EXCEPTION = re.compile(r"(trivy|tfsec):ignore|tflint-ignore")
@@ -61,18 +60,36 @@ def check_layout():
     for name in REQUIRED_FILES:
         if name not in files:
             report(name, "missing (rule 1)")
+    if not any(map(UNIT_TESTS.fullmatch, files)):
+        report("tests", "has no .tftest.hcl file (rule 1)")
     examples = {name.split("/")[1] for name in files if re.match(r"examples/[^/]+/", name)}
     for example in sorted(examples - EXAMPLES):
         report(f"examples/{example}", "only basic and complete are allowed (rule 1)")
     for name in files:
-        if re.search(r"\.tftest\.(hcl|json)$", name) and name != UNIT_TESTS:
-            report(name, "the gate would never run it (rule 1)")
+        if re.search(r"\.tftest\.(hcl|json)$", name) and not UNIT_TESTS.fullmatch(name):
+            report(name, "the gate only runs tests/*.tftest.hcl (rule 1)")
         if Path(name).name.lower().startswith("readme"):
             report(name, "the documentation is generated from the code (rule 1)")
     for example in sorted(EXAMPLES):
         name = f"examples/{example}/variables.tf"
         if name in texts and "name_prefix" not in dict(blocks("variable", texts[name])):
             report(name, "must declare name_prefix, used by every resource name (rule 1)")
+
+
+def check_placement():
+    """A local or a data source is in the file that uses it, or in the shared one if several do."""
+    root = {name: without_comments(text) for name, text in texts.items() if re.fullmatch(r"[^/]+\.tf", name)}
+    for name, text in root.items():
+        bodies = re.findall(r"^locals \{\n(.*?)^\}", text, re.M | re.S)
+        declared = [(f"local.{local}", "locals.tf") for body in bodies for local in re.findall(r"^  (\w+)\s*=", body, re.M)]
+        declared += [(f"data.{kind}.{label}", "data.tf") for kind, label in re.findall(r'^data "(.+?)" "(.+?)"', text, re.M)]
+        for reference, shared in declared:
+            users = [other for other, content in root.items() if re.search(rf"\b{re.escape(reference)}\b", content)]
+            # One that no file uses is for check:lint.
+            if len(users) == 1 and name != users[0]:
+                report(name, f"{reference} belongs in {users[0]}, the only file that uses it (rule 1)")
+            elif len(users) > 1 and name != shared:
+                report(name, f"{reference} belongs in {shared}, because {' and '.join(users)} use it (rule 1)")
 
 
 def check_comments():
@@ -130,29 +147,59 @@ def check_versions():
 
 
 def check_unit_tests():
-    if UNIT_TESTS not in texts:
-        return
-    text = without_comments(texts[UNIT_TESTS])
-    runs = blocks("run", text)
-    if not runs:
-        report(UNIT_TESTS, "has no run block (rule 9)")
-    if not re.search(r'^mock_provider "aws"', text, re.M):
-        report(UNIT_TESTS, "must mock the aws provider (rule 1)")
-    for run, body in runs:
-        if not re.search(r"^  command\s*= plan$", body, re.M):
-            report(UNIT_TESTS, f'run "{run}" must set command = plan (rule 1)')
+    for name in filter(UNIT_TESTS.fullmatch, texts):
+        text = without_comments(texts[name])
+        runs = blocks("run", text)
+        if not runs:
+            report(name, "has no run block (rule 9)")
+        if not re.search(r'^mock_provider "aws"', text, re.M):
+            report(name, "must mock the aws provider (rule 1)")
+        for run, body in runs:
+            if not re.search(r"^  command\s*= plan$", body, re.M):
+                report(name, f'run "{run}" must set command = plan (rule 1)')
 
-    failures = re.findall(r"\bexpect_failures\s*=\s*\[(.*?)\]", text, re.S)
-    expected = re.findall(r"\bvar\.(\w+)", " ".join(failures))
+
+def required_attributes(type_expression):
+    """Paths of the attributes of an object type that have no optional(), such as queue.name."""
+    prefixes, name, required = [], "", set()
+    for token in re.finditer(r'"(?:[^"\\]|\\.)*"|(\w+)\s*=\s*(optional\()?|(object\()?\{|\}', type_expression):
+        attribute, optional, of_object = token.groups()
+        if token[0].endswith("{"):
+            # The other braces are of a default, which declares nothing.
+            prefixes.append((f"{prefixes[-1]}{name}." if prefixes else "") if of_object else None)
+        elif token[0] == "}":
+            prefixes.pop()
+        elif attribute and prefixes[-1] is not None:
+            name = attribute
+            if not optional:
+                required.add(prefixes[-1] + name)
+    return required
+
+
+def arguments_of(function, expression):
+    """What each call of a function has between its parentheses."""
+    expression = re.sub(r'"(?:[^"\\]|\\.)*"', '""', expression)
+    for call in re.finditer(rf"\b{function}\(", expression):
+        depth, end = 1, call.end()
+        while depth:
+            depth += {"(": 1, ")": -1}.get(expression[end], 0)
+            end += 1
+        yield expression[call.end() : end - 1]
+
+
+def check_nulls():
+    """A null in a required attribute is a mistake of the caller, and try(..., true) would accept it."""
     for name in (name for name in texts if "/" not in name):
         for variable, body in blocks("variable", texts[name]):
-            validations = len(re.findall(r"^  validation \{", body, re.M))
-            if expected.count(variable) < validations:
-                report(
-                    name,
-                    f"{variable} has {validations} validation(s) and "
-                    f"{expected.count(variable)} expected failure(s) in {UNIT_TESTS} (rule 9)",
-                )
+            settings = re.split(r"^  (?=\w)", body, flags=re.M)
+            types = [text.partition("=")[2] for text in settings if text.startswith("type ")]
+            required = required_attributes("".join(types))
+            for validation in (text for text in settings if text.startswith("validation ")):
+                for arguments in arguments_of("try", validation):
+                    used = re.findall(rf"\bvar\.{variable}\.([\w.]+)", arguments)
+                    for path in sorted(required.intersection(used)):
+                        if re.search(r",\s*true\s*$", arguments):
+                            report(name, f"try(..., true) accepts a null in {variable}.{path}, which is required (rule 9)")
 
 
 def check_region():
@@ -176,11 +223,13 @@ def check_exceptions():
 
 
 check_layout()
+check_placement()
 check_comments()
 check_provider_blocks()
 check_shell()
 check_versions()
 check_unit_tests()
+check_nulls()
 check_region()
 check_exceptions()
 

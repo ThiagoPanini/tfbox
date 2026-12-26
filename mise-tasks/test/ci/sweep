@@ -1,0 +1,182 @@
+#!/usr/bin/env bash
+#MISE description="Prove what ci:sweep deletes, what it leaves and when it fails"
+#MISE hide=true
+#MISE quiet=true
+set -euo pipefail
+
+. tests/ci/lib.sh
+use_fakes
+
+new_case "leftovers of every kind"
+cat >"$FAKE_AWS" <<'JSON'
+{
+  "rules": {"tfbox-test-7-a-trigger": ["function", "queue"], "nightly": ["backup"]},
+  "functions": ["tfbox-test-7-a"],
+  "layers": {"tfbox-test-7-a": [1, 3], "shared": [1]},
+  "scaling_policies": {
+    "service/tfbox-test-7-a/worker/tfbox-test-7-a-cpu": ["TargetTracking-service/tfbox-test-7-a/worker-AlarmHigh-1f0c"],
+    "service/shop/web/tfbox-test-7-a-cpu": ["TargetTracking-service/shop/web-AlarmHigh-9e2b"]
+  },
+  "scalable_targets": {"service/tfbox-test-7-a/worker": {"Name": "tfbox-test-7-a"}, "service/shop/web": {"Name": "shop"}},
+  "alarms": [
+    "TargetTracking-service/tfbox-test-7-a/worker-AlarmHigh-1f0c", "TargetTracking-service/shop/web-AlarmHigh-9e2b",
+    "TargetTracking-service/tfbox-test-7-b/worker-AlarmLow-77aa", "tfbox-test-7-a-queue", "billing"
+  ],
+  "clusters": ["tfbox-test-7-a", "shop"],
+  "services": {"tfbox-test-7-a/worker": 1, "shop/tfbox-test-7-a": 1},
+  "load_balancers": {
+    "app/tfbox-test-7-a/1f0c": ["tfbox-test-7-a/9e2b", "tfbox-test-7-a-cert", "sg-1"],
+    "net/tfbox-test-7-b/77aa": [], "app/shop/4d1e": ["shop/5b3f", "shop", "sg-2"]
+  },
+  "target_groups": ["tfbox-test-7-a/9e2b", "shop/5b3f"],
+  "server_certificates": ["tfbox-test-7-a-cert", "shop"],
+  "buckets": {"tfbox-test-7-a": {"ELBAccessLogTestFile": ["null"]}, "shop": {"tfbox-test-7-a": ["null"]}},
+  "task_definitions": {"tfbox-test-7-a:1": "ACTIVE", "tfbox-test-7-a:2": "ACTIVE", "shop:2": "ACTIVE"},
+  "repositories": {"tfbox-test-7-a": ["1f0c", "latest"], "shop": ["latest"]},
+  "security_groups": {"sg-1": {"Name": "tfbox-test-7-a"}, "sg-2": {"Name": "shop"}, "sg-3": {}},
+  "log_groups": [
+    "/aws/lambda/tfbox-test-7-a", "tfbox-test-7-b", "/aws/lambda/billing",
+    "/aws/ecs/containerinsights/tfbox-test-7-a/performance", "/aws/ecs/containerinsights/shop/performance",
+    "/ecs/tfbox-test-7-a", "/ecs/shop"
+  ],
+  "topics": {"tfbox-test-7-a": ["1f0c", "PendingConfirmation"], "tfbox-test-7-b.fifo": [], "alerts": ["9e2b"]},
+  "queues": ["tfbox-test-7-a", "tfbox-test-7-a-dlq.fifo"],
+  "tables": ["tfbox-test-7-a", "customers"],
+  "roles": {
+    "tfbox-test-7-a": {"attached": ["tfbox-test-7-a-read", "ReadOnlyAccess"], "inline": ["logs"]},
+    "tfbox-ci-test-role": {"attached": ["tfbox-ci-test-policy"], "inline": []}
+  },
+  "policies": {"tfbox-test-7-a-read": ["v3", "v1", "v2"], "tfbox-ci-test-policy": ["v1"]}
+}
+JSON
+expect passes "nothing left" "${sweep[@]}"
+# What refers to a resource, or writes to it, goes before it.
+expect_absent "deleting scalable target*deleting scaling policy"
+expect_absent "deleting alarm*deleting scalable target"
+expect_absent "deleting service*deleting alarm"
+expect_absent "deleting load balancer*deleting service"
+for used in "target group" "server certificate" bucket; do
+  expect_absent "deleting $used*deleting load balancer"
+  expect_absent "deleting security group*deleting $used"
+done
+expect_absent "deleting task definition*deleting service"
+expect_absent "deleting repository*deleting task definition"
+expect_absent "deleting security group*deleting repository"
+expect_absent "deleting cluster*deleting security group"
+expect_absent "deleting log group*deleting cluster"
+expect_account '{"alarms": ["TargetTracking-service/shop/web-AlarmHigh-9e2b", "billing"], "buckets": {"shop": {"tfbox-test-7-a": ["null"]}}, "clusters": ["shop"], "layers": {"shared": [1]}, "load_balancers": {"app/shop/4d1e": ["shop/5b3f", "shop", "sg-2"]}, "log_groups": ["/aws/lambda/billing", "/aws/ecs/containerinsights/shop/performance", "/ecs/shop"], "policies": {"tfbox-ci-test-policy": ["v1"]}, "repositories": {"shop": ["latest"]}, "roles": {"tfbox-ci-test-role": {"attached": ["tfbox-ci-test-policy"], "inline": []}}, "rules": {"nightly": ["backup"]}, "scalable_targets": {"service/shop/web": {"Name": "shop"}}, "scaling_policies": {"service/shop/web/tfbox-test-7-a-cpu": ["TargetTracking-service/shop/web-AlarmHigh-9e2b"]}, "security_groups": {"sg-2": {"Name": "shop"}, "sg-3": {}}, "server_certificates": ["shop"], "services": {"shop/tfbox-test-7-a": 1}, "tables": ["customers"], "target_groups": ["shop/5b3f"], "task_definitions": {"shop:2": "ACTIVE", "tfbox-test-7-a:1": "DELETE_IN_PROGRESS", "tfbox-test-7-a:2": "DELETE_IN_PROGRESS"}, "topics": {"alerts": ["9e2b"]}}'
+
+new_case "nothing to clean"
+echo '{"tables": ["customers"]}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{"tables": ["customers"]}'
+
+new_case "resource that is still being created"
+echo '{"clusters": ["tfbox-test-7-a"], "tables": ["tfbox-test-7-b"], "busy": ["tfbox-test-7-a", "tfbox-test-7-b"]}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{}'
+
+new_case "deleted queue that SQS goes on listing"
+echo '{"queues": ["tfbox-test-7-a"], "slow": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
+expect passes "nothing left with the prefix tfbox-test-, except queues that SQS agreed to delete and still lists: 1" "${sweep[@]}"
+
+new_case "deleted table that does not go away"
+echo '{"tables": ["tfbox-test-7-a"], "slow": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
+expect fails "cannot delete table tfbox-test-7-a" "${sweep_once[@]}"
+
+new_case "deleted cluster that ECS goes on listing as inactive"
+echo '{"clusters": ["tfbox-test-7-a"], "slow": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{"fading_clusters": ["tfbox-test-7-a"]}'
+
+new_case "more inactive clusters than ECS describes at a time"
+inactive=$(seq --format='"tfbox-test-%g"' --separator=, 101)
+echo "{\"fading_clusters\": [$inactive]}" >"$FAKE_AWS"
+expect passes "nothing left with the prefix tfbox-test-, except clusters that ECS still lists as inactive: 101" "${sweep[@]}"
+
+new_case "service that is still draining when its cluster is deleted"
+echo '{"clusters": ["tfbox-test-7-a"], "services": {"tfbox-test-7-a/worker": 0}, "slow": ["tfbox-test-7-a/worker"]}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{}'
+
+new_case "revision of a task definition that is not active"
+echo '{"task_definitions": {"tfbox-test-7-a:1": "INACTIVE", "tfbox-test-7-a:2": "DELETE_IN_PROGRESS"}}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_absent "deleting"
+expect_account '{"task_definitions": {"tfbox-test-7-a:1": "INACTIVE", "tfbox-test-7-a:2": "DELETE_IN_PROGRESS"}}'
+
+new_case "scalable target that is gone and still listed"
+echo '{"fading_scalable_targets": ["service/tfbox-test-7-a/worker"], "fading_scaling_policies": ["service/tfbox-test-7-a/worker/cpu"]}' >"$FAKE_AWS"
+expect passes "nothing left with the prefix tfbox-test-, except scaling policies and targets that are gone and AWS still lists: 2" "${sweep[@]}"
+
+new_case "scalable target that goes on being listed after it is deleted"
+echo '{"scalable_targets": {"service/tfbox-test-7-a/worker": {"Name": "tfbox-test-7-a"}}, "slow": ["service/tfbox-test-7-a/worker"]}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{"fading_scalable_targets": ["service/tfbox-test-7-a/worker"]}'
+
+new_case "scalable target without the tag that the role asks for"
+echo '{"scalable_targets": {"service/tfbox-test-7-a/worker": {}}}' >"$FAKE_AWS"
+expect fails "cannot delete scalable target tfbox-test-7-a/worker: An error occurred (AccessDenied)" "${sweep_once[@]}"
+expect_account '{"scalable_targets": {"service/tfbox-test-7-a/worker": {}}}'
+
+new_case "refused deletion"
+echo '{"queues": ["tfbox-test-7-a"], "tables": ["tfbox-test-7-a"], "broken": ["delete-queue"]}' >"$FAKE_AWS"
+expect fails "cannot delete queue tfbox-test-7-a: An error occurred (InternalError)" "${sweep_once[@]}"
+expect_account '{"broken": ["delete-queue"], "queues": ["tfbox-test-7-a"]}'
+
+new_case "refused deletion of a cluster"
+echo '{"clusters": ["tfbox-test-7-a"], "broken": ["delete-cluster"]}' >"$FAKE_AWS"
+expect fails "cannot delete cluster tfbox-test-7-a: An error occurred (InternalError)" "${sweep_once[@]}"
+expect_absent 123456789012
+
+new_case "refused deletion of what a service leaves"
+cat >"$FAKE_AWS" <<'JSON'
+{
+  "scaling_policies": {"service/tfbox-test-7-a/worker/cpu": []},
+  "scalable_targets": {"service/tfbox-test-7-a/worker": {"Name": "tfbox-test-7-a"}},
+  "alarms": ["tfbox-test-7-a-queue"],
+  "clusters": ["tfbox-test-7-a"],
+  "services": {"tfbox-test-7-a/worker": 0},
+  "task_definitions": {"tfbox-test-7-a:1": "ACTIVE"},
+  "repositories": {"tfbox-test-7-a": ["latest"]},
+  "security_groups": {"sg-1": {"Name": "tfbox-test-7-a"}},
+  "broken": [
+    "delete-scaling-policy", "deregister-scalable-target", "delete-alarms",
+    "delete-service", "deregister-task-definition", "delete-repository", "delete-security-group"
+  ]
+}
+JSON
+expect fails "\
+cannot delete scaling policy tfbox-test-7-a/worker/cpu: $broken DeleteScalingPolicy operation: the service failed in the account <account>
+cannot delete scalable target tfbox-test-7-a/worker: $broken DeregisterScalableTarget operation: the service failed in the account <account>
+cannot delete alarm tfbox-test-7-a-queue: $broken DeleteAlarms operation: the service failed in the account <account>
+cannot delete service tfbox-test-7-a/worker: $broken DeleteService operation: the service failed in the account <account>
+cannot delete task definition tfbox-test-7-a:1: $broken DeregisterTaskDefinition operation: the service failed in the account <account>
+cannot delete repository tfbox-test-7-a: $broken DeleteRepository operation: the service failed in the account <account>
+cannot delete security group tfbox-test-7-a/sg-1: $broken DeleteSecurityGroup operation: the service failed in the account <account>
+cannot delete cluster tfbox-test-7-a: " "${sweep_once[@]}"
+expect_absent 123456789012
+
+new_case "cluster that ECS goes on listing and no longer finds"
+echo '{"vanished_clusters": ["tfbox-test-7-a"], "queues": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
+expect fails "cannot delete cluster tfbox-test-7-a: An error occurred (ResourceNotFoundException)" "${sweep_once[@]}"
+expect_account '{"vanished_clusters": ["tfbox-test-7-a"]}'
+
+new_case "failed listing"
+echo '{"topics": {"tfbox-test-7-a": []}, "broken": ["list-topics"]}' >"$FAKE_AWS"
+expect fails "cannot tell what is in the region: An error occurred (InternalError)" "${sweep[@]}"
+
+new_case "function from outside the tests"
+echo '{"functions": ["billing", "tfbox-test-7-a", "payroll"]}' >"$FAKE_AWS"
+expect fails "not from the tests: 2." "${sweep[@]}"
+expect_account '{"functions": ["billing", "payroll"]}'
+for secret in billing payroll someone-else 123456789012; do
+  expect_absent "$secret"
+done
+
+new_case "sweep outside the CI"
+echo '{"queues": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
+GITHUB_ACTIONS='' expect fails "only the CI" "${sweep[@]}"
+expect_account '{"queues": ["tfbox-test-7-a"]}'
+
+exit "$status"

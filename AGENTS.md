@@ -21,11 +21,10 @@ O trabalho está pronto quando o gate fica verde para o que você mudou.
 mise run check modules/aws/<módulo>
 
 # o harness: o repositório inteiro e a prova de que cada check acusa
-mise run check
-mise run test:gate
-mise run test:ci
-mise run test:github-settings
+mise run test
 ```
+
+Enquanto muda um script da CI, rode só a prova dele: `mise run test:ci:<script>`.
 
 ## Regras
 
