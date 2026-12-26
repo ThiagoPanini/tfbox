@@ -16,14 +16,15 @@ behind: SQS may go on listing a queue for a minute.
 
 A scaling policy or target, a load balancer, a server certificate or a bucket that
 AWS no longer finds counts as deleted, even if it is still listed. A policy goes away
-with its target.
+with its target. Both go before the service, because AWS does not say whether it removes
+the target of a deleted one.
 
 A load balancer takes its listeners and rules with it. Its deletion protection is
-turned off first. The network interfaces that it leaves hold its security groups for a
-while, and its target groups and certificates may still be in use: those deletions are
-tried again, as any other that AWS refuses. The log tells how long each one took. The
-certificate of a Network Load Balancer takes the longest, about 4 minutes, even if its
-listener is deleted first.
+turned off first. The network interfaces that it leaves hold its security groups for 18
+to 50 seconds in the known cases, and its target groups and certificates may still be in
+use: those deletions are tried again, as any other that AWS refuses. The log tells how
+long each one took. The certificate of a Network Load Balancer takes the longest, about
+4 minutes, even if its listener is deleted first.
 
 A security group loses its rules before it is deleted: the ones of a load balancer and
 of a service refer to each other, and AWS refuses to delete a group that a rule of
