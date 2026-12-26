@@ -103,6 +103,33 @@ variable "stream" {
   }
 }
 
+variable "deletion_protection" {
+  description = "Whether AWS refuses to delete the table. That also blocks a change of the name of the table or of its keys, because both recreate it. Deleting the table on purpose takes two steps: apply with false, and only then delete it."
+  type        = bool
+  default     = true
+  nullable    = false
+}
+
+variable "point_in_time_recovery" {
+  description = <<-EOT
+    Continuous backup of the table, on by default. It restores the table, as a new one, to any second of the period it covers.
+
+    - `enabled`: set to false to turn the backup off and not pay for it. The points it could restore are lost. Defaults to true.
+    - `recovery_period_in_days`: how many days back the table can be restored, from 1 to 35. A shorter period does not cost less, because AWS charges for the size of the table. Defaults to 35.
+  EOT
+  type = object({
+    enabled                 = optional(bool, true)
+    recovery_period_in_days = optional(number, 35)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = var.point_in_time_recovery.recovery_period_in_days >= 1 && var.point_in_time_recovery.recovery_period_in_days <= 35 && floor(var.point_in_time_recovery.recovery_period_in_days) == var.point_in_time_recovery.recovery_period_in_days
+    error_message = "point_in_time_recovery.recovery_period_in_days must be a whole number from 1 to 35."
+  }
+}
+
 variable "tags" {
   description = "Tags of the table."
   type        = map(string)
