@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
-# MISE description="Check the message and the scope of the commits a branch adds to main"
+# MISE description="Check the message, the scope and the language of the commits a branch adds to main"
 # USAGE arg "[base]" help="Branch the commits will be merged into; none means origin/main"
 """Conventional Commits, and one module per commit, with the module as scope.
 
 The release derives the version and the changelog of a module from the commits
 that touch it. Merge commits are exempt.
+
+The messages are in English, like the pages the changelog goes to. Portuguese is told
+by its accented letters, so a message that happens to have none goes unnoticed.
 """
 
 import os
 import re
 import subprocess
 import sys
+
+PORTUGUESE = re.compile(r"\w*[ãõáâàéêíóôúç]\w*", re.IGNORECASE)
+# The trailers that name a person, whose name may have an accent.
+PERSON = re.compile(r"^[\w-]+: .*<\S+@\S+>$", re.MULTILINE)
 
 
 def git(*arguments):
@@ -41,6 +48,9 @@ if not commits:
 
 problems = []
 for commit, subject in commits:
+    message = PERSON.sub("", git("show", "--no-patch", "--format=%B", commit))
+    if word := PORTUGUESE.search(message):
+        problems.append(f'{commit[:7]} "{subject}" has "{word[0]}": write the message in English, without accents')
     modules = modules_touched(commit)
     scope = re.match(r"\w+\(([^()]*)\)!?:", subject)
     if len(modules) > 1:
