@@ -317,7 +317,7 @@ variable "ttl" {
   description = <<-EOT
     Expiration of the items, or null to keep them until something deletes them. AWS deletes an expired item at no cost.
 
-    - `attribute_name`: attribute with the expiration of the item, as a number in seconds since 1970. AWS ignores any other format, without a warning. An item without the attribute never expires. If the attribute is also a key, its type must be `N`.
+    - `attribute_name`: attribute with the expiration of the item, as a number in seconds since 1970. AWS ignores any other format, without a warning. An item without the attribute never expires. If the attribute is also a key, its type must be `N`, unless `enabled` is false.
     - `enabled`: set to false to turn the expiration off. Defaults to true.
 
     AWS may take a few days to delete an expired item, and until then the queries still return it: filter the expired ones out when that matters. The stream gets the deletion too, with `dynamodb.amazonaws.com` as its author.
@@ -338,7 +338,7 @@ variable "ttl" {
   }
 
   validation {
-    condition = var.ttl == null ? true : alltrue([
+    condition = var.ttl == null ? true : !var.ttl.enabled || alltrue([
       for key in concat(
         [var.partition_key],
         var.sort_key == null ? [] : [var.sort_key],

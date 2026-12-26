@@ -68,6 +68,20 @@ run "expires_the_items_by_a_key_of_type_number" {
   }
 }
 
+# DynamoDB expires no item by such a key, but the TTL may have been turned on outside Terraform.
+run "turns_off_a_ttl_by_a_key_that_is_not_a_number" {
+  command = plan
+
+  variables {
+    ttl = { attribute_name = "customer_id", enabled = false }
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.this.ttl[0].enabled == false && aws_dynamodb_table.this.ttl[0].attribute_name == "customer_id"
+    error_message = "The type of the key must not stop the TTL from being turned off."
+  }
+}
+
 run "accepts_a_ttl_attribute_of_255_characters" {
   command = plan
 
