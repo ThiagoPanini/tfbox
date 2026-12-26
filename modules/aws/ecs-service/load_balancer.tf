@@ -1,10 +1,12 @@
 locals {
-  rule = var.load_balancer == null ? null : var.load_balancer.rule
+  rule     = var.load_balancer == null ? null : var.load_balancer.rule
+  listener = var.load_balancer == null ? null : var.load_balancer.listener
 
   # What each form of load_balancer that creates a target group puts in it.
-  target_group = local.rule == null ? null : {
+  rule_target_group = local.rule == null ? null : {
     protocol             = coalesce(var.load_balancer.protocol, "HTTP")
     protocol_version     = coalesce(var.load_balancer.protocol_version, "HTTP1")
+    preserve_client_ip   = null
     deregistration_delay = coalesce(var.load_balancer.deregistration_delay, 30)
 
     # Over gRPC, the defaults of AWS. They are sent because AWS keeps the last value of what is left out.
@@ -14,6 +16,23 @@ locals {
       matcher  = coalesce(var.load_balancer.health_check.matcher, var.load_balancer.protocol_version == "GRPC" ? "12" : "200")
     }
   }
+
+  listener_target_group = local.listener == null ? null : {
+    protocol             = "TCP"
+    protocol_version     = null
+    preserve_client_ip   = local.listener.preserve_client_ip
+    deregistration_delay = coalesce(var.load_balancer.deregistration_delay, 120)
+
+    # Without a path, the check is over TCP. The empty strings clear what an earlier HTTP check had: the
+    # provider keeps the last value of a null, and refuses it in a TCP check.
+    health_check = var.load_balancer.health_check.path == null ? { protocol = "TCP", path = "", matcher = "" } : {
+      protocol = "HTTP"
+      path     = var.load_balancer.health_check.path
+      matcher  = coalesce(var.load_balancer.health_check.matcher, "200")
+    }
+  }
+
+  target_group = local.rule == null ? local.listener_target_group : local.rule_target_group
 
   target_group_vpc_id = local.target_group == null ? null : coalesce(var.load_balancer.vpc_id, one(var.security_group[*].vpc_id))
 
@@ -45,6 +64,7 @@ resource "aws_lb_target_group" "this" {
   protocol_version = local.target_group.protocol_version
 
   deregistration_delay = local.target_group.deregistration_delay
+  preserve_client_ip   = local.target_group.preserve_client_ip
 
   # The provider takes a health check without a protocol for an HTTP one, whatever the target group speaks.
   health_check {
@@ -115,4 +135,23 @@ resource "aws_lb_listener_certificate" "this" {
   lifecycle {
     create_before_destroy = true
   }
+}
+
+resource "aws_lb_listener" "this" {
+  count = local.listener == null ? 0 : 1
+
+  load_balancer_arn = local.listener.load_balancer_arn
+  port              = local.listener.port
+  protocol          = local.listener.protocol
+  certificate_arn   = local.listener.certificate_arn
+
+  # AWS refuses a policy in a TCP listener.
+  ssl_policy = local.listener.protocol == "TLS" ? local.listener.ssl_policy : null
+
+  default_action {
+    type             = "forward"
+    target_group_arn = aws_lb_target_group.this[0].arn
+  }
+
+  tags = var.tags
 }

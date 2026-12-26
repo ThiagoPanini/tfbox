@@ -57,3 +57,8 @@ output "listener_rule_arn" {
   description = "ARN of the listener rule created for the service, or null when there is none."
   value       = one(aws_lb_listener_rule.this[*].arn)
 }
+
+output "listener_arn" {
+  description = "ARN of the listener created for the service in a Network Load Balancer, or null when there is none."
+  value       = one(aws_lb_listener.this[*].arn)
+}

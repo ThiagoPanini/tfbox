@@ -1,6 +1,6 @@
 variable "name" {
   description = <<-EOT
-    Name of the service, with up to 255 letters, digits, hyphens and underscores. With `build`, letters must be lowercase. With `load_balancer.rule`, it has up to 27 characters and no underscore.
+    Name of the service, with up to 255 letters, digits, hyphens and underscores. With `build`, letters must be lowercase. With `load_balancer.rule` or `load_balancer.listener`, it has up to 27 characters and no underscore.
 
     It must be unique in the account and region, because it also names what the module creates: the task definition family, the container, the image repository and the security group have this name, the log group is `/ecs/<name>`, and the target group, the scaling policies and the alarms start with `<name>-`.
   EOT
@@ -23,8 +23,8 @@ variable "name" {
   }
 
   validation {
-    condition     = var.load_balancer == null ? true : var.load_balancer.rule == null ? true : length(var.name) <= 27 && can(regex("^[0-9A-Za-z]([0-9A-Za-z-]*[0-9A-Za-z])?$", var.name))
-    error_message = "name must also fit in the name of a target group with load_balancer.rule: up to 27 letters, digits and hyphens, with a letter or digit at both ends and no underscore."
+    condition     = var.load_balancer == null ? true : var.load_balancer.rule == null && var.load_balancer.listener == null ? true : length(var.name) <= 27 && can(regex("^[0-9A-Za-z]([0-9A-Za-z-]*[0-9A-Za-z])?$", var.name))
+    error_message = "name must also fit in the name of a target group with load_balancer.rule or load_balancer.listener: up to 27 letters, digits and hyphens, with a letter or digit at both ends and no underscore."
   }
 }
 
@@ -652,7 +652,7 @@ variable "autoscaling" {
 
 variable "load_balancer" {
   description = <<-EOT
-    Puts the service behind a load balancer created outside the module, or null to have none. It requires `port`, and exactly one of `target_group_arn` and `rule`:
+    Puts the service behind a load balancer created outside the module, or null to have none. It requires `port`, and exactly one of `target_group_arn`, `rule` and `listener`:
 
     - `target_group_arn`: ARN of a target group of yours, of an Application or a Network Load Balancer, with the target type `ip`. The module creates nothing for it. The target group must be attached to the load balancer, by a listener or a listener rule, before the service is created. If it is not, the creation fails after 4 minutes of retries. When the same configuration creates that listener or rule, put it in the `depends_on` of the `module` block.
     - `rule`: puts the service behind an Application Load Balancer. The module creates the target group and the rule that leads to it, and the service only after both. The rule needs `hosts`, `paths` or both, with up to 5 values in all, which is a limit of AWS.
@@ -662,6 +662,13 @@ variable "load_balancer" {
       - `priority`: place of the rule in the listener, from 1 to 50000, where the lowest number is tried first. Defaults to null, which puts a new rule after all the others. That is enough when each service has its own host, and rules that overlap need a number.
       - `certificate`: certificate for the domains of this service, which the module adds to the ones of the listener. The load balancer chooses among them by the domain the client asks for. It only makes sense in an HTTPS listener, and a load balancer takes up to 25 besides the default ones. Defaults to null, which adds none. A certificate that several services use, such as a wildcard one, belongs to the listener: if two services add it, the first one to go away takes it from the other.
         - `arn`: ARN of a certificate from ACM, already issued, or of a server certificate from IAM. The module does not create it.
+    - `listener`: puts the service behind a Network Load Balancer, where each port serves a single service. The module creates the target group and the listener that leads to it, and the service only after both.
+      - `load_balancer_arn`: ARN of the load balancer that receives the listener.
+      - `port`: port of the load balancer that the clients connect to, which no other listener of it can have. It can differ from the `port` variable.
+      - `protocol`: `TCP`, which passes on what it receives, or `TLS`, which decrypts it in the load balancer. Defaults to `TCP`. A change from `TLS` to `TCP` fails, because the provider still sends the security policy. Apply it with the option `-replace='module.<name>.aws_lb_listener.this[0]'`.
+      - `certificate_arn`: ARN of the certificate of the listener: one from ACM, already issued, or a server certificate from IAM. An RSA key can have up to 3072 bits. Required with `TLS`, and only for it.
+      - `ssl_policy`: security policy, which says the TLS versions and the ciphers that the listener accepts. Defaults to `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`, the one AWS recommends, with TLS 1.2 and 1.3. Only used with `TLS`.
+      - `preserve_client_ip`: whether the container sees the IP address of the client, and not the one of the load balancer. Defaults to false. With true, a service can no longer call itself through the same load balancer.
 
     The next attributes are for the target group that the module creates, and are left out with `target_group_arn`:
 
@@ -670,10 +677,10 @@ variable "load_balancer" {
       - `id`: ID of the security group. The group can be created in the same apply.
     - `protocol`: `HTTP`, or `HTTPS` for a container that only speaks HTTPS, whose certificate is not verified. Defaults to `HTTP`. Only with `rule`.
     - `protocol_version`: `HTTP1`, `HTTP2` or `GRPC`. Defaults to `HTTP1`. The other two need an HTTPS listener. Only with `rule`.
-    - `deregistration_delay`: time, in seconds, that an old task has to end its requests before it is stopped, from 0 to 3600. Defaults to 30. A deployment cuts off a connection that lasts longer.
-    - `health_check`: how the load balancer checks each task, on `port` and with `protocol`.
-      - `path`: path it asks for. Defaults to `/`, or to `/AWS.ALB/healthcheck` with `GRPC`.
-      - `matcher`: codes of a healthy answer, such as `200`, `200,301` or `200-299`, from 200 to 499. Defaults to `200`. With `GRPC`, the codes go from 0 to 99, and the default is `12`.
+    - `deregistration_delay`: time, in seconds, that an old task has to end its requests before it is stopped, from 0 to 3600. Defaults to 30 with `rule`, and to 120 with `listener`. A deployment cuts off a connection that lasts longer.
+    - `health_check`: how the load balancer checks each task, on `port`. With `rule`, it uses `protocol`. With `listener`, it only checks that the port accepts a connection, unless `path` is given, which makes it an HTTP request.
+      - `path`: path it asks for. With `rule`, defaults to `/`, or to `/AWS.ALB/healthcheck` with `GRPC`. With `listener`, defaults to none.
+      - `matcher`: codes of a healthy answer, such as `200`, `200,301` or `200-299`, from 200 to 499, or up to 599 with `listener`, where it needs `path`. Defaults to `200`. With `GRPC`, the codes go from 0 to 99, and the default is `12`.
       - `interval`: time between two checks, from 5 to 300 seconds. Defaults to 10.
       - `timeout`: time a check has to be answered, from 2 to 120 seconds, and less than `interval`. Defaults to 5.
       - `healthy_threshold`: successes in a row that bring a task back, from 2 to 10. Defaults to 2.
@@ -695,6 +702,14 @@ variable "load_balancer" {
       paths        = optional(list(string), [])
       priority     = optional(number)
       certificate  = optional(object({ arn = string }))
+    }))
+    listener = optional(object({
+      load_balancer_arn  = string
+      port               = number
+      protocol           = optional(string, "TCP")
+      certificate_arn    = optional(string)
+      ssl_policy         = optional(string, "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09")
+      preserve_client_ip = optional(bool, false)
     }))
     vpc_id               = optional(string)
     security_group       = optional(object({ id = string }))
@@ -719,8 +734,8 @@ variable "load_balancer" {
   }
 
   validation {
-    condition     = var.load_balancer == null ? true : length([for form in [var.load_balancer.target_group_arn, var.load_balancer.rule] : form if form != null]) == 1
-    error_message = "load_balancer must have exactly one of target_group_arn and rule: a target group that already exists, or the rule that leads to the one the module creates."
+    condition     = var.load_balancer == null ? true : length([for form in [var.load_balancer.target_group_arn, var.load_balancer.rule, var.load_balancer.listener] : form if form != null]) == 1
+    error_message = "load_balancer must have exactly one of target_group_arn, rule and listener: a target group that already exists, or the rule or the listener that leads to the one the module creates."
   }
 
   validation {
@@ -741,8 +756,8 @@ variable "load_balancer" {
   }
 
   validation {
-    condition     = var.load_balancer == null ? true : var.load_balancer.rule == null ? true : var.load_balancer.vpc_id != null || var.security_group != null
-    error_message = "load_balancer.vpc_id must be the ID of the VPC of the subnets with rule, unless security_group is set, which already has it."
+    condition     = var.load_balancer == null ? true : var.load_balancer.rule == null && var.load_balancer.listener == null ? true : var.load_balancer.vpc_id != null || var.security_group != null
+    error_message = "load_balancer.vpc_id must be the ID of the VPC of the subnets with rule or listener, unless security_group is set, which already has it."
   }
 
   validation {
@@ -778,6 +793,26 @@ variable "load_balancer" {
   }
 
   validation {
+    condition     = try(length(regexall("^arn:aws[a-z-]*:elasticloadbalancing:[a-z0-9-]+:[0-9]{12}:loadbalancer/net/.+$", var.load_balancer.listener.load_balancer_arn)) == 1, true)
+    error_message = "load_balancer.listener.load_balancer_arn must be the ARN of a Network Load Balancer, such as \"arn:aws:elasticloadbalancing:us-east-1:123456789012:loadbalancer/net/main/50dc6c495c0c9188\"."
+  }
+
+  validation {
+    condition     = try(contains(["TCP", "TLS"], var.load_balancer.listener.protocol), true)
+    error_message = "load_balancer.listener.protocol must be \"TCP\" or \"TLS\"."
+  }
+
+  validation {
+    condition     = try((var.load_balancer.listener.protocol == "TLS") == (var.load_balancer.listener.certificate_arn != null), true)
+    error_message = "load_balancer.listener.certificate_arn must be given with protocol \"TLS\", and left out with \"TCP\", which passes on what it receives without decrypting it."
+  }
+
+  validation {
+    condition     = try(length(regexall("^arn:aws[a-z-]*:(acm:[a-z0-9-]+:[0-9]{12}:certificate|iam::[0-9]{12}:server-certificate)/.+$", var.load_balancer.listener.certificate_arn)) == 1, true)
+    error_message = "load_balancer.listener.certificate_arn must be the ARN of an ACM certificate or of an IAM server certificate."
+  }
+
+  validation {
     condition     = try(contains(["HTTP", "HTTPS"], coalesce(var.load_balancer.protocol, "HTTP")), true)
     error_message = "load_balancer.protocol must be \"HTTP\" or \"HTTPS\"."
   }
@@ -801,11 +836,16 @@ variable "load_balancer" {
     condition = try(
       length(regexall("^[0-9]+([,-][0-9]+)*$", var.load_balancer.health_check.matcher)) == 1 && alltrue([
         for code in regexall("[0-9]+", var.load_balancer.health_check.matcher) :
-        var.load_balancer.protocol_version == "GRPC" ? tonumber(code) <= 99 : tonumber(code) >= 200 && tonumber(code) <= 499
+        var.load_balancer.protocol_version == "GRPC" ? tonumber(code) <= 99 : tonumber(code) >= 200 && tonumber(code) <= (var.load_balancer.listener == null ? 499 : 599)
       ]),
       true
     )
-    error_message = "load_balancer.health_check.matcher must have codes or ranges of codes, such as \"200\", \"200,301\" or \"200-299\": from 200 to 499, or from 0 to 99 with protocol_version \"GRPC\"."
+    error_message = "load_balancer.health_check.matcher must have codes or ranges of codes, such as \"200\", \"200,301\" or \"200-299\": from 200 to 499, up to 599 with listener, or from 0 to 99 with protocol_version \"GRPC\"."
+  }
+
+  validation {
+    condition     = try(var.load_balancer.listener == null || var.load_balancer.health_check.matcher == null || var.load_balancer.health_check.path != null, true)
+    error_message = "load_balancer.health_check.matcher requires load_balancer.health_check.path with listener. Without a path, the health check is over TCP, where there is no code."
   }
 
   validation {
@@ -842,7 +882,7 @@ variable "wait_for_steady_state" {
 }
 
 variable "tags" {
-  description = "Tags of the service, of its task definition, of its log group, of its image repository, of its security group, of its target group, of its listener rule, of its scaling target and of its alarms, but not of the rules of the security groups. ECS copies them to the tasks."
+  description = "Tags of the service, of its task definition, of its log group, of its image repository, of its security group, of its target group, of its listener rule, of its listener, of its scaling target and of its alarms, but not of the rules of the security groups. ECS copies them to the tasks."
   type        = map(string)
   default     = {}
   nullable    = false

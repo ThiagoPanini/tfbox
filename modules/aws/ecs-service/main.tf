@@ -53,11 +53,28 @@
  * }
  * ```
  *
+ * In a Network Load Balancer, each port serves a single service, so the listener
+ * belongs to the service, and takes the place of the rule. This one decrypts TLS in
+ * the load balancer. Without `protocol` and `certificate_arn`, it is plain TCP:
+ *
+ * ```hcl
+ * load_balancer = {
+ *   security_group = { id = module.load_balancer.security_group_id }
+ *   listener = {
+ *     load_balancer_arn = module.load_balancer.arn
+ *     port              = 6380
+ *     protocol          = "TLS"
+ *     certificate_arn   = var.certificate_arn
+ *   }
+ * }
+ * ```
+ *
  * The service only takes ARNs and IDs, so the load balancer can be in another state
  * and serve many services. One with a domain of its own adds its certificate, created
- * outside the module, to the listener. Whoever applies the service needs permission in
- * Elastic Load Balancing, for the target group, the rule and that certificate, and in
- * the security group of the load balancer, which receives a rule.
+ * outside the module, to the listener of an Application Load Balancer. Whoever applies
+ * the service needs permission in Elastic Load Balancing, for the target group and the
+ * rule, with that certificate, or the listener, and in the security group of the load
+ * balancer, which receives a rule.
  *
  * `image` runs a ready image. `build` makes one from a directory with a Dockerfile
  * and sends it to a repository that goes away with the service. For that, the
@@ -201,8 +218,9 @@ resource "aws_ecs_service" "this" {
   tags = var.tags
 
   # Without the rules of the created group, the first tasks could not pull the image. And ECS refuses a
-  # target group that no load balancer uses yet, which is what the listener rule changes.
+  # target group that no load balancer uses yet, which is what the listener or its rule changes.
   depends_on = [
+    aws_lb_listener.this,
     aws_lb_listener_rule.this,
     aws_vpc_security_group_egress_rule.load_balancer,
     aws_vpc_security_group_egress_rule.this,
@@ -277,6 +295,7 @@ resource "aws_ecs_service" "autoscaled" {
   tags = var.tags
 
   depends_on = [
+    aws_lb_listener.this,
     aws_lb_listener_rule.this,
     aws_vpc_security_group_egress_rule.load_balancer,
     aws_vpc_security_group_egress_rule.this,

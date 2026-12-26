@@ -184,6 +184,49 @@ module "web" {
   depends_on = [aws_ecs_cluster_capacity_providers.main]
 }
 
+module "tcp" {
+  source = "../../"
+
+  name               = "${var.name_prefix}tcp"
+  cluster_arn        = aws_ecs_cluster.main.arn
+  subnet_ids         = data.aws_subnets.default.ids
+  execution_role_arn = aws_iam_role.this["execution"].arn
+  image              = "public.ecr.aws/docker/library/redis:8.2"
+  port               = 6379
+
+  # What Redis writes to on a read-only disk.
+  writable_paths = { "/data" = 64 }
+
+  # No task runs while this example is applied as a test.
+  desired_count = 0
+
+  # The module lets the load balancer in, as in the service above.
+  security_group = {
+    vpc_id       = data.aws_vpc.default.id
+    egress_rules = {}
+  }
+
+  # Clients connect over TLS, and the load balancer over plain TCP.
+  load_balancer = {
+    listener = {
+      load_balancer_arn = aws_lb.network.arn
+      port              = 6380
+      protocol          = "TLS"
+      certificate_arn   = aws_iam_server_certificate.main.arn
+    }
+
+    security_group = { id = aws_security_group.network.id }
+  }
+
+  tags = {
+    Name    = "${var.name_prefix}tcp"
+    example = "complete"
+  }
+
+  # ECS refuses a strategy with a provider that the cluster does not have yet.
+  depends_on = [aws_ecs_cluster_capacity_providers.main]
+}
+
 data "aws_region" "current" {}
 
 data "aws_caller_identity" "current" {}
@@ -255,6 +298,26 @@ resource "aws_security_group" "load_balancer" {
 
   tags = {
     Name = "${var.name_prefix}complete-load-balancer"
+  }
+}
+
+resource "aws_lb" "network" {
+  name               = "${var.name_prefix}net"
+  load_balancer_type = "network"
+  internal           = true
+  subnets            = data.aws_subnets.default.ids
+
+  # AWS does not let a Network Load Balancer that was created without a group have one later.
+  security_groups = [aws_security_group.network.id]
+}
+
+resource "aws_security_group" "network" {
+  name        = "${var.name_prefix}complete-network"
+  description = "Load balancer in front of the service ${var.name_prefix}tcp"
+  vpc_id      = data.aws_vpc.default.id
+
+  tags = {
+    Name = "${var.name_prefix}complete-network"
   }
 }
 

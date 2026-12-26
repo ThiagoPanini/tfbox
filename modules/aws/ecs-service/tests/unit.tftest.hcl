@@ -30,6 +30,12 @@ variables {
     hosts        = ["orders.example.com"]
   }
 
+  # Not a variable of the module: the runs of a service behind a Network Load Balancer share it.
+  network_listener = {
+    load_balancer_arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:loadbalancer/net/main/50dc6c495c0c9188"
+    port              = 6379
+  }
+
   # Not a variable of the module: only the two runs that compare the two service blocks use it.
   service_arguments = {
     name                       = "orders"
@@ -361,8 +367,8 @@ run "registers_no_target_group_by_default" {
   }
 }
 
-# Out of the real apply by exclusion: a service has a single target group, and the one of `complete`
-# that is behind a load balancer creates it, with `rule`.
+# Out of the real apply by exclusion: a service has a single target group, and the ones of `complete`
+# that are behind a load balancer create theirs, with `rule` and with `listener`.
 run "registers_the_tasks_in_the_given_target_group" {
   command = plan
 
@@ -391,6 +397,7 @@ run "registers_the_tasks_in_the_given_target_group" {
     condition = (
       length(aws_lb_target_group.this) == 0 &&
       length(aws_lb_listener_rule.this) == 0 &&
+      length(aws_lb_listener.this) == 0 &&
       length(aws_vpc_security_group_ingress_rule.load_balancer) == 0 &&
       length(aws_vpc_security_group_egress_rule.load_balancer) == 0
     )
@@ -398,7 +405,7 @@ run "registers_the_tasks_in_the_given_target_group" {
   }
 
   assert {
-    condition     = output.target_group_arn == null && output.target_group_arn_suffix == null && output.listener_rule_arn == null
+    condition     = output.target_group_arn == null && output.target_group_arn_suffix == null && output.listener_rule_arn == null && output.listener_arn == null
     error_message = "The outputs must be null when the module does not create what they identify."
   }
 }
@@ -431,7 +438,10 @@ run "creates_the_target_group_and_the_rule_of_the_given_listener" {
   override_resource {
     target          = aws_lb_target_group.this
     override_during = plan
-    values          = { arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders-created/73e2d6bc24d8a067" }
+    values = {
+      arn                = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders-created/73e2d6bc24d8a067"
+      preserve_client_ip = "left out"
+    }
   }
 
   assert {
@@ -443,6 +453,11 @@ run "creates_the_target_group_and_the_rule_of_the_given_listener" {
       aws_lb_target_group.this[0].vpc_id == "vpc-main"
     )
     error_message = "The target group must take the IP addresses of the tasks, in the given VPC, and speak HTTP to the container by default."
+  }
+
+  assert {
+    condition     = aws_lb_target_group.this[0].preserve_client_ip == "left out" && length(aws_lb_listener.this) == 0
+    error_message = "What only a Network Load Balancer has must not reach an Application one."
   }
 
   assert {
@@ -840,8 +855,272 @@ run "leaves_the_rules_to_the_caller_without_the_group_of_the_load_balancer" {
   }
 }
 
-# The load balancer, its listener and its security group are created along with the service here, so
-# their IDs are only known after the apply. The plan must not need them to know what it creates.
+# Out of the real apply by exclusion: a listener has a single protocol, and the one of `complete` that
+# is on a Network Load Balancer uses TLS.
+run "creates_the_target_group_and_a_tcp_listener_in_the_given_load_balancer" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { listener = var.network_listener, vpc_id = "vpc-main" }
+  }
+
+  override_resource {
+    target          = aws_lb_target_group.this
+    override_during = plan
+    values = {
+      arn              = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders-created/73e2d6bc24d8a067"
+      protocol_version = "left out"
+    }
+  }
+
+  override_resource {
+    target          = aws_lb_listener.this
+    override_during = plan
+    values          = { ssl_policy = "left out" }
+  }
+
+  assert {
+    condition = (
+      aws_lb_target_group.this[0].target_type == "ip" &&
+      aws_lb_target_group.this[0].protocol == "TCP" &&
+      aws_lb_target_group.this[0].protocol_version == "left out" &&
+      aws_lb_target_group.this[0].port == 8080 &&
+      aws_lb_target_group.this[0].vpc_id == "vpc-main"
+    )
+    error_message = "The target group must take the IP addresses of the tasks, in the given VPC, and speak TCP to the container."
+  }
+
+  assert {
+    condition = (
+      aws_lb_listener.this[0].load_balancer_arn == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:loadbalancer/net/main/50dc6c495c0c9188" &&
+      aws_lb_listener.this[0].port == 6379 &&
+      aws_lb_listener.this[0].protocol == "TCP" &&
+      one(aws_lb_listener.this[0].default_action).type == "forward" &&
+      one(aws_lb_listener.this[0].default_action).target_group_arn == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders-created/73e2d6bc24d8a067"
+    )
+    error_message = "The listener must be in the given load balancer and port, and send every connection to the target group."
+  }
+
+  assert {
+    condition     = aws_lb_listener.this[0].certificate_arn == null && aws_lb_listener.this[0].ssl_policy == "left out"
+    error_message = "AWS refuses a certificate and a security policy in a TCP listener."
+  }
+
+  assert {
+    condition     = aws_lb_target_group.this[0].preserve_client_ip == "false"
+    error_message = "The container must see the address of the load balancer, or the service could not call itself through it."
+  }
+
+  assert {
+    condition     = length(aws_lb_listener_rule.this) == 0
+    error_message = "Only an Application Load Balancer takes a rule."
+  }
+
+  assert {
+    condition = (
+      one(aws_ecs_service.this[0].load_balancer).target_group_arn == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders-created/73e2d6bc24d8a067" &&
+      one(aws_ecs_service.this[0].load_balancer).container_name == "orders" &&
+      one(aws_ecs_service.this[0].load_balancer).container_port == 8080 &&
+      aws_ecs_service.this[0].health_check_grace_period_seconds == 60
+    )
+    error_message = "The tasks must be registered in the target group that the module creates."
+  }
+}
+
+run "checks_whether_the_port_opens_behind_a_network_load_balancer_by_default" {
+  command = plan
+
+  variables {
+    port          = 6379
+    load_balancer = { listener = var.network_listener, vpc_id = "vpc-main" }
+  }
+
+  # A path and a matcher that are null would keep the value of an earlier HTTP check, which the
+  # provider refuses in a TCP one.
+  assert {
+    condition = one([
+      for item in aws_lb_target_group.this[0].health_check :
+      "${item.protocol} '${item.path}' answers '${item.matcher}', every ${item.interval}s, in ${item.timeout}s, ${item.healthy_threshold} up, ${item.unhealthy_threshold} down"
+    ]) == "TCP '' answers '', every 10s, in 5s, 2 up, 3 down"
+    error_message = "A container that does not speak HTTP must pass, and the path and the matcher must be empty."
+  }
+
+  assert {
+    condition     = aws_lb_target_group.this[0].deregistration_delay == "120"
+    error_message = "A deployment must give the connections of an old task 2 minutes to end."
+  }
+}
+
+# Out of the real apply by exclusion: a target group has a single health check, and the one of
+# `complete` that is behind a Network Load Balancer uses the default one.
+run "checks_the_health_of_the_tasks_over_http_behind_a_network_load_balancer_on_request" {
+  command = plan
+
+  variables {
+    port = 6379
+    load_balancer = {
+      listener             = var.network_listener
+      vpc_id               = "vpc-main"
+      deregistration_delay = 0
+      health_check         = { path = "/health" }
+    }
+  }
+
+  assert {
+    condition = one([
+      for item in aws_lb_target_group.this[0].health_check : "${item.protocol} ${item.path} answers ${item.matcher}"
+    ]) == "HTTP /health answers 200"
+    error_message = "A path must be enough to check the health over HTTP."
+  }
+
+  assert {
+    condition     = aws_lb_target_group.this[0].protocol == "TCP" && aws_lb_target_group.this[0].deregistration_delay == "0"
+    error_message = "The traffic must still be TCP, and zero must mean no wait."
+  }
+}
+
+# Out of the real apply for the same reason.
+run "accepts_any_answer_over_http_behind_a_network_load_balancer" {
+  command = plan
+
+  variables {
+    port          = 6379
+    load_balancer = { listener = var.network_listener, vpc_id = "vpc-main", health_check = { path = "/", matcher = "200-599" } }
+  }
+
+  assert {
+    condition     = one(aws_lb_target_group.this[0].health_check).matcher == "200-599"
+    error_message = "A Network Load Balancer accepts codes up to 599, and an Application one only up to 499."
+  }
+}
+
+# Written out for the same reason as in the runs of a listener rule.
+run "names_the_target_group_of_a_network_load_balancer_the_same_way" {
+  command = plan
+
+  variables {
+    name          = "orders-of-the-north-region1"
+    port          = 6379
+    load_balancer = { listener = var.network_listener, vpc_id = "vpc-main" }
+  }
+
+  assert {
+    condition     = aws_lb_target_group.this[0].name == "orders-of-the-north-region1-fddb" && length(aws_lb_target_group.this[0].name) == 32
+    error_message = "The name must be the one of the service and four characters, and another protocol must give another name."
+  }
+}
+
+# Trivy does not examine a listener in a load balancer that comes from outside the module, so this is
+# what checks the policy.
+run "decrypts_tls_in_the_load_balancer_with_the_recommended_policy_by_default" {
+  command = plan
+
+  variables {
+    port = 6379
+    load_balancer = {
+      vpc_id = "vpc-main"
+      listener = {
+        load_balancer_arn = var.network_listener.load_balancer_arn
+        port              = 6380
+        protocol          = "TLS"
+        certificate_arn   = "arn:aws:acm:ca-central-1:123456789012:certificate/12345678-1234-1234-1234-123456789012"
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_lb_listener.this[0].port == 6380 &&
+      aws_lb_listener.this[0].protocol == "TLS" &&
+      aws_lb_listener.this[0].certificate_arn == "arn:aws:acm:ca-central-1:123456789012:certificate/12345678-1234-1234-1234-123456789012" &&
+      aws_lb_listener.this[0].ssl_policy == "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"
+    )
+    error_message = "The listener must use the given certificate and the policy that AWS recommends, and not the one of 2016 that a listener gets without one."
+  }
+
+  assert {
+    condition     = aws_lb_target_group.this[0].protocol == "TCP"
+    error_message = "The container must receive what the load balancer has already decrypted."
+  }
+}
+
+# Out of the real apply by exclusion: a listener has a single policy, and the one of `complete` uses
+# the default one.
+run "decrypts_tls_with_the_given_policy" {
+  command = plan
+
+  variables {
+    port = 6379
+    load_balancer = {
+      vpc_id = "vpc-main"
+      listener = {
+        load_balancer_arn = var.network_listener.load_balancer_arn
+        port              = 6380
+        protocol          = "TLS"
+        certificate_arn   = "arn:aws:iam::123456789012:server-certificate/orders"
+        ssl_policy        = "ELBSecurityPolicy-TLS13-1-3-PQ-2025-09"
+      }
+    }
+  }
+
+  assert {
+    condition     = aws_lb_listener.this[0].ssl_policy == "ELBSecurityPolicy-TLS13-1-3-PQ-2025-09"
+    error_message = "The listener must use the given policy."
+  }
+}
+
+# Out of the real apply by exclusion: a target group either preserves the address or not, and the one of
+# `complete` that is behind a Network Load Balancer uses the default one.
+run "shows_the_address_of_the_client_to_the_container_only_on_request" {
+  command = plan
+
+  variables {
+    port = 6379
+    load_balancer = {
+      vpc_id = "vpc-main"
+      listener = {
+        load_balancer_arn  = var.network_listener.load_balancer_arn
+        port               = 6379
+        preserve_client_ip = true
+      }
+    }
+  }
+
+  assert {
+    condition     = aws_lb_target_group.this[0].preserve_client_ip == "true"
+    error_message = "The container must see the address of the client."
+  }
+}
+
+run "opens_the_way_from_a_network_load_balancer_to_the_port_of_the_container" {
+  command = plan
+
+  variables {
+    port           = 8080
+    security_group = { vpc_id = "vpc-main", egress_rules = {} }
+    load_balancer  = { listener = var.network_listener, security_group = { id = "sg-load-balancer" } }
+  }
+
+  override_resource {
+    target          = aws_security_group.this
+    override_during = plan
+    values          = { id = "sg-created" }
+  }
+
+  assert {
+    condition = jsonencode([
+      for rule in [
+        aws_vpc_security_group_ingress_rule.load_balancer["8080"],
+        aws_vpc_security_group_egress_rule.load_balancer["8080"],
+      ] : [rule.security_group_id, rule.ip_protocol, rule.from_port, rule.to_port, rule.referenced_security_group_id]
+    ]) == jsonencode([["sg-created", "tcp", 8080, 8080, "sg-load-balancer"], ["sg-load-balancer", "tcp", 8080, 8080, "sg-created"]])
+    error_message = "The two groups must let the traffic through on the port of the container, which is not the one of the listener."
+  }
+}
+
+# The load balancers, the HTTPS listener and the security groups are created along with the services here,
+# so their IDs are only known after the apply. The plan must not need them to know what it creates.
 run "goes_behind_a_load_balancer_created_in_the_same_apply" {
   command = plan
 
@@ -874,7 +1153,7 @@ run "goes_behind_a_load_balancer_created_in_the_same_apply" {
   }
 
   assert {
-    condition     = output.web_name == "tfbox-test-12345-1-es-web"
+    condition     = output.web_name == "tfbox-test-12345-1-es-web" && output.tcp_name == "tfbox-test-12345-1-es-tcp"
     error_message = "The names of the example must fit the limits of AWS after the prefix the CI gives."
   }
 }
@@ -1889,6 +2168,24 @@ run "tags_the_target_group_and_the_rule_and_not_the_rules_of_the_groups" {
   }
 }
 
+run "tags_the_target_group_and_the_listener_of_a_network_load_balancer" {
+  command = plan
+
+  variables {
+    port          = 6379
+    load_balancer = { listener = var.network_listener, vpc_id = "vpc-main" }
+    tags          = { team = "orders" }
+  }
+
+  assert {
+    condition = (
+      aws_lb_target_group.this[0].tags == tomap({ team = "orders" }) &&
+      aws_lb_listener.this[0].tags == tomap({ team = "orders" })
+    )
+    error_message = "The target group and the listener must have the given tags."
+  }
+}
+
 run "tags_the_scaling_target" {
   command = plan
 
@@ -2082,6 +2379,49 @@ run "identifies_what_it_creates_behind_a_load_balancer_in_the_outputs" {
     condition     = output.listener_rule_arn == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener-rule/app/main/50dc6c495c0c9188/f2f7dc8efc522ab2/9683b2d02a6cabee"
     error_message = "The output must identify the listener rule."
   }
+
+  assert {
+    condition     = output.listener_arn == null
+    error_message = "The output must be null when the listener is not one that the module creates."
+  }
+}
+
+run "identifies_what_it_creates_behind_a_network_load_balancer_in_the_outputs" {
+  command = plan
+
+  variables {
+    port          = 6379
+    load_balancer = { listener = var.network_listener, vpc_id = "vpc-main" }
+  }
+
+  override_resource {
+    target          = aws_lb_target_group.this
+    override_during = plan
+    values = {
+      arn        = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders-fddb/73e2d6bc24d8a067"
+      arn_suffix = "targetgroup/orders-fddb/73e2d6bc24d8a067"
+    }
+  }
+
+  override_resource {
+    target          = aws_lb_listener.this
+    override_during = plan
+    values          = { arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/net/main/50dc6c495c0c9188/f2f7dc8efc522ab2" }
+  }
+
+  assert {
+    condition = (
+      output.target_group_arn == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders-fddb/73e2d6bc24d8a067" &&
+      output.target_group_arn_suffix == "targetgroup/orders-fddb/73e2d6bc24d8a067" &&
+      output.listener_arn == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/net/main/50dc6c495c0c9188/f2f7dc8efc522ab2"
+    )
+    error_message = "The outputs must identify the target group and the listener."
+  }
+
+  assert {
+    condition     = output.listener_rule_arn == null
+    error_message = "The output must be null when the module creates no rule."
+  }
 }
 
 run "rejects_a_name_with_an_invalid_character" {
@@ -2147,6 +2487,18 @@ run "rejects_a_name_that_ends_with_a_hyphen_behind_a_listener_rule" {
     name          = "orders-"
     port          = 8080
     load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main" }
+  }
+
+  expect_failures = [var.name]
+}
+
+run "rejects_a_name_too_long_for_a_target_group_of_a_network_load_balancer" {
+  command = plan
+
+  variables {
+    name          = "orders-of-the-north-region-1"
+    port          = 6379
+    load_balancer = { listener = var.network_listener, vpc_id = "vpc-main" }
   }
 
   expect_failures = [var.name]
@@ -2919,7 +3271,7 @@ run "rejects_a_listener_arn_in_place_of_the_target_group" {
   expect_failures = [var.load_balancer]
 }
 
-run "rejects_a_load_balancer_without_a_target_group_or_a_rule" {
+run "rejects_a_load_balancer_without_a_target_group_a_rule_or_a_listener" {
   command = plan
 
   variables {
@@ -3274,6 +3626,162 @@ run "rejects_a_target_that_is_unhealthy_after_1_check" {
   variables {
     port          = 8080
     load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main", health_check = { unhealthy_threshold = 1 } }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_rule_along_with_a_listener" {
+  command = plan
+
+  variables {
+    port          = 6379
+    load_balancer = { rule = var.listener_rule, listener = var.network_listener, vpc_id = "vpc-main" }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_the_protocol_of_a_rule_along_with_a_listener" {
+  command = plan
+
+  variables {
+    port          = 6379
+    load_balancer = { listener = var.network_listener, vpc_id = "vpc-main", protocol = "HTTPS" }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_the_protocol_version_of_a_rule_along_with_a_listener" {
+  command = plan
+
+  variables {
+    port          = 6379
+    load_balancer = { listener = var.network_listener, vpc_id = "vpc-main", protocol_version = "HTTP2" }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_listener_without_a_vpc_for_its_target_group" {
+  command = plan
+
+  variables {
+    port          = 6379
+    load_balancer = { listener = var.network_listener }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_listener_in_an_application_load_balancer" {
+  command = plan
+
+  variables {
+    port = 6379
+    load_balancer = {
+      vpc_id = "vpc-main"
+      listener = {
+        load_balancer_arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:loadbalancer/app/main/50dc6c495c0c9188"
+        port              = 6379
+      }
+    }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_udp_listener" {
+  command = plan
+
+  variables {
+    port = 6379
+    load_balancer = {
+      vpc_id = "vpc-main"
+      listener = {
+        load_balancer_arn = var.network_listener.load_balancer_arn
+        port              = 6379
+        protocol          = "UDP"
+      }
+    }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_tls_listener_without_a_certificate" {
+  command = plan
+
+  variables {
+    port = 6379
+    load_balancer = {
+      vpc_id = "vpc-main"
+      listener = {
+        load_balancer_arn = var.network_listener.load_balancer_arn
+        port              = 6380
+        protocol          = "TLS"
+      }
+    }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_certificate_in_a_tcp_listener" {
+  command = plan
+
+  variables {
+    port = 6379
+    load_balancer = {
+      vpc_id = "vpc-main"
+      listener = {
+        load_balancer_arn = var.network_listener.load_balancer_arn
+        port              = 6379
+        certificate_arn   = "arn:aws:iam::123456789012:server-certificate/orders"
+      }
+    }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_the_name_of_a_certificate_in_place_of_its_arn" {
+  command = plan
+
+  variables {
+    port = 6379
+    load_balancer = {
+      vpc_id = "vpc-main"
+      listener = {
+        load_balancer_arn = var.network_listener.load_balancer_arn
+        port              = 6380
+        protocol          = "TLS"
+        certificate_arn   = "orders"
+      }
+    }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_tcp_health_check_that_expects_an_http_code" {
+  command = plan
+
+  variables {
+    port          = 6379
+    load_balancer = { listener = var.network_listener, vpc_id = "vpc-main", health_check = { matcher = "200" } }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_health_check_that_expects_code_600_behind_a_network_load_balancer" {
+  command = plan
+
+  variables {
+    port          = 6379
+    load_balancer = { listener = var.network_listener, vpc_id = "vpc-main", health_check = { path = "/", matcher = "600" } }
   }
 
   expect_failures = [var.load_balancer]

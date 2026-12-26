@@ -44,12 +44,12 @@ output "image" {
 }
 
 output "web_name" {
-  description = "Name of the service behind the load balancer."
+  description = "Name of the service behind the Application Load Balancer."
   value       = module.web.name
 }
 
 output "target_group_arn" {
-  description = "ARN of the target group created for the service behind the load balancer."
+  description = "ARN of the target group created for the service behind the Application Load Balancer."
   value       = module.web.target_group_arn
 }
 
@@ -59,6 +59,16 @@ output "target_group_arn_suffix" {
 }
 
 output "listener_rule_arn" {
-  description = "ARN of the listener rule created for the service behind the load balancer."
+  description = "ARN of the listener rule created for the service behind the Application Load Balancer."
   value       = module.web.listener_rule_arn
+}
+
+output "tcp_name" {
+  description = "Name of the service behind the Network Load Balancer."
+  value       = module.tcp.name
+}
+
+output "listener_arn" {
+  description = "ARN of the listener created for the service behind the Network Load Balancer."
+  value       = module.tcp.listener_arn
 }
