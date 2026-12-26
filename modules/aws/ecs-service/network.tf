@@ -1,3 +1,13 @@
+locals {
+  # The object of the group decides, and not its ID: the ID of a group created in the same apply is only
+  # known after it, and a for_each that compares it with null fails in the plan.
+  # The key is the port, so a change of port is two rules more and two less: with create_before_destroy,
+  # the new port opens before the deployment, and the previous one closes after it.
+  load_balancer_groups = var.load_balancer == null ? {} : var.load_balancer.security_group == null ? {} : {
+    (var.port) = var.load_balancer.security_group.id
+  }
+}
+
 resource "aws_security_group" "this" {
   count = var.security_group == null ? 0 : 1
 
@@ -51,6 +61,38 @@ resource "aws_vpc_security_group_ingress_rule" "this" {
   referenced_security_group_id = each.value.referenced_security_group_id
 
   # A group being replaced keeps its rules until the service leaves it.
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "load_balancer" {
+  for_each = local.load_balancer_groups
+
+  security_group_id = aws_security_group.this[0].id
+  description       = "From the load balancer"
+
+  ip_protocol                  = "tcp"
+  from_port                    = var.port
+  to_port                      = var.port
+  referenced_security_group_id = each.value
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_vpc_security_group_egress_rule" "load_balancer" {
+  for_each = local.load_balancer_groups
+
+  security_group_id = each.value
+  description       = "To the ECS service ${var.name}"
+
+  ip_protocol                  = "tcp"
+  from_port                    = var.port
+  to_port                      = var.port
+  referenced_security_group_id = aws_security_group.this[0].id
+
   lifecycle {
     create_before_destroy = true
   }

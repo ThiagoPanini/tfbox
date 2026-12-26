@@ -42,3 +42,23 @@ output "image" {
   description = "Reference of the image the container runs."
   value       = module.service.image
 }
+
+output "web_name" {
+  description = "Name of the service behind the load balancer."
+  value       = module.web.name
+}
+
+output "target_group_arn" {
+  description = "ARN of the target group created for the service behind the load balancer."
+  value       = module.web.target_group_arn
+}
+
+output "target_group_arn_suffix" {
+  description = "The part of the ARN of the target group that its CloudWatch metrics have in the `TargetGroup` dimension."
+  value       = module.web.target_group_arn_suffix
+}
+
+output "listener_rule_arn" {
+  description = "ARN of the listener rule created for the service behind the load balancer."
+  value       = module.web.listener_rule_arn
+}

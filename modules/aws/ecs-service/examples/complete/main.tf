@@ -118,6 +118,60 @@ module "service" {
   depends_on = [aws_ecs_cluster_capacity_providers.main]
 }
 
+module "web" {
+  source = "../../"
+
+  name               = "${var.name_prefix}web"
+  cluster_arn        = aws_ecs_cluster.main.arn
+  subnet_ids         = data.aws_subnets.default.ids
+  execution_role_arn = aws_iam_role.this["execution"].arn
+  image              = "public.ecr.aws/docker/library/nginx:1.29"
+  port               = 80
+
+  # What nginx writes to on a read-only disk.
+  writable_paths = {
+    "/tmp"             = 16
+    "/var/cache/nginx" = 32
+    "/var/run"         = 1
+  }
+
+  # No task runs while this example is applied as a test.
+  desired_count = 0
+
+  # The module lets the load balancer in. A service with tasks also needs an egress rule that lets them
+  # reach the image, as the service above has.
+  security_group = {
+    vpc_id       = data.aws_vpc.default.id
+    egress_rules = {}
+  }
+
+  load_balancer = {
+    rule = {
+      listener_arn = aws_lb_listener.https.arn
+      hosts        = ["www.example.com"]
+      paths        = ["/", "/index.html"]
+    }
+
+    security_group = { id = aws_security_group.load_balancer.id }
+
+    deregistration_delay              = 15
+    health_check_grace_period_seconds = 30
+
+    health_check = {
+      path    = "/index.html"
+      matcher = "200-299"
+    }
+  }
+
+  tags = {
+    Name    = "${var.name_prefix}web"
+    example = "complete"
+  }
+
+  # ECS refuses a strategy with a provider that the cluster does not have yet.
+  depends_on = [aws_ecs_cluster_capacity_providers.main]
+}
+
 data "aws_region" "current" {}
 
 data "aws_caller_identity" "current" {}
@@ -150,6 +204,69 @@ resource "aws_security_group" "clients" {
   tags = {
     Name = "${var.name_prefix}complete-clients"
   }
+}
+
+resource "aws_lb" "application" {
+  name               = "${var.name_prefix}app"
+  load_balancer_type = "application"
+  internal           = true
+  subnets            = data.aws_subnets.default.ids
+  security_groups    = [aws_security_group.load_balancer.id]
+
+  drop_invalid_header_fields = true
+}
+
+resource "aws_lb_listener" "https" {
+  load_balancer_arn = aws_lb.application.arn
+  port              = 443
+  protocol          = "HTTPS"
+  ssl_policy        = "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"
+  certificate_arn   = aws_iam_server_certificate.main.arn
+
+  # For what no service asks for.
+  default_action {
+    type = "fixed-response"
+
+    fixed_response {
+      content_type = "text/plain"
+      status_code  = "404"
+    }
+  }
+}
+
+# The service writes the rule that lets the load balancer reach it. Whoever calls the load balancer
+# needs one here too.
+resource "aws_security_group" "load_balancer" {
+  name        = "${var.name_prefix}complete-load-balancer"
+  description = "Load balancer in front of the service ${var.name_prefix}web"
+  vpc_id      = data.aws_vpc.default.id
+
+  tags = {
+    Name = "${var.name_prefix}complete-load-balancer"
+  }
+}
+
+# A certificate that needs no domain, for the test alone. A real one comes from ACM.
+resource "tls_private_key" "main" {
+  algorithm = "RSA"
+  rsa_bits  = 2048
+}
+
+resource "tls_self_signed_cert" "main" {
+  private_key_pem       = tls_private_key.main.private_key_pem
+  dns_names             = ["www.example.com"]
+  validity_period_hours = 24
+  allowed_uses          = ["digital_signature", "key_encipherment", "server_auth"]
+
+  subject {
+    common_name = "www.example.com"
+  }
+}
+
+resource "aws_iam_server_certificate" "main" {
+  name             = "${var.name_prefix}complete"
+  certificate_body = tls_self_signed_cert.main.cert_pem
+  private_key      = tls_private_key.main.private_key_pem
 }
 
 resource "aws_sqs_queue" "jobs" {

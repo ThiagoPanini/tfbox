@@ -1,9 +1,62 @@
 /**
  * Creates an ECS service on Fargate, with the task definition of its single
  * container and its log group. Optionally, it also creates the image and its ECR
- * repository, a security group, and what scales the number of tasks: the scaling
- * target, its policies and the alarms of a queue. The cluster, the subnets and the
- * roles come from outside.
+ * repository, a security group, what puts the service behind a load balancer, and
+ * what scales the number of tasks: the scaling target, its policies and the alarms
+ * of a queue. The cluster, the load balancer, the subnets and the roles come from
+ * outside.
+ *
+ * A service behind an Application Load Balancer only needs the listener and the
+ * host. The module creates the target group and the listener rule, lets the traffic
+ * through the two security groups, and creates the service after all of it. With the
+ * modules of this library, and without the `source` of each one, the whole
+ * declaration is:
+ *
+ * ```hcl
+ * module "cluster" {
+ *   name = "main"
+ * }
+ *
+ * module "load_balancer" {
+ *   name       = "main"
+ *   type       = "application"
+ *   subnet_ids = var.subnet_ids
+ *   https      = { certificate_arn = var.certificate_arn }
+ *
+ *   security_group = {
+ *     vpc_id = var.vpc_id
+ *     ingress_rules = {
+ *       clients = { ip_protocol = "tcp", from_port = 443, to_port = 443, cidr_ipv4 = "10.0.0.0/8" }
+ *     }
+ *   }
+ * }
+ *
+ * module "orders" {
+ *   name               = "orders"
+ *   cluster_arn        = module.cluster.arn
+ *   subnet_ids         = var.subnet_ids
+ *   execution_role_arn = var.execution_role_arn
+ *   image              = "123456789012.dkr.ecr.us-east-1.amazonaws.com/orders:1.4.0"
+ *   port               = 8080
+ *
+ *   security_group = {
+ *     vpc_id = var.vpc_id
+ *     egress_rules = {
+ *       https = { ip_protocol = "tcp", from_port = 443, to_port = 443, cidr_ipv4 = "0.0.0.0/0" }
+ *     }
+ *   }
+ *
+ *   load_balancer = {
+ *     rule           = { listener_arn = module.load_balancer.https_listener_arn, hosts = ["orders.example.com"] }
+ *     security_group = { id = module.load_balancer.security_group_id }
+ *   }
+ * }
+ * ```
+ *
+ * The service only takes ARNs and IDs, so the load balancer can be in another state
+ * and serve many services. Whoever applies the service needs permission in Elastic
+ * Load Balancing, for the target group and the rule, and in the security group of
+ * the load balancer, which receives a rule.
  *
  * `image` runs a ready image. `build` makes one from a directory with a Dockerfile
  * and sends it to a repository that goes away with the service. For that, the
@@ -70,8 +123,7 @@
  *
  * Logs never block the application: when CloudWatch is slow, the container keeps
  * running and may lose log lines. The key in `log_kms_key_arn` must let CloudWatch
- * Logs use it, and the target group in `load_balancer` must already be attached to
- * a load balancer.
+ * Logs use it.
  */
 
 locals {
@@ -115,7 +167,7 @@ resource "aws_ecs_service" "this" {
     for_each = var.load_balancer == null ? [] : [var.load_balancer]
 
     content {
-      target_group_arn = load_balancer.value.target_group_arn
+      target_group_arn = local.target_group_arn
       container_name   = var.name
       container_port   = var.port
     }
@@ -147,9 +199,13 @@ resource "aws_ecs_service" "this" {
 
   tags = var.tags
 
-  # Without the rules of the created group, the first tasks could not pull the image.
+  # Without the rules of the created group, the first tasks could not pull the image. And ECS refuses a
+  # target group that no load balancer uses yet, which is what the listener rule changes.
   depends_on = [
+    aws_lb_listener_rule.this,
+    aws_vpc_security_group_egress_rule.load_balancer,
     aws_vpc_security_group_egress_rule.this,
+    aws_vpc_security_group_ingress_rule.load_balancer,
     aws_vpc_security_group_ingress_rule.this,
   ]
 }
@@ -189,7 +245,7 @@ resource "aws_ecs_service" "autoscaled" {
     for_each = var.load_balancer == null ? [] : [var.load_balancer]
 
     content {
-      target_group_arn = load_balancer.value.target_group_arn
+      target_group_arn = local.target_group_arn
       container_name   = var.name
       container_port   = var.port
     }
@@ -220,7 +276,10 @@ resource "aws_ecs_service" "autoscaled" {
   tags = var.tags
 
   depends_on = [
+    aws_lb_listener_rule.this,
+    aws_vpc_security_group_egress_rule.load_balancer,
     aws_vpc_security_group_egress_rule.this,
+    aws_vpc_security_group_ingress_rule.load_balancer,
     aws_vpc_security_group_ingress_rule.this,
   ]
 
