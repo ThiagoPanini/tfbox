@@ -10,7 +10,7 @@ Módulos Terraform para AWS, seguros por padrão e com versão própria. Cada ve
 
 | Módulo | O que cria |
 | --- | --- |
-| [`dynamodb-table`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95dynamodb%E2%80%92table) | Tabela DynamoDB, com stream opcional |
+| [`dynamodb-table`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95dynamodb%E2%80%92table) | Tabela DynamoDB protegida contra exclusão e com backup contínuo e, opcionalmente, índices globais, stream, TTL, teto de consumo, chave KMS, política de acesso e diagnóstico de throttling |
 | [`ecs-cluster`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95ecs%E2%80%92cluster) | Cluster ECS, com capacity providers associados e estratégia padrão de capacidade |
 | [`ecs-service`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95ecs%E2%80%92service) | Serviço ECS no Fargate a partir de uma imagem ou da pasta do código, com grupo de logs e, opcionalmente, security group, escala automática e entrada por um load balancer |
 | [`iam-role`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95iam%E2%80%92role) | Role de IAM, com políticas escritas como arquivos de template |
