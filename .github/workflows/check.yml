@@ -42,8 +42,8 @@ jobs:
       - name: Check the repository and the commits of the branch
         run: >-
           mise run --continue-on-error --output summary
-          check:lock ::: check:scripts ::: check:test-role ::: check:commits
-          ::: check:secrets origin/main..HEAD ::: test:github-settings
+          check:lock ::: check:scripts ::: check:test-role ::: check:module-codes
+          ::: check:commits ::: check:secrets origin/main..HEAD ::: test:github-settings
 
   harness:
     if: inputs.harness

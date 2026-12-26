@@ -12,7 +12,7 @@ eval "modules=(${usage_modules:-})"
 tasks=()
 if [[ ${#modules[@]} -eq 0 ]]; then
   modules=(modules/aws/*/)
-  tasks=(::: check:scripts ::: check:test-role ::: check:commits ::: check:secrets)
+  tasks=(::: check:scripts ::: check:test-role ::: check:module-codes ::: check:commits ::: check:secrets)
 fi
 if [[ ${#modules[@]} -eq 0 ]]; then
   echo "no module found under modules/aws/" >&2

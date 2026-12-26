@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+#MISE description="Check that no two modules have the same code in the prefix of the real apply"
+#MISE hide=true
+#
+# The modules are applied at the same time: with the same code, one could ask for a
+# name that the other has just taken.
+set -euo pipefail
+
+declare -A owners=()
+status=0
+for module in modules/aws/*/; do
+  module=$(basename "$module")
+  code=$("$(dirname "$0")/../ci/module-code" "$module")
+  echo "$code $module"
+  if [[ -n ${owners[$code]:-} ]]; then
+    echo "${owners[$code]} and $module have the same code, \"$code\": ask the maintainer how to tell them apart" >&2
+    status=1
+  fi
+  owners[$code]=$module
+done
+exit "$status"

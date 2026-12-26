@@ -92,7 +92,7 @@ Ela entrega três variáveis pelo ambiente:
 | `TF_VAR_permissions_boundary_arn` | o ARN do permissions boundary | só o exemplo que cria role, com `default = null` |
 
 - **O exemplo declara só as variáveis que usa.** O Terraform ignora as outras. Que a região não aparece no exemplo é cobrado por `check:standard`.
-- **A sigla são as iniciais das palavras do nome do diretório do módulo**: `es` para `ecs-service`, `sq` para `sqs-queue`. O nome inteiro não deixaria espaço nos nomes que a AWS limita a 32 caracteres. A regra está em `mise-tasks/ci/module-code`.
+- **A sigla são as iniciais das palavras do nome do diretório do módulo**: `es` para `ecs-service`, `sq` para `sqs-queue`. O nome inteiro não deixaria espaço nos nomes que a AWS limita a 32 caracteres. `check:module-codes` recusa dois módulos com a mesma sigla, porque todos são aplicados ao mesmo tempo. A saída de uma colisão é decisão do mantenedor.
 - **O prefixo tem 22 caracteres**, numa execução de número com cinco dígitos, com menos de dez tentativas e com a sigla de duas letras. Sobram 42 num nome de 64, como o da função, o da role e o da regra do EventBridge, e 10 num de 32, como o do load balancer e o do target group. O que o módulo acrescenta ao nome, como `-trigger`, sai dessa sobra.
 - **O segundo `plan` é o de uma máquina limpa**: tem o state, mas nada do que o `apply` gravou no diretório do módulo, no do exemplo ou no temporário (`TMPDIR`). Um módulo que constrói um artefato local passa por ele se o `plan` não depende de o artefato existir.
 

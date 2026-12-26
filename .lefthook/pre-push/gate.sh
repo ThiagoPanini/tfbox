@@ -46,7 +46,7 @@ for tip in "${!tips[@]}"; do
   done <<<"$touched"
 
   echo "pushing $count commit(s) up to ${tip:0:7}; modules touched: ${modules[*]:-none}"
-  tasks=(check:lock ::: check:scripts ::: check:test-role ::: check:commits ::: check:secrets "${new_commits[@]}")
+  tasks=(check:lock ::: check:scripts ::: check:test-role ::: check:module-codes ::: check:commits ::: check:secrets "${new_commits[@]}")
   if [[ ${#modules[@]} -gt 0 ]]; then
     tasks+=(::: check "${modules[@]}")
   fi

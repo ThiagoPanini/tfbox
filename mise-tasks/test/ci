@@ -160,6 +160,16 @@ new_case "unknown base"
 in_repo update-ref -d refs/remotes/origin/main
 expect fails "no common history with origin/main" check/commits
 
+# --- check:module-codes ---
+
+new_case "modules with a code each"
+expect passes $'a alpha\nb beta' check/module-codes
+
+new_case "two modules with the same code"
+commit "feat(ecs-service): adds a module" modules/aws/ecs-service/main.tf
+commit "feat(event-schedule): adds another" modules/aws/event-schedule/main.tf
+expect fails 'ecs-service and event-schedule have the same code, "es"' check/module-codes
+
 # --- commit-msg hook ---
 
 new_case "commit message"
