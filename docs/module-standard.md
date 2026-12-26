@@ -44,7 +44,8 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
    Cobrado por revisão.
 
 9. **Interface descrita e testada.** Toda variável e todo output têm descrição, e toda variável tem tipo. Cada bloco `validation` tem um `run` próprio que espera a falha dele (`expect_failures`) e não viola nenhum outro.
-   Cobrado por `check:lint` e `check:validations`.
+   Avaliar uma condição sobre `null` é erro, então a de um objeto opcional começa com `<objeto> == null ? true :`. Depois disso, a de um atributo opcional vai em `try(<condição>, true)`, e a de um obrigatório, em `try(<condição>, false)` ou `can(regex(...))`, que recusam o `null` com a mensagem da validação. Ele chega de um output ou de uma variável sem valor, e `try(<condição>, true)` o aceitaria.
+   Cobrado por `check:lint`, `check:standard` e `check:validations`.
 
 10. **Versões sem teto.** `required_version = ">= 1.15"` e provider AWS `">= 6.0"`, ou um piso maior dentro da 6 se o módulo usa algo que a 6.0 não tem. Outros providers também só declaram piso. Tudo fica no `versions.tf`.
     Cobrado por `check:standard`, `check:lint` e `check:unit`. O piso do Terraform é declarado, e não testado: tudo roda só na versão do `mise.toml`. Que o módulo não usa um recurso da linguagem mais novo que a 1.15, por revisão.
@@ -59,7 +60,7 @@ O que `modules/aws/sqs-queue` resolve e nenhum check cobra:
 - **Documento opcional vai num objeto** (`{ json, file }`), e o obrigatório é uma string. O `count` que liga o recurso compara a variável com `null`, e o Terraform recusa o `plan` quando essa comparação só se resolve no apply, como a de um documento que cita o ARN de um recurso ainda não criado. O objeto é conhecido mesmo quando o conteúdo dele não é.
 - **Desligar um default seguro é um atributo com nome** (`encryption = { enabled = false }`), nunca um `null`, que poderia vir de um descuido.
 - **Os atributos de um objeto são descritos na `description` da variável**, um por item de lista. É o que a Wiki mostra.
-- **A mensagem de validação diz o caminho do atributo e os valores aceitos.** Avaliar a condição sobre `null` é erro. Por isso, em objeto ou atributo opcional, ela fica em `<objeto> == null ? true : <condição>` ou em `try(<condição>, true)`. O `try` aceita também um nome digitado errado, e é o teste de falha esperada que denuncia isso.
+- **A mensagem de validação diz o caminho do atributo e os valores aceitos.**
 - **Política que cita o recurso fica num recurso separado** (`aws_sqs_queue_policy`), e não no argumento do recurso principal. Assim quem chama pode usar o ARN que o módulo devolve sem criar um ciclo, e desligar a política a remove de fato.
 
 ## Testes

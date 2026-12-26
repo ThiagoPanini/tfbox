@@ -143,6 +143,49 @@ def check_unit_tests():
                 report(name, f'run "{run}" must set command = plan (rule 1)')
 
 
+def required_attributes(type_expression):
+    """Paths of the attributes of an object type that have no optional(), such as queue.name."""
+    prefixes, name, required = [], "", set()
+    for token in re.finditer(r'"(?:[^"\\]|\\.)*"|(\w+)\s*=\s*(optional\()?|(object\()?\{|\}', type_expression):
+        attribute, optional, of_object = token.groups()
+        if token[0].endswith("{"):
+            # The other braces are of a default, which declares nothing.
+            prefixes.append((f"{prefixes[-1]}{name}." if prefixes else "") if of_object else None)
+        elif token[0] == "}":
+            prefixes.pop()
+        elif attribute and prefixes[-1] is not None:
+            name = attribute
+            if not optional:
+                required.add(prefixes[-1] + name)
+    return required
+
+
+def arguments_of(function, expression):
+    """What each call of a function has between its parentheses."""
+    expression = re.sub(r'"(?:[^"\\]|\\.)*"', '""', expression)
+    for call in re.finditer(rf"\b{function}\(", expression):
+        depth, end = 1, call.end()
+        while depth:
+            depth += {"(": 1, ")": -1}.get(expression[end], 0)
+            end += 1
+        yield expression[call.end() : end - 1]
+
+
+def check_nulls():
+    """A null in a required attribute is a mistake of the caller, and try(..., true) would accept it."""
+    for name in (name for name in texts if "/" not in name):
+        for variable, body in blocks("variable", texts[name]):
+            settings = re.split(r"^  (?=\w)", body, flags=re.M)
+            types = [text.partition("=")[2] for text in settings if text.startswith("type ")]
+            required = required_attributes("".join(types))
+            for validation in (text for text in settings if text.startswith("validation ")):
+                for arguments in arguments_of("try", validation):
+                    used = re.findall(rf"\bvar\.{variable}\.([\w.]+)", arguments)
+                    for path in sorted(required.intersection(used)):
+                        if re.search(r",\s*true\s*$", arguments):
+                            report(name, f"try(..., true) accepts a null in {variable}.{path}, which is required (rule 9)")
+
+
 def check_region():
     for name, text in texts.items():
         if name.startswith(("examples/", "tests/")) and re.search(r"^\s*region\s*=", text, re.M):
@@ -169,6 +212,7 @@ check_provider_blocks()
 check_shell()
 check_versions()
 check_unit_tests()
+check_nulls()
 check_region()
 check_exceptions()
 

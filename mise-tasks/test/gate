@@ -142,6 +142,10 @@ provider "aws" {
 }
 TF
 
+defect accepted-null standard 'variables.tf: try(..., true) accepts a null in dead_letter_queue.redrive.count, which is required'
+sed -i -e 's/^    message_retention_seconds = .*/&\n    redrive = optional(object({ count = number }))/' \
+  -e 's/^    condition     = var.dead_letter_queue == null .*/    condition     = try(var.dead_letter_queue.redrive.count >= 1, true)/' "$copy/variables.tf"
+
 defect unit-without-mock standard 'tests/fifo.tftest.hcl: must mock the aws provider'
 sed '/^mock_provider/d' "$copy/tests/unit.tftest.hcl" >"$copy/tests/fifo.tftest.hcl"
 
