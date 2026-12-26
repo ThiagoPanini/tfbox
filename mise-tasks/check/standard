@@ -76,6 +76,22 @@ def check_layout():
             report(name, "must declare name_prefix, used by every resource name (rule 1)")
 
 
+def check_placement():
+    """A local or a data source is in the file that uses it, or in the shared one if several do."""
+    root = {name: without_comments(text) for name, text in texts.items() if re.fullmatch(r"[^/]+\.tf", name)}
+    for name, text in root.items():
+        bodies = re.findall(r"^locals \{\n(.*?)^\}", text, re.M | re.S)
+        declared = [(f"local.{local}", "locals.tf") for body in bodies for local in re.findall(r"^  (\w+)\s*=", body, re.M)]
+        declared += [(f"data.{kind}.{label}", "data.tf") for kind, label in re.findall(r'^data "(.+?)" "(.+?)"', text, re.M)]
+        for reference, shared in declared:
+            users = [other for other, content in root.items() if re.search(rf"\b{re.escape(reference)}\b", content)]
+            # One that no file uses is for check:lint.
+            if len(users) == 1 and name != users[0]:
+                report(name, f"{reference} belongs in {users[0]}, the only file that uses it (rule 1)")
+            elif len(users) > 1 and name != shared:
+                report(name, f"{reference} belongs in {shared}, because {' and '.join(users)} use it (rule 1)")
+
+
 def check_comments():
     for name, text in texts.items():
         body, offset = text, 0
@@ -207,6 +223,7 @@ def check_exceptions():
 
 
 check_layout()
+check_placement()
 check_comments()
 check_provider_blocks()
 check_shell()

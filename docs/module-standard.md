@@ -19,7 +19,9 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
    tests/unit.tftest.hcl, ou um arquivo por assunto
    ```
 
-   Outros arquivos `.tf` agrupam recursos por assunto, como no guia de estilo da HashiCorp. Os exemplos são só esses dois, aplicáveis sem edição, e todo nome de recurso neles começa com a variável `name_prefix`. Os testes estão descritos [abaixo](#testes).
+   Outros arquivos `.tf` agrupam recursos por assunto, como no guia de estilo da HashiCorp. Um valor local fica no topo do arquivo que o usa ou, se mais de um o usa, em `locals.tf`. Um data source segue a mesma regra, com `data.tf`. Assim cada um só pode estar em dois lugares, e nenhum outro arquivo tem só valores locais.
+
+   Os exemplos são só esses dois, aplicáveis sem edição, e todo nome de recurso neles começa com a variável `name_prefix`. Os testes estão descritos [abaixo](#testes).
    Cobrado por `check:standard`, `check:lint` e `check:example`.
 
 2. **Documentação no código.** O `main.tf` abre com um único comentário `/** ... */`, que diz o que o módulo cria, as decisões de desenho e as ressalvas. Ele vira a introdução do módulo na Wiki, no meio da página, então não começa com título (`# ...`). Fora dele só há comentários `#`, e nenhum arquivo tem cabeçalho.

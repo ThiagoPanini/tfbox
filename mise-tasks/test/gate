@@ -99,6 +99,42 @@ cp "$copy/tests/unit.tftest.hcl" "$copy/tests/fifo"
 defect readme standard 'README.md: the documentation is generated'
 echo '# Queue' >"$copy/README.md"
 
+defect shared-local standard 'main.tf: local.suffix belongs in locals.tf, because main.tf and outputs.tf use it'
+sed -i 's/"[^"]*-dlq"/join("", [var.name, local.suffix])/' "$copy/main.tf"
+cat >>"$copy/main.tf" <<'TF'
+
+locals {
+  suffix = "-dlq"
+}
+TF
+cat >>"$copy/outputs.tf" <<'TF'
+
+output "suffix" {
+  description = "Suffix of the dead-letter queue."
+  value       = local.suffix
+}
+TF
+
+defect misplaced-local standard 'locals.tf: local.suffix belongs in main.tf, the only file that uses it'
+sed -i 's/"[^"]*-dlq"/join("", [var.name, local.suffix])/' "$copy/main.tf"
+cat >"$copy/locals.tf" <<'TF'
+locals {
+  suffix = "-dlq"
+}
+TF
+
+defect misplaced-data-source standard 'data.tf: data.aws_region.current belongs in outputs.tf, the only file that uses it'
+cat >"$copy/data.tf" <<'TF'
+data "aws_region" "current" {}
+TF
+cat >>"$copy/outputs.tf" <<'TF'
+
+output "region" {
+  description = "Region of the queue."
+  value       = data.aws_region.current.region
+}
+TF
+
 defect no-opening-comment standard 'main.tf: must open with a /** ... */ comment'
 sed -i '1,5d' "$copy/main.tf"
 
