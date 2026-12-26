@@ -24,6 +24,18 @@ commit "changes the harness" mise-tasks/check/unit
 commit "chore: changes it again" mise-tasks/check/unit
 expect fails "changes the harness" check/commits
 
+new_case "subject in Portuguese"
+commit "feat(alpha): protege a exclusão" modules/aws/alpha/main.tf
+expect fails 'has "exclusão": write the message in English' check/commits
+
+new_case "body in Portuguese"
+commit $'feat(alpha): protect the table\n\nÍNDICES novos nascem com a tabela.' modules/aws/alpha/main.tf
+expect fails 'has "ÍNDICES": write the message in English' check/commits
+
+new_case "accent in the name of a co-author"
+commit $'feat(alpha): protect the table\n\nCo-authored-by: José Conceição <jose@example.com>' modules/aws/alpha/main.tf
+expect passes "commits to check: 1" check/commits
+
 new_case "fixup that was not folded"
 commit "chore: changes the harness" mise-tasks/check/unit
 commit "fixup! chore: changes the harness" mise-tasks/check/unit
