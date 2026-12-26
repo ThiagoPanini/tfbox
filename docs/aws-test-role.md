@@ -41,6 +41,18 @@ AWS_PROFILE=tfbox aws iam create-service-linked-role --aws-service-name elasticl
 
 As permissões dela são fixadas pela AWS, e ela fica na conta: nem a stack nem a limpeza a apagam.
 
+### Service-linked role do Contributor Insights do DynamoDB
+
+O Contributor Insights do DynamoDB cria as regras dele no CloudWatch por uma role própria, `AWSServiceRoleForDynamoDBCloudWatchContributorInsights`, que a AWS cria quando ele é ligado pela primeira vez na conta. O papel de teste também não pode criá-la. Se a conta nunca o usou, ela precisa ser criada uma vez, antes do primeiro apply que o liga, por quem cria a do Elastic Load Balancing e com a mesma sessão:
+
+```bash
+AWS_PROFILE=tfbox aws iam get-role --role-name AWSServiceRoleForDynamoDBCloudWatchContributorInsights --query Role.RoleName
+# só se a resposta for NoSuchEntity
+AWS_PROFILE=tfbox aws iam create-service-linked-role --aws-service-name contributorinsights.dynamodb.amazonaws.com --query Role.RoleName
+```
+
+As permissões dela também são fixadas pela AWS, e ela fica na conta: nem a stack nem a limpeza a apagam.
+
 ## Regras para exemplos e testes
 
 O que foge disto recebe `AccessDenied`:
@@ -97,7 +109,7 @@ Para um serviço novo:
 - Não cria load balancer com endereço público. A negação vale para todo pedido que não diga que o load balancer é interno, porque sem isso a AWS o faz público.
 - No S3, cria e apaga buckets, lê e escreve a política e as configurações deles, e grava, lista e apaga objetos e versões. Não lê o conteúdo de um objeto.
 - No IAM, além de roles e políticas, envia, lê, marca com tag e apaga certificados de servidor. A chave privada entra no envio, e a AWS não a devolve. No ACM, não faz nada: o ARN de um certificado de lá é um identificador aleatório, e o papel alcançaria os que não são de teste.
-- Toda role que ele cria leva o boundary, que ele não consegue remover. As exceções são duas service-linked roles, as únicas desse tipo que ele pode criar: a do ECS e a do Application Auto Scaling para o ECS. As permissões delas são fixadas pela AWS, e só o serviço de cada uma a assume. A do Elastic Load Balancing [é criada à parte](#service-linked-role-do-elastic-load-balancing). Só passa roles de teste, e só ao Lambda e às tarefas do ECS.
+- Toda role que ele cria leva o boundary, que ele não consegue remover. As exceções são duas service-linked roles, as únicas desse tipo que ele pode criar: a do ECS e a do Application Auto Scaling para o ECS. As permissões delas são fixadas pela AWS, e só o serviço de cada uma a assume. A do [Elastic Load Balancing](#service-linked-role-do-elastic-load-balancing) e a do [Contributor Insights do DynamoDB](#service-linked-role-do-contributor-insights-do-dynamodb) são criadas à parte. Só passa roles de teste, e só ao Lambda e às tarefas do ECS.
 - Não altera a si mesmo, as próprias políticas nem o boundary.
 - Só é assumido por este repositório, pelo environment `aws-test`, que só aceita a branch `feature/improving-modules`.
 
@@ -108,6 +120,8 @@ Para um serviço novo:
 Toda execução que aplica algum módulo termina com a limpeza, mesmo se falhar ou for cancelada. Ela apaga o que a execução criou e as sobras de qualquer outra, e reprova se algo restar. Enquanto ela não passa, a execução não vale como prova, e a seguinte aplica os mesmos módulos e limpa de novo.
 
 Antes de mudar a limpeza, ou se ela reprovar, leia o comentário de abertura de `mise-tasks/ci/sweep`: ele diz o que conta como apagado, em que ordem tudo sai e o que a AWS recusa ou demora a soltar.
+
+A limpeza não apaga o backup de sistema do DynamoDB. A AWS cria um quando uma tabela com backup contínuo é apagada, guarda-o por 35 dias, sem custo, e o apaga sozinha. Não é sobra.
 
 Uma execução que não aplica nada não toca a AWS, nem para limpar. Para limpar à mão, com a branch de trabalho no remoto, que é a única que recebe credenciais:
 

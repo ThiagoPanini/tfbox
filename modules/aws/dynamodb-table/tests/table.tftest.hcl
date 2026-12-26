@@ -32,6 +32,11 @@ run "creates_only_an_on_demand_table_by_default" {
     condition     = !aws_dynamodb_table.this.stream_enabled && output.stream_arn == null
     error_message = "No stream is expected by default."
   }
+
+  assert {
+    condition     = length(aws_dynamodb_resource_policy.this) == 0
+    error_message = "No access policy is expected by default."
+  }
 }
 
 run "adds_a_sort_key" {
@@ -116,6 +121,46 @@ run "tags_the_table" {
   assert {
     condition     = aws_dynamodb_table.this.tags == tomap({ team = "orders" })
     error_message = "The table must have the given tags."
+  }
+}
+
+run "null_takes_the_defaults" {
+  command = plan
+
+  variables {
+    deletion_protection      = null
+    point_in_time_recovery   = null
+    global_secondary_indexes = null
+    on_demand_limits         = null
+    table_class              = null
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.this.deletion_protection_enabled
+    error_message = "A null must not let the table be deleted."
+  }
+
+  assert {
+    condition = (
+      aws_dynamodb_table.this.point_in_time_recovery[0].enabled &&
+      aws_dynamodb_table.this.point_in_time_recovery[0].recovery_period_in_days == 35
+    )
+    error_message = "A null must not turn the backup off or shorten its period."
+  }
+
+  assert {
+    condition     = length(output.index_arns) == 0
+    error_message = "A null must be the same as no index."
+  }
+
+  assert {
+    condition     = length(aws_dynamodb_table.this.on_demand_throughput) == 0
+    error_message = "A null must be the same as no limit."
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.this.table_class == "STANDARD"
+    error_message = "A null must not change the class of the table."
   }
 }
 

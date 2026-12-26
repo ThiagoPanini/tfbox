@@ -26,6 +26,10 @@ use: those deletions are tried again, as any other that AWS refuses. The log tel
 long each one took. The certificate of a Network Load Balancer takes the longest, about
 4 minutes, even if its listener is deleted first.
 
+The deletion protection of a table is also turned off first. That is an update of the
+table, and AWS refuses to update one that is still being created and to delete one that
+is still being updated: both are tried again, as any other deletion that AWS refuses.
+
 A security group loses its rules before it is deleted: the ones of a load balancer and
 of a service refer to each other, and AWS refuses to delete a group that a rule of
 another refers to.
@@ -304,6 +308,18 @@ def tables():
     return of_tests(aws("dynamodb", "list-tables").get("TableNames", []))
 
 
+# The ones whose deletion protection AWS already agreed to turn off.
+unprotected_tables = set()
+
+
+def delete_table(name):
+    # Only once: another update could make the table busy again, in every round.
+    if name not in unprotected_tables:
+        aws("dynamodb", "update-table", table_name=name, no_deletion_protection_enabled=[])
+        unprotected_tables.add(name)
+    aws("dynamodb", "delete-table", table_name=name)
+
+
 def roles():
     return of_tests(role["RoleName"] for role in aws("iam", "list-roles").get("Roles", []))
 
@@ -353,7 +369,7 @@ KINDS = {
     "log group": (log_groups, lambda name: aws("logs", "delete-log-group", log_group_name=name)),
     "topic": (topics, delete_topic),
     "queue": (queues, lambda url: aws("sqs", "delete-queue", queue_url=url)),
-    "table": (tables, lambda name: aws("dynamodb", "delete-table", table_name=name)),
+    "table": (tables, delete_table),
     "role": (roles, delete_role),
     "policy": (policies, delete_policy),
 }
