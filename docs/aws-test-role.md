@@ -107,7 +107,7 @@ Para um serviço novo:
 
 Toda execução que aplica algum módulo termina com a limpeza, mesmo se falhar ou for cancelada. Ela apaga o que a execução criou e as sobras de qualquer outra, e reprova se algo restar. Enquanto ela não passa, a execução não vale como prova, e a seguinte aplica os mesmos módulos e limpa de novo.
 
-Para uma fila, basta que a AWS aceite a exclusão, que não tem volta: o SQS pode listar a fila apagada por mais um minuto, e a limpeza não espera por isso.
+Para uma fila, um load balancer, um target group, um certificado de servidor e um bucket, basta que a AWS aceite a exclusão, que não tem volta. A listagem pode se atrasar, e a limpeza não espera por ela: o SQS pode listar uma fila apagada por mais um minuto.
 
 Um cluster ECS com status inativo conta como apagado: a AWS pode continuar a devolvê-lo, e não documenta por quanto tempo. Em qualquer outro status, ele ainda é sobra.
 
@@ -115,7 +115,11 @@ Uma revisão de task definition que não está ativa também conta como apagada:
 
 Um serviço apagado some da listagem na hora, mas pode continuar em drenagem e segurar a exclusão do cluster. A limpeza repete toda exclusão recusada até o tempo dela acabar, que é de 3 minutos.
 
-Uma política ou um alvo de escala que a AWS não encontra mais conta como apagado, mesmo que ela ainda o liste. Políticas, alvos e alarmes saem antes dos serviços, porque a AWS não documenta se remove sozinha o alvo de um serviço apagado.
+Antes de apagar um load balancer, a limpeza desliga a proteção contra exclusão dele. Os listeners e as regras somem com ele. As interfaces de rede que ele deixa seguram os security groups por um tempo, de 18 a 50 segundos nos casos conhecidos, e os target groups e os certificados dele também podem continuar em uso. Por isso os três são apagados depois dele, e a exclusão recusada é repetida como as outras.
+
+Um bucket é esvaziado antes de ser apagado, com todas as versões dos objetos e os marcadores de exclusão. Se ele receber um objeto nesse intervalo, a AWS recusa a exclusão, e a rodada seguinte o esvazia de novo. A limpeza só procura os buckets da região de teste.
+
+Uma política ou um alvo de escala, um load balancer, um certificado de servidor ou um bucket que a AWS não encontra mais conta como apagado, mesmo que ela ainda o liste. Políticas, alvos e alarmes saem antes dos serviços, porque a AWS não documenta se remove sozinha o alvo de um serviço apagado.
 
 A limpeza reconhece um security group pela tag `Name`, e um serviço pelo cluster: tudo o que está num cluster de teste é apagado, com qualquer nome, junto do que o escala. Dos alarmes, ela apaga os que têm o prefixo de teste e os que a AWS cria para o target tracking de um cluster de teste. Um repositório é apagado com as imagens dele.
 
