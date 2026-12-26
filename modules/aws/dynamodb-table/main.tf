@@ -12,8 +12,9 @@
  * that too. To do it on purpose, or to delete the table, takes two steps: apply with
  * `deletion_protection = false`, and only then make the change or run the destroy.
  *
- * The type of a key is only applied when the table is created: changing it later has no
- * effect.
+ * DynamoDB fixes the type of a key of the table when it creates the table, so do not change
+ * it later. The table keeps the old type, and the apply may delete an index that uses the
+ * key without being able to build it again. A new type takes a new table.
  *
  * Changing the key or the projection of a global index recreates the index, and not the
  * table. The queries to the index fail until AWS reads the whole table to build it again.

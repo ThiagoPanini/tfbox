@@ -14,7 +14,7 @@ variable "partition_key" {
     Partition key.
 
     - `name`: name of the attribute.
-    - `type`: `S` for string, `N` for number or `B` for binary. Defaults to `S`.
+    - `type`: `S` for string, `N` for number or `B` for binary. Defaults to `S`. Do not change it after the table is created: the table keeps the old type, and an index that uses the key may be lost. A new type takes a new table.
   EOT
   type = object({
     name = string
@@ -38,7 +38,7 @@ variable "sort_key" {
     Sort key, or null when the partition key alone identifies an item.
 
     - `name`: name of the attribute.
-    - `type`: `S` for string, `N` for number or `B` for binary. Defaults to `S`.
+    - `type`: `S` for string, `N` for number or `B` for binary. Defaults to `S`. Do not change it after the table is created: the table keeps the old type, and an index that uses the key may be lost. A new type takes a new table.
   EOT
   type = object({
     name = string
@@ -158,6 +158,8 @@ variable "global_secondary_indexes" {
     - `type`: `S` for string, `N` for number or `B` for binary, the same in every key that uses the attribute. Defaults to `S`.
 
     Changing the key or the projection of an index recreates it, and the queries to it fail until it is ready. The exception is a new type alone, in a part of the key with several attributes: the index stays as it was, unless its name changes too.
+
+    Do not change the type of an attribute that is also a key of the table. The table keeps the old type, and the apply may delete the index without being able to build it again. A new type takes a new table.
 
     A new index on a full table takes a while, because AWS reads the whole table to build it.
 
