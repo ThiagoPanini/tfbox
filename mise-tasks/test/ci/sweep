@@ -72,9 +72,22 @@ expect passes "nothing left" "${sweep[@]}"
 expect_account '{"tables": ["customers"]}'
 
 new_case "resource that is still being created"
-echo '{"clusters": ["tfbox-test-7-a"], "tables": ["tfbox-test-7-b"], "busy": ["tfbox-test-7-a", "tfbox-test-7-b"]}' >"$FAKE_AWS"
+echo '{"clusters": ["tfbox-test-7-a"], "tables": ["tfbox-test-7-b"], "protected": ["tfbox-test-7-b"], "busy": ["tfbox-test-7-a", "tfbox-test-7-b"]}' >"$FAKE_AWS"
 expect passes "nothing left" "${sweep[@]}"
 expect_account '{}'
+
+new_case "table with the deletion protection on"
+echo '{"tables": ["tfbox-test-7-a", "customers"], "protected": ["tfbox-test-7-a", "customers"]}' >"$FAKE_AWS"
+expect passes "deleting table tfbox-test-7-a" "${sweep[@]}"
+expect_account '{"protected": ["customers"], "tables": ["customers"]}'
+
+new_case "table that is still being updated when it is deleted"
+updated_table='{"tables": ["tfbox-test-7-a"], "protected": ["tfbox-test-7-a"], "slow_to_update": ["tfbox-test-7-a"]}'
+echo "$updated_table" >"$FAKE_AWS"
+expect fails "cannot delete table tfbox-test-7-a: $busy DeleteTable operation: tfbox-test-7-a is busy" "${sweep_once[@]}"
+echo "$updated_table" >"$FAKE_AWS"
+expect passes "AWS only let go of table tfbox-test-7-a after " "${sweep[@]}"
+expect_account '{"slow_to_update": ["tfbox-test-7-a"]}'
 
 new_case "deleted queue that SQS goes on listing"
 echo '{"queues": ["tfbox-test-7-a"], "slow": ["tfbox-test-7-a"]}' >"$FAKE_AWS"

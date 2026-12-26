@@ -121,6 +121,8 @@ Toda execução que aplica algum módulo termina com a limpeza, mesmo se falhar 
 
 Antes de mudar a limpeza, ou se ela reprovar, leia o comentário de abertura de `mise-tasks/ci/sweep`: ele diz o que conta como apagado, em que ordem tudo sai e o que a AWS recusa ou demora a soltar.
 
+A limpeza não apaga o backup de sistema do DynamoDB. A AWS cria um quando uma tabela com backup contínuo é apagada, guarda-o por 35 dias, sem custo, e o apaga sozinha. Não é sobra.
+
 Uma execução que não aplica nada não toca a AWS, nem para limpar. Para limpar à mão, com a branch de trabalho no remoto, que é a única que recebe credenciais:
 
 ```bash

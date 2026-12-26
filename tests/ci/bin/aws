@@ -24,7 +24,8 @@ security groups that it uses, and:
   target groups, certificates and buckets that are still listed after being deleted,
   and services that drain before they go away. What such a load balancer uses becomes
   busy;
-- protected: load balancers with the deletion protection on;
+- protected: load balancers and tables with the deletion protection on;
+- slow_to_update: tables that any update makes busy, even one that changes nothing;
 - fading_<kind>: the slow ones already deleted. The clusters are listed as inactive.
   The services are not listed, and make AWS refuse the first deletion of their
   cluster;
@@ -516,6 +517,26 @@ def delete_alarms():
     account["alarms"] = [alarm for alarm in names("alarms") if alarm not in targets]
 
 
+def update_table():
+    if "no-deletion-protection-enabled" not in options:
+        fail("ValidationException", "the fake only knows how to turn off the deletion protection")
+    if target not in names("tables"):
+        fail("ResourceNotFoundException", f"Requested resource not found: Table: {target} not found")
+    # One that is being created, or updated, cannot be updated either.
+    if target in names("busy"):
+        account["busy"].remove(target)
+        fail("ResourceInUseException", f"{target} is busy")
+    account["protected"] = [name for name in names("protected") if name != target]
+    if target in names("slow_to_update"):
+        account.setdefault("busy", []).append(target)
+
+
+def delete_table():
+    if target in names("protected"):
+        fail("ValidationException", "Resource cannot be deleted as it is currently protected against deletion.")
+    delete("tables", target)
+
+
 def assume_role():
     if options["web-identity-token"] != ["token-for-sts.amazonaws.com"]:
         fail("InvalidIdentityToken", "the token is not valid")
@@ -648,7 +669,8 @@ OPERATIONS = {
     "sqs list-queues": queue_urls,
     "sqs delete-queue": lambda: delete("queues", last_part(target)),
     "dynamodb list-tables": lambda: {"TableNames": names("tables") + names("fading_tables")},
-    "dynamodb delete-table": lambda: delete("tables", target),
+    "dynamodb update-table": update_table,
+    "dynamodb delete-table": delete_table,
     "iam list-roles": lambda: {"Roles": [{"RoleName": name} for name in names("roles")]},
     "iam list-attached-role-policies": lambda: {
         "AttachedPolicies": [
