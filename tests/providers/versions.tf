@@ -12,5 +12,10 @@ terraform {
       source  = "hashicorp/archive"
       version = "2.8.1"
     }
+    # Only the examples use it, for a self-signed certificate.
+    tls = {
+      source  = "hashicorp/tls"
+      version = "4.4.2"
+    }
   }
 }

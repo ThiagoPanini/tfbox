@@ -120,3 +120,5 @@ Os testes rodam com as versões exatas de `tests/providers/versions.tf`, e um pr
 ```bash
 mise exec -- env -u TF_CLI_CONFIG_FILE terraform -chdir=tests/providers providers lock -platform=linux_amd64
 ```
+
+O `tls` está na lista só para os exemplos, que geram com ele um certificado autoassinado na própria execução, sem domínio. Nenhum módulo o usa.
