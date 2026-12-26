@@ -92,7 +92,7 @@ resource "aws_appautoscaling_policy" "requests" {
 
       # The load balancer and the target group, each by the end of its ARN. The ARN of the listener has the
       # first one in it: "...:listener/app/<name>/<id>/<listener id>".
-      resource_label = "${join("/", slice(split("/", local.rule.listener_arn), 1, 4))}/${aws_lb_target_group.this[0].arn_suffix}"
+      resource_label = "${join("/", slice(split("/", var.load_balancer.rule.listener_arn), 1, 4))}/${aws_lb_target_group.this[0].arn_suffix}"
     }
   }
 

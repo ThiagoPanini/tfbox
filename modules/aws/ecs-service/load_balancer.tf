@@ -53,11 +53,6 @@ locals {
     var.name,
     substr(sha256(jsonencode([local.target_group.protocol, local.target_group.protocol_version, local.target_group_vpc_id])), 0, 4),
   ])
-
-  target_group_arn = (
-    var.load_balancer == null ? null :
-    local.target_group == null ? var.load_balancer.target_group_arn : aws_lb_target_group.this[0].arn
-  )
 }
 
 resource "aws_lb_target_group" "this" {
