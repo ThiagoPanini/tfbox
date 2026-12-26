@@ -130,6 +130,46 @@ variable "point_in_time_recovery" {
   }
 }
 
+variable "encryption" {
+  description = <<-EOT
+    KMS key that encrypts the table, its indexes, its stream and its backups. Null, the default, uses the key that DynamoDB owns, at no cost. `{}` uses the key that AWS manages in your account, `alias/aws/dynamodb`. KMS charges for the use of any key but the one that DynamoDB owns. None of these turns encryption off, because AWS does not allow it.
+
+    - `kms_key_arn`: ARN of a KMS key of yours, and not of an alias. If the key is disabled or deleted, the table can no longer be read or written.
+
+    Whoever applies `{}` needs `kms:DescribeKey` on `alias/aws/dynamodb`. Changing a key of yours to `{}` takes two steps: apply with null, and only then with `{}`. Every other change takes a single apply.
+  EOT
+  type = object({
+    kms_key_arn = optional(string)
+  })
+  default = null
+
+  validation {
+    condition     = try(var.encryption.kms_key_arn, null) == null ? true : can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/.+$", var.encryption.kms_key_arn))
+    error_message = "encryption.kms_key_arn must be the ARN of a KMS key, such as \"arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab\", and not of an alias. To use the key managed by AWS, set encryption to {}."
+  }
+}
+
+variable "access_policy" {
+  description = <<-EOT
+    Access policy of the table, or null to leave access to IAM policies only. Set exactly one attribute.
+
+    - `json`: policy document. It may refer to the outputs of this module, such as the table ARN.
+    - `file`: path of a file with the policy document.
+
+    Access from another account also depends on the key in `encryption`. The one that DynamoDB owns needs nothing else. A key of yours must allow that account in its own policy. With the one managed by AWS, there is no access from another account.
+  EOT
+  type = object({
+    json = optional(string)
+    file = optional(string)
+  })
+  default = null
+
+  validation {
+    condition     = var.access_policy == null ? true : (var.access_policy.json == null) != (var.access_policy.file == null)
+    error_message = "access_policy must have either json or file. To have no access policy, set access_policy to null."
+  }
+}
+
 variable "tags" {
   description = "Tags of the table."
   type        = map(string)

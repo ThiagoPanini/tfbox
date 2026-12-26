@@ -21,8 +21,27 @@ module "table" {
     recovery_period_in_days = 7
   }
 
+  encryption = {}
+
+  access_policy = {
+    json = data.aws_iam_policy_document.no_scan.json
+  }
+
   tags = {
     example = "complete"
+  }
+}
+
+data "aws_iam_policy_document" "no_scan" {
+  statement {
+    effect    = "Deny"
+    actions   = ["dynamodb:Scan"]
+    resources = [module.table.arn]
+
+    principals {
+      type        = "*"
+      identifiers = ["*"]
+    }
   }
 }
 
