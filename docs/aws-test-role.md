@@ -29,6 +29,18 @@ A região da stack não é a dos testes. A stack só tem recursos do IAM, que é
 
 Rodar de novo sem mudança não altera nada.
 
+### Service-linked role do Elastic Load Balancing
+
+O Elastic Load Balancing usa uma role própria, `AWSServiceRoleForElasticLoadBalancing`, que a AWS cria com o primeiro load balancer da conta. O papel de teste não pode criá-la. Se a conta nunca teve um load balancer, ela precisa ser criada uma vez, antes do primeiro apply que cria um. Quem cria é o mantenedor, ou o agente a pedido dele, com a sessão da reaplicação:
+
+```bash
+AWS_PROFILE=tfbox aws iam get-role --role-name AWSServiceRoleForElasticLoadBalancing --query Role.RoleName
+# só se a resposta for NoSuchEntity
+AWS_PROFILE=tfbox aws iam create-service-linked-role --aws-service-name elasticloadbalancing.amazonaws.com --query Role.RoleName
+```
+
+As permissões dela são fixadas pela AWS, e ela fica na conta: nem a stack nem a limpeza a apagam.
+
 ## Regras para exemplos e testes
 
 O que foge disto recebe `AccessDenied`:
@@ -36,10 +48,13 @@ O que foge disto recebe `AccessDenied`:
 - A região é `ca-central-1`, que a CI entrega em `AWS_REGION`.
 - Todo nome começa com `tfbox-test-`, inclusive o que o módulo deriva: `<nome>-trigger`, e não `trigger-<nome>`.
 - Um security group ou um alvo de escala não tem nome no ARN, só um identificador. Ele leva a tag `Name`, escrita assim, com um valor que começa com `tfbox-test-`. A tag vai na criação e não muda depois. Regra de security group não leva tag.
-- Roles e políticas não usam `path`.
+- Um load balancer e um target group levam `name`, nunca `name_prefix`: no provider ele tem no máximo 6 caracteres, e o prefixo de teste não cabe.
+- Roles, políticas e certificados de servidor não usam `path`.
 - Toda role leva o permissions boundary `tfbox-ci-test-boundary`, cujo ARN a CI entrega em `TF_VAR_permissions_boundary_arn`.
 - Só o EventBridge e o SNS recebem permissão para invocar uma função, e o EventBridge só tem como alvo recursos de teste.
 - Um serviço ECS não tem IP público.
+- Um load balancer é interno.
+- O certificado de um listener é um certificado de servidor do IAM (`aws_iam_server_certificate`), não um do ACM.
 - A rede é a VPC padrão da região, lida por data sources.
 
 Uma regra o IAM não cobra: **nenhum exemplo inicia uma tarefa ECS**. O serviço pede zero tarefas, e a escala dele tem mínimo zero, porque com mínimo 1 o Application Auto Scaling iniciaria uma em segundos. A opção que exige uma tarefa fica fora do apply real, pelo motivo de fronteira de segurança do [padrão de módulo](module-standard.md#testes).
@@ -61,7 +76,7 @@ Antes de escrever a permissão, confira as fontes:
 
 Para um serviço novo:
 
-- acrescente `<serviço>:*` e o ARN com o prefixo `tfbox-test-` à declaração `TestResources`. O que só uma parte opcional de um módulo usa vai na segunda política, `TestRoleOptionalPolicy`;
+- acrescente `<serviço>:*` e o ARN com o prefixo `tfbox-test-` à declaração `TestResources`. O que só uma parte opcional de um módulo usa, ou não cabe mais na primeira política, vai na segunda, `TestRoleOptionalPolicy`;
 - se o ARN só leva um identificador, confine pela tag `Name`, como nas declarações de security group: criar só com a tag no pedido, escrever tag só como parte da criação, e agir só sobre o que já a leva. Use uma declaração por tipo de recurso, porque a política permite todo par de ação e recurso de uma declaração;
 - acrescente à declaração `List` a ação de listagem de que a limpeza precisa;
 - acrescente à declaração `DenyDataAccessInvocationAndNewKeys` as ações que leem dados ou executam código;
@@ -71,14 +86,18 @@ Para um serviço novo:
 
 ## O que o papel pode e não pode
 
-- Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch, EventBridge, ECS, ECR, EC2, Application Auto Scaling e IAM.
+- Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch, EventBridge, ECS, ECR, EC2, Application Auto Scaling, Elastic Load Balancing, S3 e IAM.
 - O que não tem nome no ARN é confinado pela tag `Name`: ele só cria com ela, só age sobre o que a leva e, depois da criação, não altera nem remove tags.
-- Não chama as APIs que leem mensagens, itens de tabela ou eventos de log, nem as que invocam função. Não cria chave KMS.
+- Não chama as APIs que leem mensagens, itens de tabela, eventos de log ou objetos de bucket, nem as que invocam função. Não cria chave KMS.
 - No ECS, cria, altera e apaga clusters, serviços e task definitions. Não roda task avulsa, não inicia task, não abre sessão num contêiner e não cria serviço com IP público nem pelo Express Mode, que escolhe a rede sozinho.
 - No ECR, cria e apaga repositórios e envia imagens. Não altera a política de um repositório, que o abriria a outra conta.
 - No EC2, cria e apaga security groups e escreve as regras deles. Do resto da rede, só lê: não cria VPC, subnet, rota, gateway, NAT nem endpoint.
 - No Application Auto Scaling, registra e apaga alvos e políticas de escala. No CloudWatch, além dos log groups, cria e apaga alarmes, inclusive os que a AWS cria para o target tracking de um cluster de teste.
-- Toda role que ele cria leva o boundary, que ele não consegue remover. As exceções são duas service-linked roles, as únicas desse tipo que ele pode criar: a do ECS e a do Application Auto Scaling para o ECS. As permissões delas são fixadas pela AWS, e só o serviço de cada uma a assume. Só passa roles de teste, e só ao Lambda e às tarefas do ECS.
+- No Elastic Load Balancing, cria, altera, marca com tag e apaga Application e Network Load Balancers, listeners, regras e target groups. Um listener e uma regra não têm nome próprio: o ARN deles leva o do load balancer, e é nele que a AWS confere a criação. Por isso ele não consegue criar nenhum dos dois num load balancer de fora dos testes.
+- Não cria load balancer com endereço público. A negação vale para todo pedido que não diga que o load balancer é interno, porque sem isso a AWS o faz público.
+- No S3, cria e apaga buckets, lê e escreve a política e as configurações deles, e grava, lista e apaga objetos e versões. Não lê o conteúdo de um objeto.
+- No IAM, além de roles e políticas, envia, lê, marca com tag e apaga certificados de servidor. A chave privada entra no envio, e a AWS não a devolve. No ACM, não faz nada: o ARN de um certificado de lá é um identificador aleatório, e o papel alcançaria os que não são de teste.
+- Toda role que ele cria leva o boundary, que ele não consegue remover. As exceções são duas service-linked roles, as únicas desse tipo que ele pode criar: a do ECS e a do Application Auto Scaling para o ECS. As permissões delas são fixadas pela AWS, e só o serviço de cada uma a assume. A do Elastic Load Balancing [é criada à parte](#service-linked-role-do-elastic-load-balancing). Só passa roles de teste, e só ao Lambda e às tarefas do ECS.
 - Não altera a si mesmo, as próprias políticas nem o boundary.
 - Só é assumido por este repositório, pelo environment `aws-test`, que só aceita a branch `feature/improving-modules`.
 
@@ -110,12 +129,14 @@ gh workflow run apply.yml --ref feature/improving-modules
 
 O IAM não fecha estes pontos. Quem controla o código que roda na branch de trabalho controla o que o papel faz.
 
-- `ca-central-1` é reservada aos testes: **não crie nada nela**. Listagens não aceitam restrição por prefixo, e a limpeza depende delas, então o papel enxerga o que existir na região, inclusive as variáveis de ambiente das funções Lambda (`lambda:ListFunctions`) e das task definitions (`ecs:DescribeTaskDefinition`), e o nome de todo cluster, serviço, repositório e alarme.
+- `ca-central-1` é reservada aos testes: **não crie nada nela**. Listagens não aceitam restrição por prefixo, e a limpeza depende delas, então o papel enxerga o que existir na região, inclusive as variáveis de ambiente das funções Lambda (`lambda:ListFunctions`) e das task definitions (`ecs:DescribeTaskDefinition`), e o nome de todo cluster, serviço, repositório, alarme, load balancer e target group.
 - **A região não pode ganhar NAT, gateway nem endpoint de VPC.** O internet gateway que a VPC padrão já tem só atende quem tem IP público. Qualquer outra saída deixaria uma tarefa de teste puxar a imagem e rodar.
 - Quem controla a branch pode pedir uma tarefa, no serviço ou no mínimo da escala. Ela ficaria sem rota e falharia ao puxar a imagem.
 - Duas permissões só aceitam `*`. Desregistrar task definition (`ecs:DeregisterTaskDefinition`) alcançaria uma de fora dos testes. O token de login do ECR (`ecr:GetAuthorizationToken`) vale por 12 horas, mais que a sessão da CI, mas só abre o que a política já permite: os repositórios de teste.
 - No Application Auto Scaling, a mesma ação cria e muda um alvo de escala, e a política não distingue os dois casos. O papel não registra sobre um alvo que tenha outro `Name`, mas poderia mudar os limites de um de fora que não tivesse essa tag. Adotá-lo, não: pela documentação, a tag do registro é só para a criação, e a ação que marca um alvo que já existe é negada. A política também não confere para qual serviço um alvo aponta, nem o que um alarme de teste aciona.
-- O IAM é global: o papel lista todas as roles da conta, com a política de confiança de cada uma, e todas as políticas.
+- Nenhuma ação que cria um listener ou uma regra é conferida contra o target group de destino, e a política não olha os security groups nem as subnets de um load balancer. Um load balancer de teste poderia encaminhar para um target group de fora dos testes, se a região tivesse um.
+- O ARN de um bucket não leva a conta nem a região. O papel alcançaria um bucket `tfbox-test-*` de outra conta que o deixasse entrar. O nome também é único entre todas as contas: se alguém já o usa, a criação falha.
+- O IAM é global: o papel lista todas as roles da conta, com a política de confiança de cada uma, todas as políticas e todos os certificados de servidor, sem a chave. A listagem do S3 também mostra o nome dos buckets de todas as regiões.
 - Uma regra de teste do EventBridge pode casar com **qualquer evento do barramento padrão da região de teste** e entregá-lo a uma função de teste, que tem saída para a internet. O IAM não distingue regra agendada de regra por padrão de evento. Ao trocar de região, evite `us-east-1`, `us-east-2`, `us-west-2`, `eu-north-1` e `ap-southeast-2`, que recebem eventos globais, de login no console ou cópias do AWS Health.
-- Nos próprios recursos de teste, as negações de leitura e invocação têm volta: uma política de fila libera a leitura a outro principal, e um agendamento ou uma assinatura SNS dispara a função.
+- Nos próprios recursos de teste, as negações de leitura e invocação têm volta: uma política de fila ou de bucket libera a leitura a outro principal, e um agendamento ou uma assinatura SNS dispara a função.
 - Não crie nada à mão com o prefixo `tfbox-test-`. O papel trata esses recursos como seus, e a limpeza os apaga.
