@@ -249,6 +249,33 @@ sed -i 's/ecs:DeregisterTaskDefinition$/ecs:DeleteTaskDefinitions/' "$copy"
 template_defect another-service-linked-role 'CreateScalingServiceLinkedRole allows iam:CreateServiceLinkedRole on'
 sed -i 's|:role/aws-service-role/ecs.application-autoscaling|:role/aws-service-role/rds.application-autoscaling|' "$copy"
 
+# The role cannot create the one of load balancing either: the maintainer does.
+template_defect load-balancing-service-linked-role 'CreateScalingServiceLinkedRole allows iam:CreateServiceLinkedRole on arn:aws:iam::123456789012:role/aws-service-role/elasticloadbalancing'
+sed -i 's|:role/aws-service-role/ecs.application-autoscaling.*|:role/aws-service-role/elasticloadbalancing.amazonaws.com/AWSServiceRoleForElasticLoadBalancing|' "$copy"
+
+# Load balancers, the certificates of their listeners and the buckets of their logs
+# are confined by name. As it is, the template must pass.
+template_defect confined-by-name '] passed'
+
+template_defect load-balancer-beyond-the-tests 'TestLoadBalancers allows elasticloadbalancing:* on arn:aws:elasticloadbalancing:ca-central-1:123456789012:loadbalancer/net/*'
+sed -i 's|:loadbalancer/net/tfbox-test-\*$|:loadbalancer/net/*|' "$copy"
+
+# A listener and a rule have the name of their load balancer in their ARN.
+template_defect listener-beyond-the-tests 'TestLoadBalancers allows elasticloadbalancing:* on arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/app/*'
+sed -i 's|:listener/app/tfbox-test-\*$|:listener/app/*|' "$copy"
+
+template_defect listener-rule-beyond-the-tests 'TestLoadBalancers allows elasticloadbalancing:* on arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener-rule/app/*'
+sed -i 's|:listener-rule/app/tfbox-test-\*$|:listener-rule/app/*|' "$copy"
+
+template_defect target-group-beyond-the-tests 'TestLoadBalancers allows elasticloadbalancing:* on arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/*'
+sed -i 's|:targetgroup/tfbox-test-\*$|:targetgroup/*|' "$copy"
+
+template_defect server-certificate-beyond-the-tests 'TestRolesAndPolicies allows iam:* on arn:aws:iam::123456789012:server-certificate/*'
+sed -i 's|:server-certificate/tfbox-test-\*$|:server-certificate/*|' "$copy"
+
+template_defect bucket-beyond-the-tests 'TestBuckets allows s3:* on arn:aws:s3:::*'
+sed -i 's|:s3:::tfbox-test-\*$|:s3:::*|' "$copy"
+
 # Confinement by the Name tag, in the second policy of a throwaway template. As it
 # is, the template must pass.
 tagged=tests/test-role/template.yaml

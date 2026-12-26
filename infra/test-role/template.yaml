@@ -94,12 +94,15 @@ Resources:
               - !Sub arn:${AWS::Partition}:ecs:ca-central-1:${AWS::AccountId}:service-deployment/tfbox-test-*
               - !Sub arn:${AWS::Partition}:ecs:ca-central-1:${AWS::AccountId}:task-definition/tfbox-test-*
               - !Sub arn:${AWS::Partition}:ecr:ca-central-1:${AWS::AccountId}:repository/tfbox-test-*
+          # The certificate of a listener comes from here too: one of ACM has only a
+          # random id in its ARN.
           - Sid: TestRolesAndPolicies
             Effect: Allow
             Action: iam:*
             Resource:
               - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/tfbox-test-*
               - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:server-certificate/tfbox-test-*
           # The first cluster of an account makes ECS create this role on behalf of
           # the caller. It carries no boundary: AWS fixes what it can do, and only
           # ECS assumes it.
@@ -152,6 +155,7 @@ Resources:
               - cloudwatch:DescribeAlarms
               - iam:ListRoles
               - iam:ListPolicies
+              - iam:ListServerCertificates
               - kms:ListAliases
             Resource: "*"
           # Neither has resource level permission nor a condition. The first would
@@ -203,6 +207,8 @@ Resources:
               - ecs:*ExpressGatewayService
               - ecr:SetRepositoryPolicy
               - ecr:DeleteRepositoryPolicy
+              - s3:GetObject*
+              - s3:GetIncompleteUpload
               - kms:CreateKey
               - kms:ReplicateKey
             Resource: "*"
@@ -243,6 +249,7 @@ Resources:
             Resource:
               - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/tfbox-test-*/*
               - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/tfbox-test-*/*
+              - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:server-certificate/tfbox-test-*/*
           # TagRole and UntagRole do not support the boundary condition key and
           # are confined by the prefix alone.
           - Sid: DenyRoleChangesWithoutBoundary
@@ -288,8 +295,8 @@ Resources:
               - !Ref TestRoleOptionalPolicy
               - !Ref TestRoleBoundary
 
-  # What only the optional parts of a module need: a managed policy holds 6144
-  # characters. The denials above also apply to it.
+  # What only the optional parts of a module need, and load balancers and buckets: a
+  # managed policy holds 6144 characters. The denials above also apply to it.
   TestRoleOptionalPolicy:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -385,6 +392,52 @@ Resources:
             Condition:
               StringEquals:
                 iam:AWSServiceName: ecs.application-autoscaling.amazonaws.com
+          # A listener and a rule have no name, only the one of their load balancer.
+          # AWS checks their creation against it, so the role adds neither to a load
+          # balancer from outside the tests.
+          - Sid: TestLoadBalancers
+            Effect: Allow
+            Action: elasticloadbalancing:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:elasticloadbalancing:ca-central-1:${AWS::AccountId}:loadbalancer/app/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:elasticloadbalancing:ca-central-1:${AWS::AccountId}:loadbalancer/net/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:elasticloadbalancing:ca-central-1:${AWS::AccountId}:listener/app/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:elasticloadbalancing:ca-central-1:${AWS::AccountId}:listener/net/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:elasticloadbalancing:ca-central-1:${AWS::AccountId}:listener-rule/app/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:elasticloadbalancing:ca-central-1:${AWS::AccountId}:listener-rule/net/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:elasticloadbalancing:ca-central-1:${AWS::AccountId}:targetgroup/tfbox-test-*
+          # The name of a bucket is the start of the ARN of its objects, so this is for
+          # both. Neither has an account in the ARN.
+          - Sid: TestBuckets
+            Effect: Allow
+            Action: s3:*
+            Resource: !Sub arn:${AWS::Partition}:s3:::tfbox-test-*
+          # Reading load balancers and listing buckets have no resource level
+          # permission.
+          - Sid: ReadLoadBalancersAndListBuckets
+            Effect: Allow
+            Action:
+              - elasticloadbalancing:DescribeLoadBalancers
+              - elasticloadbalancing:DescribeLoadBalancerAttributes
+              - elasticloadbalancing:DescribeCapacityReservation
+              - elasticloadbalancing:DescribeListeners
+              - elasticloadbalancing:DescribeListenerAttributes
+              - elasticloadbalancing:DescribeListenerCertificates
+              - elasticloadbalancing:DescribeRules
+              - elasticloadbalancing:DescribeTargetGroups
+              - elasticloadbalancing:DescribeTargetGroupAttributes
+              - elasticloadbalancing:DescribeTags
+              - s3:ListAllMyBuckets
+            Resource: "*"
+          # A load balancer is public unless the request asks for an internal one, so
+          # this refuses also a request that does not say it.
+          - Sid: DenyPublicLoadBalancers
+            Effect: Deny
+            Action: elasticloadbalancing:CreateLoadBalancer
+            Resource: "*"
+            Condition:
+              StringNotEquals:
+                elasticloadbalancing:Scheme: internal
 
   TestRole:
     Type: AWS::IAM::Role
