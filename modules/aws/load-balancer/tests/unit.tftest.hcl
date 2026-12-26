@@ -440,7 +440,7 @@ run "creates_no_rule_of_its_own" {
   }
 }
 
-# The example takes from other resources the certificate, the VPC and the group of a rule.
+# The example takes from other resources the certificate, the VPC, the group of a rule and the bucket.
 run "accepts_what_is_only_known_at_the_apply" {
   command = plan
 
@@ -457,9 +457,19 @@ run "accepts_what_is_only_known_at_the_apply" {
     values = { cidr_block = "10.0.0.0/16" }
   }
 
+  override_data {
+    target = data.aws_subnets.default
+    values = { ids = ["subnet-a", "subnet-b"] }
+  }
+
+  override_data {
+    target = data.aws_subnet.default
+    values = { cidr_block = "10.0.0.0/20" }
+  }
+
   assert {
-    condition     = output.name == "tfbox-test-12345-1-lb-complete"
-    error_message = "The plan must not need the ARN of a certificate that does not exist yet, and the name must fit the prefix the CI gives."
+    condition     = output.name == "tfbox-test-12345-1-lb-complete" && output.network_load_balancer_name == "tfbox-test-12345-1-lb-network"
+    error_message = "The plan must not need the ARN of a certificate that does not exist yet, and the names must fit the prefix the CI gives."
   }
 }
 
@@ -529,6 +539,208 @@ run "opens_the_load_balancer_to_the_internet_only_on_request" {
   }
 }
 
+run "creates_a_private_and_protected_network_load_balancer_by_default" {
+  command = plan
+
+  variables {
+    type = "network"
+    http = null
+  }
+
+  assert {
+    condition     = aws_lb.this.name == "main" && aws_lb.this.load_balancer_type == "network"
+    error_message = "The load balancer must have exactly the given name and the given type."
+  }
+
+  assert {
+    condition     = aws_lb.this.internal && aws_lb.this.ip_address_type == "ipv4"
+    error_message = "The load balancer must have no public address by default, and only IPv4 ones."
+  }
+
+  assert {
+    condition     = aws_lb.this.enable_deletion_protection
+    error_message = "The load balancer must be protected against deletion by default."
+  }
+
+  assert {
+    condition     = aws_lb.this.security_groups == toset(["sg-main"])
+    error_message = "The load balancer must have the given security groups, because AWS accepts none later."
+  }
+
+  assert {
+    condition     = length(aws_lb_listener.http) == 0 && length(aws_lb_listener.https) == 0
+    error_message = "Nothing must listen until a service brings its port."
+  }
+}
+
+run "creates_the_security_group_of_a_network_load_balancer" {
+  command = plan
+
+  variables {
+    type               = "network"
+    http               = null
+    security_group_ids = []
+    security_group = {
+      vpc_id        = "vpc-main"
+      ingress_rules = { clients = { ip_protocol = "tcp", from_port = 5432, to_port = 5432, cidr_ipv4 = "10.0.0.0/16" } }
+    }
+  }
+
+  override_resource {
+    target          = aws_security_group.this
+    override_during = plan
+    values          = { id = "sg-created" }
+  }
+
+  assert {
+    condition     = aws_lb.this.security_groups == toset(["sg-created"])
+    error_message = "The created group must be enough, without an existing one."
+  }
+
+  assert {
+    condition     = keys(aws_vpc_security_group_ingress_rule.this) == ["clients"] && length(aws_vpc_security_group_egress_rule.this) == 0
+    error_message = "The group must have the given rule, and no other."
+  }
+}
+
+run "maps_each_subnet_of_a_network_load_balancer" {
+  command = plan
+
+  variables {
+    type = "network"
+    http = null
+  }
+
+  assert {
+    condition = jsonencode({
+      for mapping in aws_lb.this.subnet_mapping : mapping.subnet_id => [mapping.allocation_id, mapping.private_ipv4_address]
+      }) == jsonencode({
+      subnet-a = [null, null]
+      subnet-b = [null, null]
+    })
+    error_message = "Each subnet must have a mapping even without a fixed address, so that adding one does not change the argument."
+  }
+}
+
+run "gives_a_network_load_balancer_the_fixed_private_addresses" {
+  command = plan
+
+  variables {
+    type      = "network"
+    http      = null
+    addresses = { subnet-b = { private_ipv4_address = "10.0.16.10" } }
+  }
+
+  assert {
+    condition = jsonencode({
+      for mapping in aws_lb.this.subnet_mapping : mapping.subnet_id => [mapping.allocation_id, mapping.private_ipv4_address]
+      }) == jsonencode({
+      subnet-a = [null, null]
+      subnet-b = [null, "10.0.16.10"]
+    })
+    error_message = "Only the given subnet must have the given address."
+  }
+}
+
+# Out of the real apply for being a security boundary: an Elastic IP is only for a load balancer with a
+# public address, which the test role denies.
+run "gives_a_network_load_balancer_the_elastic_ips" {
+  command = plan
+
+  variables {
+    type     = "network"
+    http     = null
+    internal = false
+    addresses = {
+      subnet-a = { allocation_id = "eipalloc-a" }
+      subnet-b = { allocation_id = "eipalloc-b" }
+    }
+  }
+
+  assert {
+    condition     = !aws_lb.this.internal
+    error_message = "The load balancer must have public addresses when internal is false."
+  }
+
+  assert {
+    condition = jsonencode({
+      for mapping in aws_lb.this.subnet_mapping : mapping.subnet_id => [mapping.allocation_id, mapping.private_ipv4_address]
+      }) == jsonencode({
+      subnet-a = ["eipalloc-a", null]
+      subnet-b = ["eipalloc-b", null]
+    })
+    error_message = "Each subnet must have its own Elastic IP."
+  }
+}
+
+run "balances_a_network_load_balancer_across_the_zones_by_default" {
+  command = plan
+
+  variables {
+    type = "network"
+    http = null
+  }
+
+  assert {
+    condition     = aws_lb.this.enable_cross_zone_load_balancing
+    error_message = "Every entry point must reach the tasks of every zone, so that a zone without a task does not fail."
+  }
+}
+
+run "keeps_the_traffic_in_each_zone_only_on_request" {
+  command = plan
+
+  variables {
+    type       = "network"
+    http       = null
+    cross_zone = false
+  }
+
+  assert {
+    condition     = !aws_lb.this.enable_cross_zone_load_balancing
+    error_message = "Each entry point must reach only the tasks of its zone when cross_zone is false."
+  }
+}
+
+# Even off, the other two logs would plan a change in a load balancer whose state has none of them.
+run "declares_only_the_access_logs_of_a_network_load_balancer" {
+  command = plan
+
+  variables {
+    type = "network"
+    http = null
+  }
+
+  assert {
+    condition     = length(aws_lb.this.access_logs) == 1 && !aws_lb.this.access_logs[0].enabled
+    error_message = "The access logs must be declared, and off by default."
+  }
+
+  assert {
+    condition     = length(aws_lb.this.connection_logs) == 0 && length(aws_lb.this.health_check_logs) == 0
+    error_message = "The logs that only an Application Load Balancer has must not be declared."
+  }
+}
+
+run "sends_the_access_logs_of_a_network_load_balancer" {
+  command = plan
+
+  variables {
+    type = "network"
+    http = null
+    logs = { bucket = "main-logs", prefix = "main" }
+  }
+
+  assert {
+    condition = (
+      aws_lb.this.access_logs[0].enabled &&
+      aws_lb.this.access_logs[0].bucket == "main-logs" &&
+      aws_lb.this.access_logs[0].prefix == "main"
+    )
+    error_message = "The access logs must go to the given bucket, under the given prefix."
+  }
+}
+
 run "null_takes_the_defaults" {
   command = plan
 
@@ -537,6 +749,7 @@ run "null_takes_the_defaults" {
     deletion_protection = null
     https               = { certificate_arn = "arn:aws:acm:ca-central-1:123456789012:certificate/12345678-1234-1234-1234-123456789012", ssl_policy = null, port = null }
     http                = { port = null, redirect_to_https = null }
+    addresses           = null
     logs                = { bucket = "main-logs", access = null, connection = null, health_check = null }
     tags                = null
   }
@@ -858,4 +1071,131 @@ run "rejects_an_egress_rule_with_two_destinations" {
   }
 
   expect_failures = [var.security_group]
+}
+
+run "rejects_a_fixed_address_without_an_address" {
+  command = plan
+
+  variables {
+    type      = "network"
+    http      = null
+    addresses = { subnet-a = {} }
+  }
+
+  expect_failures = [var.addresses]
+}
+
+run "rejects_a_fixed_address_with_two_addresses" {
+  command = plan
+
+  variables {
+    type      = "network"
+    http      = null
+    addresses = { subnet-a = { allocation_id = "eipalloc-a", private_ipv4_address = "10.0.0.10" } }
+  }
+
+  expect_failures = [var.addresses]
+}
+
+run "rejects_a_fixed_address_in_a_subnet_of_another_load_balancer" {
+  command = plan
+
+  variables {
+    type      = "network"
+    http      = null
+    addresses = { subnet-c = { private_ipv4_address = "10.0.32.10" } }
+  }
+
+  expect_failures = [var.addresses]
+}
+
+run "rejects_a_fixed_address_of_an_application_load_balancer" {
+  command = plan
+
+  variables {
+    addresses = { subnet-a = { private_ipv4_address = "10.0.0.10" } }
+  }
+
+  expect_failures = [var.addresses]
+}
+
+run "rejects_cross_zone_in_an_application_load_balancer" {
+  command = plan
+
+  variables {
+    cross_zone = false
+  }
+
+  expect_failures = [var.cross_zone]
+}
+
+run "rejects_an_https_listener_in_a_network_load_balancer" {
+  command = plan
+
+  variables {
+    type  = "network"
+    https = { certificate_arn = "arn:aws:acm:ca-central-1:123456789012:certificate/12345678-1234-1234-1234-123456789012" }
+    http  = null
+  }
+
+  expect_failures = [var.https]
+}
+
+run "rejects_an_http_listener_in_a_network_load_balancer" {
+  command = plan
+
+  variables {
+    type = "network"
+    http = { redirect_to_https = false }
+  }
+
+  expect_failures = [var.http]
+}
+
+run "rejects_an_idle_timeout_in_a_network_load_balancer" {
+  command = plan
+
+  variables {
+    type         = "network"
+    http         = null
+    idle_timeout = 60
+  }
+
+  expect_failures = [var.idle_timeout]
+}
+
+run "rejects_connection_logs_in_a_network_load_balancer" {
+  command = plan
+
+  variables {
+    type = "network"
+    http = null
+    logs = { bucket = "main-logs", connection = true }
+  }
+
+  expect_failures = [var.logs]
+}
+
+run "rejects_health_check_logs_in_a_network_load_balancer" {
+  command = plan
+
+  variables {
+    type = "network"
+    http = null
+    logs = { bucket = "main-logs", health_check = true }
+  }
+
+  expect_failures = [var.logs]
+}
+
+run "rejects_a_network_load_balancer_without_a_security_group" {
+  command = plan
+
+  variables {
+    type               = "network"
+    http               = null
+    security_group_ids = []
+  }
+
+  expect_failures = [var.security_group_ids]
 }

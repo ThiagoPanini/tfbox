@@ -1,5 +1,5 @@
 output "arn" {
-  description = "Load balancer ARN."
+  description = "Load balancer ARN, on which a service behind a Network Load Balancer creates its listener."
   value       = aws_lb.this.arn
 }
 
@@ -24,7 +24,7 @@ output "zone_id" {
 }
 
 output "vpc_id" {
-  description = "ID of the VPC of the load balancer."
+  description = "ID of the VPC of the load balancer, for a configuration that finds the load balancer in another state. In the same configuration, take the VPC from where it was declared: while the load balancer is being replaced, the plan does not know this output, and would replace what depends on it."
   value       = aws_lb.this.vpc_id
 }
 

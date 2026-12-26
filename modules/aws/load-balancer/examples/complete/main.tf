@@ -78,6 +78,53 @@ module "load_balancer" {
   depends_on = [aws_s3_bucket_policy.logs]
 }
 
+module "network_load_balancer" {
+  source = "../../"
+
+  name       = "${var.name_prefix}network"
+  type       = "network"
+  subnet_ids = data.aws_subnets.default.ids
+  cross_zone = false
+
+  addresses = {
+    for id, subnet in data.aws_subnet.default : id => {
+      # The tenth from the end, because AWS keeps the first four addresses and the last one. It has
+      # to be free, so in a subnet in use, choose it by hand.
+      private_ipv4_address = cidrhost(subnet.cidr_block, -10)
+    }
+  }
+
+  security_group = {
+    vpc_id = data.aws_vpc.default.id
+
+    ingress_rules = {
+      tls = {
+        description = "TLS from the VPC"
+        ip_protocol = "tcp"
+        from_port   = 443
+        to_port     = 443
+        cidr_ipv4   = data.aws_vpc.default.cidr_block
+      }
+    }
+  }
+
+  deletion_protection = false
+
+  # Nothing is written until a service brings a TLS listener.
+  logs = {
+    bucket = aws_s3_bucket.logs.bucket
+    prefix = "network"
+  }
+
+  tags = {
+    Name    = "${var.name_prefix}network"
+    example = "complete"
+  }
+
+  # The policy must be there when AWS turns the log on.
+  depends_on = [aws_s3_bucket_policy.logs]
+}
+
 data "aws_region" "current" {}
 
 data "aws_vpc" "default" {
@@ -89,6 +136,12 @@ data "aws_subnets" "default" {
     name   = "vpc-id"
     values = [data.aws_vpc.default.id]
   }
+}
+
+data "aws_subnet" "default" {
+  for_each = toset(data.aws_subnets.default.ids)
+
+  id = each.value
 }
 
 data "aws_prefix_list" "s3" {
@@ -160,6 +213,7 @@ resource "aws_s3_bucket_policy" "logs" {
 }
 
 data "aws_iam_policy_document" "logs" {
+  # For the Application Load Balancer.
   statement {
     actions = ["s3:PutObject"]
     # Only the load balancers of this account write under its ID.
@@ -168,6 +222,59 @@ data "aws_iam_policy_document" "logs" {
     principals {
       type        = "Service"
       identifiers = ["logdelivery.elasticloadbalancing.amazonaws.com"]
+    }
+  }
+
+  # The next two are for the Network Load Balancer, as AWS documents them.
+  statement {
+    sid       = "AWSLogDeliveryAclCheck"
+    actions   = ["s3:GetBucketAcl"]
+    resources = [aws_s3_bucket.logs.arn]
+
+    principals {
+      type        = "Service"
+      identifiers = ["delivery.logs.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:aws:logs:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:*"]
+    }
+  }
+
+  statement {
+    sid       = "AWSLogDeliveryWrite"
+    actions   = ["s3:PutObject"]
+    resources = ["${aws_s3_bucket.logs.arn}/network/AWSLogs/${data.aws_caller_identity.current.account_id}/*"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["delivery.logs.amazonaws.com"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "s3:x-amz-acl"
+      values   = ["bucket-owner-full-control"]
+    }
+
+    condition {
+      test     = "StringEquals"
+      variable = "aws:SourceAccount"
+      values   = [data.aws_caller_identity.current.account_id]
+    }
+
+    condition {
+      test     = "ArnLike"
+      variable = "aws:SourceArn"
+      values   = ["arn:aws:logs:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:*"]
     }
   }
 }

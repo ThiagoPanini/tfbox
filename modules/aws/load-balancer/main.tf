@@ -1,18 +1,22 @@
 /**
- * Creates an Application Load Balancer and its listeners, for several services to
- * share. It is internal and protected against deletion, and answers 404, with no
- * body, to a request that no service takes.
+ * Creates an Application or a Network Load Balancer, for several services to share. It
+ * is internal, protected against deletion and always in a security group.
+ * `security_group` creates one for this load balancer alone, with the rules you write
+ * and no other: until one lets the clients in, nobody gets in.
  *
- * `https` creates the HTTPS listener from the ARN of a certificate, with the security
- * policy that AWS recommends. `http` creates the one for plain HTTP, which only sends
- * the client to HTTPS, unless it is told to serve. Without `http`, nothing listens on
- * port 80. `security_group` creates a group for this load balancer alone, with the
- * rules you write and no other: until one lets the clients in, nobody gets in.
+ * An Application Load Balancer comes with its listeners, which answer 404, with no
+ * body, to a request that no service takes. `https` creates the HTTPS listener from the
+ * ARN of a certificate, with the security policy that AWS recommends. `http` creates
+ * the one for plain HTTP, which only sends the client to HTTPS, unless it is told to
+ * serve. Without `http`, nothing listens on port 80.
+ *
+ * A Network Load Balancer listens on no port until a service brings its own, because
+ * each port serves a single service. Its addresses can be fixed, with `addresses`.
  *
  * The module creates no target group and no listener rule: each service brings its
  * own, so a new service changes nothing here. The `ecs-service` module creates them
  * when it receives the ARN of the listener. This is the whole declaration of a
- * cluster, a load balancer and a service:
+ * cluster, an Application Load Balancer and a service:
  *
  * ```hcl
  * module "cluster" {
@@ -27,16 +31,15 @@
  *   name       = "main"
  *   type       = "application"
  *   subnet_ids = var.subnet_ids
+ *   https      = { certificate_arn = var.certificate_arn }
  *
  *   # Who may connect to the load balancer.
  *   security_group = {
  *     vpc_id = var.vpc_id
  *     ingress_rules = {
- *       clients = { ip_protocol = "tcp", from_port = 443, to_port = 443, cidr_ipv4 = "10.0.0.0/16" }
+ *       clients = { ip_protocol = "tcp", from_port = 443, to_port = 443, cidr_ipv4 = "10.0.0.0/8" }
  *     }
  *   }
- *
- *   https = { certificate_arn = var.certificate_arn }
  * }
  *
  * module "orders" {
@@ -45,25 +48,32 @@
  *   name               = "orders"
  *   cluster_arn        = module.cluster.arn
  *   subnet_ids         = var.subnet_ids
- *   execution_role_arn = aws_iam_role.execution.arn
+ *   execution_role_arn = var.execution_role_arn
  *   image              = "123456789012.dkr.ecr.us-east-1.amazonaws.com/orders:1.4.0"
  *   port               = 8080
  *
  *   # Lets the tasks out to the image and to the logs.
  *   security_group = {
- *     vpc_id = module.load_balancer.vpc_id
+ *     vpc_id = var.vpc_id
  *     egress_rules = {
  *       https = { ip_protocol = "tcp", from_port = 443, to_port = 443, cidr_ipv4 = "0.0.0.0/0" }
  *     }
  *   }
  *
  *   load_balancer = {
+ *     rule           = { listener_arn = module.load_balancer.https_listener_arn, hosts = ["orders.example.com"] }
  *     security_group = { id = module.load_balancer.security_group_id }
- *     rule = {
- *       listener_arn = module.load_balancer.https_listener_arn
- *       hosts        = ["orders.example.com"]
- *     }
  *   }
+ * }
+ * ```
+ *
+ * Behind a Network Load Balancer, the service receives the ARN of the load balancer and
+ * creates its own listener, on the port you choose:
+ *
+ * ```hcl
+ * load_balancer = {
+ *   listener       = { load_balancer_arn = module.load_balancer.arn, port = 5432 }
+ *   security_group = { id = module.load_balancer.security_group_id }
  * }
  * ```
  *
@@ -71,16 +81,21 @@
  * traffic go from the load balancer to its tasks. The rule that lets the clients in
  * to the load balancer is yours, in `security_group` or in a group that you give it.
  *
- * Changing `name`, `type` or `internal` recreates the load balancer, with another
- * DNS name. With the protection on, AWS refuses that, and a destroy too. The refusal
- * only comes after Terraform has deleted the listeners and, with a new name or a
- * destroy, the rules of the created security group. They return in the next apply
- * without the change. To recreate or delete the load balancer on purpose takes two
- * steps: apply with `deletion_protection = false`, and only then make the change or
- * run the destroy.
+ * Changing `name`, `type` or `internal` recreates the load balancer, with another DNS
+ * name. So does taking a subnet out of a Network Load Balancer, or changing one of its
+ * fixed addresses. When services of the same configuration use the load balancer,
+ * Terraform creates the new one before it deletes the old one, and AWS refuses two with
+ * the same name: change `name` along with whatever recreates it.
+ *
+ * With the protection on, AWS refuses to delete the load balancer, and so to recreate
+ * it. The refusal only comes after Terraform has deleted the listeners and, with a new
+ * name or a destroy, the rules of the created security group. To do it on purpose takes
+ * two steps: apply with `deletion_protection = false`, and only then make the change or
+ * run the destroy. After a refusal, turn the protection off in AWS and repeat the
+ * command.
  *
  * With `logs`, the load balancer writes its logs to a bucket of yours. The module creates
- * neither the bucket nor its policy: `examples/complete` has a policy that works.
+ * neither the bucket nor its policy: `examples/complete` has a policy for each type.
  *
  * Trivy reports two options that have to be asked for: plain HTTP without the
  * redirect, as `AWS-0054`, and `internal = false`, as `AWS-0053`. If you scan your
@@ -99,34 +114,59 @@ resource "aws_lb" "this" {
   load_balancer_type = var.type
   internal           = var.internal
   ip_address_type    = "ipv4"
-  subnets            = var.subnet_ids
+  subnets            = var.type == "application" ? var.subnet_ids : null
   security_groups    = concat(var.security_group_ids, aws_security_group.this[*].id)
+
+  # Also without a fixed address, because going from one argument to the other later fails.
+  dynamic "subnet_mapping" {
+    for_each = var.type == "network" ? var.subnet_ids : []
+
+    content {
+      subnet_id            = subnet_mapping.value
+      allocation_id        = try(var.addresses[subnet_mapping.value].allocation_id, null)
+      private_ipv4_address = try(var.addresses[subnet_mapping.value].private_ipv4_address, null)
+    }
+  }
 
   enable_deletion_protection = var.deletion_protection
 
+  enable_cross_zone_load_balancing = var.type == "network" ? coalesce(var.cross_zone, true) : null
+
+  # The provider ignores these in a Network Load Balancer.
   enable_http2               = true
   drop_invalid_header_fields = true
   desync_mitigation_mode     = "defensive"
   idle_timeout               = var.idle_timeout
 
-  # Each log is always declared, on or off, and not left to what the provider does without its
-  # block. The empty bucket of a log that is off is only for the schema: AWS never receives it.
+  # Each log that the type has is always declared, on or off, and not left to what the provider does
+  # without its block. The empty bucket of a log that is off is only for the schema: AWS never
+  # receives it.
   access_logs {
     enabled = try(var.logs.access, false)
     bucket  = try(var.logs.bucket, "")
     prefix  = try(var.logs.prefix, null)
   }
 
-  connection_logs {
-    enabled = try(var.logs.connection, false)
-    bucket  = try(var.logs.bucket, "")
-    prefix  = try(var.logs.prefix, null)
+  # A Network Load Balancer has only the access logs. Even off, the other two would plan a change in
+  # one whose state has none of them.
+  dynamic "connection_logs" {
+    for_each = var.type == "application" ? [try(var.logs.connection, false)] : []
+
+    content {
+      enabled = connection_logs.value
+      bucket  = try(var.logs.bucket, "")
+      prefix  = try(var.logs.prefix, null)
+    }
   }
 
-  health_check_logs {
-    enabled = try(var.logs.health_check, false)
-    bucket  = try(var.logs.bucket, "")
-    prefix  = try(var.logs.prefix, null)
+  dynamic "health_check_logs" {
+    for_each = var.type == "application" ? [try(var.logs.health_check, false)] : []
+
+    content {
+      enabled = health_check_logs.value
+      bucket  = try(var.logs.bucket, "")
+      prefix  = try(var.logs.prefix, null)
+    }
   }
 
   tags = var.tags

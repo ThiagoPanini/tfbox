@@ -42,3 +42,28 @@ output "http_listener_arn" {
   description = "ARN of the HTTP listener, which only redirects to HTTPS."
   value       = module.load_balancer.http_listener_arn
 }
+
+output "network_load_balancer_arn" {
+  description = "ARN of the Network Load Balancer, on which a service creates its listener."
+  value       = module.network_load_balancer.arn
+}
+
+output "network_load_balancer_name" {
+  description = "Name of the Network Load Balancer."
+  value       = module.network_load_balancer.name
+}
+
+output "network_load_balancer_dns_name" {
+  description = "DNS name of the Network Load Balancer, for the alias record of a domain."
+  value       = module.network_load_balancer.dns_name
+}
+
+output "network_load_balancer_zone_id" {
+  description = "ID of the Route 53 zone of the DNS name, which an alias record requires."
+  value       = module.network_load_balancer.zone_id
+}
+
+output "network_load_balancer_security_group_id" {
+  description = "ID of the security group created for the Network Load Balancer."
+  value       = module.network_load_balancer.security_group_id
+}

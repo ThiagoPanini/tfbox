@@ -20,38 +20,42 @@ variable "name" {
 }
 
 variable "type" {
-  description = "Type of the load balancer: `application`. Changing it recreates the load balancer, with another DNS name."
+  description = "Type of the load balancer: `application`, for HTTP and HTTPS, or `network`, for TCP and TLS. Changing it recreates the load balancer, with another DNS name. When services of the same configuration use the load balancer, change `name` too, because the new one is created before the old one is deleted."
   type        = string
   nullable    = false
 
   validation {
-    condition     = var.type == "application"
-    error_message = "type must be \"application\"."
+    condition     = contains(["application", "network"], var.type)
+    error_message = "type must be \"application\" or \"network\"."
   }
 }
 
 variable "subnet_ids" {
-  description = "IDs of the subnets of the load balancer, at least two, in different availability zones. They must cover the zones of the subnets of the services: a task in a zone that the load balancer does not have never becomes healthy."
+  description = <<-EOT
+    IDs of the subnets of the load balancer, each in a different availability zone: at least two for an Application Load Balancer, and at least one for a Network one. They must cover the zones of the subnets of the services: a task in a zone that the load balancer does not have never becomes healthy.
+
+    A Network Load Balancer takes a new subnet in place, but taking one out, or exchanging it for another, recreates the load balancer, with another DNS name. Change `name` in the same apply. With the old name, Terraform plans the exchange as an update, which AWS refuses. And when services of the same configuration use the load balancer, the new one is created before the old one is deleted.
+  EOT
   type        = list(string)
   nullable    = false
 }
 
 variable "internal" {
-  description = "Whether the load balancer has only private addresses. Set to false, with public subnets, to open it to the internet. Changing it recreates the load balancer, with another DNS name."
+  description = "Whether the load balancer has only private addresses. Set to false, with public subnets, to open it to the internet. Changing it recreates the load balancer, with another DNS name. When services of the same configuration use the load balancer, change `name` too, because the new one is created before the old one is deleted."
   type        = bool
   default     = true
   nullable    = false
 }
 
 variable "security_group_ids" {
-  description = "IDs of existing security groups for the load balancer, at least one unless `security_group` is set. Together, the groups must let the clients in, on the ports of the listeners, and the load balancer out to the services."
+  description = "IDs of existing security groups for the load balancer, at least one unless `security_group` is set. Together, the groups must let the clients in, on the ports of the listeners, and the load balancer out to the services. AWS only gives a Network Load Balancer its first group at the creation, so importing one without any and applying recreates it."
   type        = list(string)
   default     = []
   nullable    = false
 
   validation {
     condition     = length(var.security_group_ids) >= 1 || var.security_group != null
-    error_message = "security_group_ids must have at least one security group, unless security_group is set. Without any, AWS would use the default group of the VPC."
+    error_message = "security_group_ids must have at least one security group, unless security_group is set. Without any, AWS would put an Application Load Balancer in the default group of the VPC, and leave a Network Load Balancer without a group for good."
   }
 }
 
@@ -132,6 +136,11 @@ variable "https" {
   default = null
 
   validation {
+    condition     = var.type != "network" || var.https == null
+    error_message = "https must be null when type is \"network\", because each service brings its own listener to a Network Load Balancer."
+  }
+
+  validation {
     condition     = var.https == null ? true : can(regex("^arn:aws[a-z-]*:(acm:[a-z0-9-]+:[0-9]{12}:certificate|iam::[0-9]{12}:server-certificate)/.+$", var.https.certificate_arn))
     error_message = "https.certificate_arn must be the ARN of an ACM certificate or of an IAM server certificate."
   }
@@ -151,6 +160,11 @@ variable "http" {
   default = null
 
   validation {
+    condition     = var.type != "network" || var.http == null
+    error_message = "http must be null when type is \"network\", because each service brings its own listener to a Network Load Balancer."
+  }
+
+  validation {
     condition     = var.type != "application" || var.https != null || var.http != null
     error_message = "https, http or both must be given when type is \"application\". Without a listener, the load balancer would take no request."
   }
@@ -162,9 +176,63 @@ variable "http" {
 }
 
 variable "idle_timeout" {
-  description = "Time a connection stays open with no data going through, from 1 to 4000 seconds, or null for the 60 seconds of AWS. The application must keep its idle connections for longer, or a request may reach it on a connection that it has just closed."
+  description = "Time a connection to an Application Load Balancer stays open with no data going through, from 1 to 4000 seconds, or null for the 60 seconds of AWS. The application must keep its idle connections for longer, or a request may reach it on a connection that it has just closed."
   type        = number
   default     = null
+
+  validation {
+    condition     = var.type != "network" || var.idle_timeout == null
+    error_message = "idle_timeout must be null when type is \"network\", because only an Application Load Balancer has it."
+  }
+}
+
+variable "cross_zone" {
+  description = "Whether the address of a Network Load Balancer in each zone sends connections to the tasks of every zone, or null for true. With false, it only sends them to the tasks of its own zone, which saves the charge for data between zones, and a zone without a healthy task takes no connection. An Application Load Balancer always reaches every zone."
+  type        = bool
+  default     = null
+
+  validation {
+    condition     = var.type != "application" || var.cross_zone == null
+    error_message = "cross_zone must be null when type is \"application\", because only a Network Load Balancer can turn it off."
+  }
+}
+
+variable "addresses" {
+  description = <<-EOT
+    Fixed addresses of a Network Load Balancer, for clients that only allow known addresses. The key is the ID of a subnet of `subnet_ids`. A subnet that is left out gets an address that AWS picks. Defaults to none.
+
+    An address goes in along with its subnet. Giving, changing or taking out the address of a subnet that the load balancer already has recreates the load balancer, with another DNS name. Change `name` in the same apply, because with the old name Terraform plans an update, which AWS refuses.
+
+    When services of the same configuration use the load balancer, whatever recreates it must also change every address, because the new one is created before the old one gives them back.
+
+    Each item has exactly one of the two attributes:
+
+    - `allocation_id`: allocation ID of an Elastic IP, for a load balancer with `internal = false`.
+    - `private_ipv4_address`: free address of the subnet, for an internal load balancer. AWS keeps for itself the first four addresses of every subnet, and the last one.
+  EOT
+  type = map(object({
+    allocation_id        = optional(string)
+    private_ipv4_address = optional(string)
+  }))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = var.type != "application" || length(var.addresses) == 0
+    error_message = "addresses must be empty when type is \"application\", because only a Network Load Balancer can have fixed addresses."
+  }
+
+  validation {
+    condition = alltrue([
+      for address in var.addresses : length(compact([address.allocation_id, address.private_ipv4_address])) == 1
+    ])
+    error_message = "addresses[*] must have exactly one of allocation_id and private_ipv4_address."
+  }
+
+  validation {
+    condition     = alltrue([for subnet_id in keys(var.addresses) : contains(var.subnet_ids, subnet_id)])
+    error_message = "addresses must have only keys that are in subnet_ids."
+  }
 }
 
 variable "deletion_protection" {
@@ -178,15 +246,20 @@ variable "logs" {
   description = <<-EOT
     Logs of the load balancer, sent to an existing S3 bucket, or null for none. Going back to null turns off what was on.
 
-    The bucket must be in the region of the load balancer and be encrypted with SSE-S3, the only encryption that an Application Load Balancer accepts. Its policy must let `logdelivery.elasticloadbalancing.amazonaws.com` write under `<prefix>/AWSLogs/<account ID>/`, or under `AWSLogs/<account ID>/` without a prefix.
+    The bucket must be in the region of the load balancer. Its policy must let AWS write under `<prefix>/AWSLogs/<account ID>/`, or under `AWSLogs/<account ID>/` without a prefix. The rest depends on the type:
 
-    When a log is turned on, AWS writes a test file to the bucket, and refuses the load balancer if the policy does not let it. When the same configuration creates the bucket policy, put it in the `depends_on` of the `module` block.
+    - An Application Load Balancer writes as `logdelivery.elasticloadbalancing.amazonaws.com`, and only accepts a bucket encrypted with SSE-S3.
+    - A Network Load Balancer writes as `delivery.logs.amazonaws.com`, which must also be able to read the ACL of the bucket. It accepts a bucket encrypted with SSE-S3 or with a KMS key of yours.
+
+    When a log of an Application Load Balancer is turned on, AWS writes a test file to the bucket, and refuses the load balancer if the policy does not let it. With either type, when the same configuration creates the bucket policy, put it in the `depends_on` of the `module` block.
+
+    The attributes are:
 
     - `bucket`: name of the bucket.
     - `prefix`: start of the name of every file, which must not contain `AWSLogs`. Defaults to none.
-    - `access`: whether to send the access logs, about each request. Defaults to true.
-    - `connection`: whether to send the connection logs, about each connection of a client and why its TLS failed. Defaults to false.
-    - `health_check`: whether to send the health check logs, about each check of a target and why it failed. Defaults to false.
+    - `access`: whether to send the access logs, about each request. A Network Load Balancer only writes them for its TLS listeners. Defaults to true.
+    - `connection`: whether to send the connection logs, about each connection of a client and why its TLS failed. Only for an Application Load Balancer. Defaults to false.
+    - `health_check`: whether to send the health check logs, about each check of a target and why it failed. Only for an Application Load Balancer. Defaults to false.
   EOT
   type = object({
     bucket       = string
@@ -196,6 +269,16 @@ variable "logs" {
     health_check = optional(bool, false)
   })
   default = null
+
+  validation {
+    condition     = var.type != "network" || !try(var.logs.connection, false)
+    error_message = "logs.connection must be false when type is \"network\", because only an Application Load Balancer has connection logs."
+  }
+
+  validation {
+    condition     = var.type != "network" || !try(var.logs.health_check, false)
+    error_message = "logs.health_check must be false when type is \"network\", because only an Application Load Balancer has health check logs."
+  }
 }
 
 variable "tags" {
