@@ -12,10 +12,11 @@ Módulos Terraform para AWS, seguros por padrão e com versão própria. Cada ve
 | --- | --- |
 | [`dynamodb-table`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95dynamodb%E2%80%92table) | Tabela DynamoDB, com stream opcional |
 | [`ecs-cluster`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95ecs%E2%80%92cluster) | Cluster ECS, com capacity providers associados e estratégia padrão de capacidade |
-| [`ecs-service`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95ecs%E2%80%92service) | Serviço ECS no Fargate a partir de uma imagem ou da pasta do código, com grupo de logs e, opcionalmente, security group e escala automática |
+| [`ecs-service`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95ecs%E2%80%92service) | Serviço ECS no Fargate a partir de uma imagem ou da pasta do código, com grupo de logs e, opcionalmente, security group, escala automática e entrada por um load balancer |
 | [`iam-role`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95iam%E2%80%92role) | Role de IAM, com políticas escritas como arquivos de template |
 | [`lambda-function`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95lambda%E2%80%92function) | Função Lambda a partir de um diretório de código, com grupo de logs e agendamento opcional |
 | [`lambda-layer`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95lambda%E2%80%92layer) | Layer de Lambda a partir de uma lista de requirements do Python |
+| [`load-balancer`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95load%E2%80%92balancer) | Application ou Network Load Balancer para vários serviços, com HTTPS, redirecionamento do HTTP e, opcionalmente, security group, logs e endereços fixos |
 | [`sns-topic`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95sns%E2%80%92topic) | Tópico SNS, padrão ou FIFO, com as assinaturas |
 | [`sqs-queue`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95sqs%E2%80%92queue) | Fila SQS, padrão ou FIFO, com fila de mensagens mortas opcional |
 
