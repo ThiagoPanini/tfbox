@@ -55,6 +55,9 @@ module "load_balancer" {
   https = {
     certificate_arn = aws_iam_server_certificate.main.arn
     port            = 8443
+
+    # Only TLS 1.3, for clients that all have it.
+    ssl_policy = "ELBSecurityPolicy-TLS13-1-3-PQ-2025-09"
   }
 
   http = { port = 8080 }
