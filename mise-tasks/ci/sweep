@@ -18,8 +18,8 @@ A scaling policy or target, a load balancer, a server certificate or a bucket th
 AWS no longer finds counts as deleted, even if it is still listed. A policy goes away
 with its target.
 
-A load balancer takes its listeners and rules with it. Its deletion protection is
-turned off first. The network interfaces that it leaves hold its security groups for a
+A load balancer loses its listeners, with their rules, and its deletion protection
+before it is deleted. The network interfaces that it leaves hold its security groups for a
 while, and its target groups and certificates may still be in use: those deletions are
 tried again, as any other that AWS refuses. The log tells how long each one took. The
 certificate of a Network Load Balancer takes the longest, more than 3 minutes.
@@ -193,7 +193,9 @@ def load_balancers():
 
 
 def delete_load_balancer(arn):
-    """Its listeners, and their rules, go away with it."""
+    # They would go away with it, but AWS lets go of a certificate sooner when its listener is deleted.
+    for listener in aws("elbv2", "describe-listeners", load_balancer_arn=arn).get("Listeners", []):
+        aws("elbv2", "delete-listener", listener_arn=listener["ListenerArn"])
     # AWS refuses to delete one that is protected. It is no error to turn off what is off.
     unprotected = "Key=deletion_protection.enabled,Value=false"
     aws("elbv2", "modify-load-balancer-attributes", load_balancer_arn=arn, attributes=unprotected)
