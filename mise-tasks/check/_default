@@ -32,6 +32,9 @@ for module in "${modules[@]}"; do
   for example in "$module"/examples/*/; do
     tasks+=(::: check:example "${example%/}")
   done
+  if [[ -f $module/tests/plans.py ]]; then
+    tasks+=(::: check:plans "$module")
+  fi
 done
 
 mise run --skip-deps --continue-on-error --output summary "${tasks[@]:1}"
