@@ -10,10 +10,11 @@ set -euo pipefail
 module=${1:?module directory, such as modules/aws/sqs-queue}
 : "${GITHUB_RUN_NUMBER:?is not set: only the CI applies a module}"
 
-# With the module in it, the modules can be applied at the same time. With the
-# attempt, a run started again does not ask for the name of a queue that it has
-# just deleted, which SQS refuses for a minute.
-export TF_VAR_name_prefix=tfbox-test-$GITHUB_RUN_NUMBER-${GITHUB_RUN_ATTEMPT:?}-${module#modules/aws/}-
+# With the code of the module in it, the modules can be applied at the same time.
+# With the attempt, a run started again does not ask for the name of a queue that it
+# has just deleted, which SQS refuses for a minute.
+code=$("$(dirname "$0")/module-code" "$module")
+export TF_VAR_name_prefix=tfbox-test-$GITHUB_RUN_NUMBER-${GITHUB_RUN_ATTEMPT:?}-$code-
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT

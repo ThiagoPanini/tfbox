@@ -30,6 +30,7 @@ MECHANISM = (
     ".github/actions/setup-apply",
     ".github/workflows/apply.yml",
     "mise-tasks/ci/apply",
+    "mise-tasks/ci/module-code",
     "mise-tasks/ci/session",
     "mise-tasks/ci/sweep",
     "mise-tasks/providers",

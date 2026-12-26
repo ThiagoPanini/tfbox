@@ -88,11 +88,12 @@ Ela entrega três variáveis pelo ambiente:
 | Variável | Valor | Quem a usa |
 | --- | --- | --- |
 | `AWS_REGION` | a região dos testes | o provider, que a lê sozinho |
-| `TF_VAR_name_prefix` | `tfbox-test-<número da execução>-<tentativa>-<módulo>-` | todo exemplo, no nome de todo recurso |
+| `TF_VAR_name_prefix` | `tfbox-test-<número da execução>-<tentativa>-<sigla>-` | todo exemplo, no nome de todo recurso |
 | `TF_VAR_permissions_boundary_arn` | o ARN do permissions boundary | só o exemplo que cria role, com `default = null` |
 
 - **O exemplo declara só as variáveis que usa.** O Terraform ignora as outras. Que a região não aparece no exemplo é cobrado por `check:standard`.
-- **Sobram 29 caracteres para o nome** depois do prefixo, numa execução de número com cinco dígitos, com menos de dez tentativas, e contando os sufixos do módulo (`-trigger`, `-dlq.fifo`). É a folga da função, da role e da regra do EventBridge em `lambda-function`, que a AWS limita a 64. A role tem 36 em `iam-role`, e a fila tem 51 em `sqs-queue`.
+- **A sigla são as iniciais das palavras do nome do diretório do módulo**: `es` para `ecs-service`, `sq` para `sqs-queue`. O nome inteiro não deixaria espaço nos nomes que a AWS limita a 32 caracteres. A regra está em `mise-tasks/ci/module-code`.
+- **O prefixo tem 22 caracteres**, numa execução de número com cinco dígitos, com menos de dez tentativas e com a sigla de duas letras. Sobram 42 num nome de 64, como o da função, o da role e o da regra do EventBridge, e 10 num de 32, como o do load balancer e o do target group. O que o módulo acrescenta ao nome, como `-trigger`, sai dessa sobra.
 - **O segundo `plan` é o de uma máquina limpa**: tem o state, mas nada do que o `apply` gravou no diretório do módulo, no do exemplo ou no temporário (`TMPDIR`). Um módulo que constrói um artefato local passa por ele se o `plan` não depende de o artefato existir.
 
 O que o papel de teste permite está em [`aws-test-role.md`](aws-test-role.md#regras-para-exemplos-e-testes).

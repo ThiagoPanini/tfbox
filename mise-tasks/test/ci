@@ -514,7 +514,7 @@ install_docker 28.0.5
 expect_pending "$alpha, $beta"
 
 for changed in modules/aws/alpha/examples/basic/main.tf tests/providers/.terraform.lock.hcl mise-tasks/ci/apply \
-  mise-tasks/ci/sweep .github/workflows/apply.yml .github/actions/setup-apply/action.yml; do
+  mise-tasks/ci/module-code mise-tasks/ci/sweep .github/workflows/apply.yml .github/actions/setup-apply/action.yml; do
   new_pending_case "module applied before a change of $changed"
   prove_alpha
   commit "chore: changes what takes part in the apply" "$changed"
@@ -588,11 +588,13 @@ usage_timeout=0 expect fails "was it pushed?" ci/watch
 
 # --- ci:apply ---
 
-# Starts a case with a complete module and an empty account.
+# Starts a case with a complete module, alpha unless another is named, and an empty
+# account.
 new_apply_case() {
+  local module=${2:-alpha}
   new_case "$1"
-  commit "feat(alpha): completes the module" modules/aws/alpha/examples/basic/main.tf \
-    modules/aws/alpha/examples/complete/main.tf
+  commit "feat($module): completes the module" "modules/aws/$module/examples/basic/main.tf" \
+    "modules/aws/$module/examples/complete/main.tf"
   export FAKE_RESOURCES=$work/resources
   rm -rf "$FAKE_RESOURCES"
   mkdir "$FAKE_RESOURCES"
@@ -612,20 +614,28 @@ expect_resources() {
 
 new_apply_case "module that applies"
 expect passes "[complete] planning again" ci/apply modules/aws/alpha
-expect_resources tfbox-test-7-1-alpha-
+expect_resources tfbox-test-7-1-a-
+
+for named in "dynamodb-table dt" "ecs-cluster ec" "ecs-service es" "iam-role ir" "lambda-function lf" \
+  "lambda-layer ll" "load-balancer lb" "sns-topic st" "sqs-queue sq"; do
+  read -r module code <<<"$named"
+  new_apply_case "code of $module" "$module"
+  expect passes "[complete] planning again" ci/apply "modules/aws/$module"
+  expect_resources "tfbox-test-7-1-$code-"
+done
 
 new_apply_case "example that the second plan would change"
 BREAK="plan complete" expect fails "[complete] Plan: 0 to add, 1 to change" ci/apply modules/aws/alpha
-expect_resources tfbox-test-7-1-alpha-
+expect_resources tfbox-test-7-1-a-
 
 new_apply_case "example that fails halfway"
 BREAK="apply basic" expect fails "[basic] Error: broken apply" ci/apply modules/aws/alpha
-expect_resources tfbox-test-7-1-alpha-
+expect_resources tfbox-test-7-1-a-
 
 # SQS refuses for a minute the name of a queue that was deleted.
 new_apply_case "run started again"
 GITHUB_RUN_ATTEMPT=2 expect passes "[complete] planning again" ci/apply modules/aws/alpha
-expect_resources tfbox-test-7-2-alpha-
+expect_resources tfbox-test-7-2-a-
 
 new_apply_case "apply outside the CI"
 GITHUB_RUN_NUMBER='' expect fails "only the CI" ci/apply modules/aws/alpha
