@@ -5,6 +5,8 @@ variables {
   partition_key = { name = "customer_id" }
 }
 
+# The simulated provider plans every run from nothing, so it never replaces a resource. That a new mode, or a
+# table or an index that is recreated, replaces the diagnosis cannot be seen here.
 run "diagnoses_nothing_by_default" {
   command = plan
 

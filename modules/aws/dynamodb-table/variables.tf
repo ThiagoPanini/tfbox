@@ -424,6 +424,8 @@ variable "contributor_insights" {
 
     - `mode`: `THROTTLED_KEYS` shows the keys with the most throttled requests. `ACCESSED_AND_THROTTLED_KEYS` also shows the keys with the most reads and writes. Changing it deletes the rules and creates them again, so the history starts over. Defaults to `THROTTLED_KEYS`.
 
+    Recreating the table also starts over its history and the one of every index. Recreating an index starts over only its own.
+
     CloudWatch charges a fixed price per month for each rule, and also for the requests that the rules count. With `THROTTLED_KEYS`, the table and each index create one rule each, or two when they have a sort key. With `ACCESSED_AND_THROTTLED_KEYS`, they create two rules each, or four when they have a sort key.
 
     Neither mode shows a write that is throttled because an index lacks write capacity: AWS does not measure it.
