@@ -79,6 +79,9 @@
  * steps: apply with `deletion_protection = false`, and only then make the change or
  * run the destroy.
  *
+ * With `logs`, the load balancer writes its logs to a bucket of yours. The module creates
+ * neither the bucket nor its policy: `examples/complete` has a policy that works.
+ *
  * Trivy reports two options that have to be asked for: plain HTTP without the
  * redirect, as `AWS-0054`, and `internal = false`, as `AWS-0053`. If you scan your
  * code with it, accept each one with an ignore comment for that ID, on the line above
@@ -105,6 +108,26 @@ resource "aws_lb" "this" {
   drop_invalid_header_fields = true
   desync_mitigation_mode     = "defensive"
   idle_timeout               = var.idle_timeout
+
+  # Each log is always declared, on or off, and not left to what the provider does without its
+  # block. The empty bucket of a log that is off is only for the schema: AWS never receives it.
+  access_logs {
+    enabled = try(var.logs.access, false)
+    bucket  = try(var.logs.bucket, "")
+    prefix  = try(var.logs.prefix, null)
+  }
+
+  connection_logs {
+    enabled = try(var.logs.connection, false)
+    bucket  = try(var.logs.bucket, "")
+    prefix  = try(var.logs.prefix, null)
+  }
+
+  health_check_logs {
+    enabled = try(var.logs.health_check, false)
+    bucket  = try(var.logs.bucket, "")
+    prefix  = try(var.logs.prefix, null)
+  }
 
   tags = var.tags
 }

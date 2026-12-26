@@ -174,6 +174,30 @@ variable "deletion_protection" {
   nullable    = false
 }
 
+variable "logs" {
+  description = <<-EOT
+    Logs of the load balancer, sent to an existing S3 bucket, or null for none. Going back to null turns off what was on.
+
+    The bucket must be in the region of the load balancer and be encrypted with SSE-S3, the only encryption that an Application Load Balancer accepts. Its policy must let `logdelivery.elasticloadbalancing.amazonaws.com` write under `<prefix>/AWSLogs/<account ID>/`, or under `AWSLogs/<account ID>/` without a prefix.
+
+    When a log is turned on, AWS writes a test file to the bucket, and refuses the load balancer if the policy does not let it. When the same configuration creates the bucket policy, put it in the `depends_on` of the `module` block.
+
+    - `bucket`: name of the bucket.
+    - `prefix`: start of the name of every file, which must not contain `AWSLogs`. Defaults to none.
+    - `access`: whether to send the access logs, about each request. Defaults to true.
+    - `connection`: whether to send the connection logs, about each connection of a client and why its TLS failed. Defaults to false.
+    - `health_check`: whether to send the health check logs, about each check of a target and why it failed. Defaults to false.
+  EOT
+  type = object({
+    bucket       = string
+    prefix       = optional(string)
+    access       = optional(bool, true)
+    connection   = optional(bool, false)
+    health_check = optional(bool, false)
+  })
+  default = null
+}
+
 variable "tags" {
   description = "Tags of the load balancer, of its listeners and of its security group, but not of the rules of the group."
   type        = map(string)

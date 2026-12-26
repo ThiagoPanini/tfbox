@@ -62,10 +62,20 @@ module "load_balancer" {
   idle_timeout        = 120
   deletion_protection = false
 
+  logs = {
+    bucket       = aws_s3_bucket.logs.bucket
+    prefix       = "application"
+    connection   = true
+    health_check = true
+  }
+
   tags = {
     Name    = "${var.name_prefix}complete"
     example = "complete"
   }
+
+  # AWS tests that it can write to the bucket when it turns each log on.
+  depends_on = [aws_s3_bucket_policy.logs]
 }
 
 data "aws_region" "current" {}
@@ -119,3 +129,47 @@ resource "tls_self_signed_cert" "main" {
     common_name = "orders.example.com"
   }
 }
+
+resource "aws_s3_bucket" "logs" {
+  bucket = "${var.name_prefix}complete-logs"
+}
+
+resource "aws_s3_bucket_public_access_block" "logs" {
+  bucket = aws_s3_bucket.logs.bucket
+
+  block_public_acls       = true
+  block_public_policy     = true
+  ignore_public_acls      = true
+  restrict_public_buckets = true
+}
+
+# trivy:ignore:AWS-0132 -- an Application Load Balancer only accepts a bucket encrypted with SSE-S3
+resource "aws_s3_bucket_server_side_encryption_configuration" "logs" {
+  bucket = aws_s3_bucket.logs.bucket
+
+  rule {
+    apply_server_side_encryption_by_default {
+      sse_algorithm = "AES256"
+    }
+  }
+}
+
+resource "aws_s3_bucket_policy" "logs" {
+  bucket = aws_s3_bucket.logs.bucket
+  policy = data.aws_iam_policy_document.logs.json
+}
+
+data "aws_iam_policy_document" "logs" {
+  statement {
+    actions = ["s3:PutObject"]
+    # Only the load balancers of this account write under its ID.
+    resources = ["${aws_s3_bucket.logs.arn}/application/AWSLogs/${data.aws_caller_identity.current.account_id}/*"]
+
+    principals {
+      type        = "Service"
+      identifiers = ["logdelivery.elasticloadbalancing.amazonaws.com"]
+    }
+  }
+}
+
+data "aws_caller_identity" "current" {}

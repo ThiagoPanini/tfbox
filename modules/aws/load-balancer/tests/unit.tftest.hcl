@@ -70,6 +70,133 @@ run "serves_http2_on_ipv4_addresses_with_the_idle_timeout_of_aws" {
   }
 }
 
+run "turns_every_log_off_by_default" {
+  command = plan
+
+  # A plan with a simulated provider cannot show what a missing block does to a log that was on.
+  assert {
+    condition = (
+      length(aws_lb.this.access_logs) == 1 &&
+      length(aws_lb.this.connection_logs) == 1 &&
+      length(aws_lb.this.health_check_logs) == 1
+    )
+    error_message = "Each log must be declared, even when it is off."
+  }
+
+  assert {
+    condition = (
+      !aws_lb.this.access_logs[0].enabled &&
+      !aws_lb.this.connection_logs[0].enabled &&
+      !aws_lb.this.health_check_logs[0].enabled
+    )
+    error_message = "The load balancer must send no log by default."
+  }
+}
+
+run "sends_only_the_access_logs_to_a_given_bucket" {
+  command = plan
+
+  variables {
+    logs = { bucket = "main-logs" }
+  }
+
+  assert {
+    condition = (
+      aws_lb.this.access_logs[0].enabled &&
+      aws_lb.this.access_logs[0].bucket == "main-logs" &&
+      aws_lb.this.access_logs[0].prefix == null
+    )
+    error_message = "The access logs must go to the given bucket, without a prefix."
+  }
+
+  assert {
+    condition     = !aws_lb.this.connection_logs[0].enabled && !aws_lb.this.health_check_logs[0].enabled
+    error_message = "The connection and health check logs must be asked for."
+  }
+}
+
+run "sends_every_log_under_the_given_prefix" {
+  command = plan
+
+  variables {
+    logs = {
+      bucket       = "main-logs"
+      prefix       = "main"
+      connection   = true
+      health_check = true
+    }
+  }
+
+  assert {
+    condition = (
+      aws_lb.this.access_logs[0].enabled &&
+      aws_lb.this.access_logs[0].bucket == "main-logs" &&
+      aws_lb.this.access_logs[0].prefix == "main"
+    )
+    error_message = "The access logs must go to the given bucket, under the given prefix."
+  }
+
+  assert {
+    condition = (
+      aws_lb.this.connection_logs[0].enabled &&
+      aws_lb.this.connection_logs[0].bucket == "main-logs" &&
+      aws_lb.this.connection_logs[0].prefix == "main"
+    )
+    error_message = "The connection logs must go to the given bucket, under the given prefix."
+  }
+
+  assert {
+    condition = (
+      aws_lb.this.health_check_logs[0].enabled &&
+      aws_lb.this.health_check_logs[0].bucket == "main-logs" &&
+      aws_lb.this.health_check_logs[0].prefix == "main"
+    )
+    error_message = "The health check logs must go to the given bucket, under the given prefix."
+  }
+}
+
+run "sends_the_connection_logs_alone" {
+  command = plan
+
+  variables {
+    logs = {
+      bucket     = "main-logs"
+      access     = false
+      connection = true
+    }
+  }
+
+  assert {
+    condition = (
+      !aws_lb.this.access_logs[0].enabled &&
+      aws_lb.this.connection_logs[0].enabled &&
+      !aws_lb.this.health_check_logs[0].enabled
+    )
+    error_message = "Only the connection logs must be on."
+  }
+}
+
+run "sends_the_health_check_logs_alone" {
+  command = plan
+
+  variables {
+    logs = {
+      bucket       = "main-logs"
+      access       = false
+      health_check = true
+    }
+  }
+
+  assert {
+    condition = (
+      !aws_lb.this.access_logs[0].enabled &&
+      !aws_lb.this.connection_logs[0].enabled &&
+      aws_lb.this.health_check_logs[0].enabled
+    )
+    error_message = "Only the health check logs must be on."
+  }
+}
+
 run "answers_404_to_what_no_service_takes" {
   command = plan
 
@@ -410,6 +537,7 @@ run "null_takes_the_defaults" {
     deletion_protection = null
     https               = { certificate_arn = "arn:aws:acm:ca-central-1:123456789012:certificate/12345678-1234-1234-1234-123456789012", ssl_policy = null, port = null }
     http                = { port = null, redirect_to_https = null }
+    logs                = { bucket = "main-logs", access = null, connection = null, health_check = null }
     tags                = null
   }
 
@@ -431,6 +559,15 @@ run "null_takes_the_defaults" {
   assert {
     condition     = aws_lb_listener.https[0].ssl_policy == "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"
     error_message = "A null must not bring the security policy of 2016."
+  }
+
+  assert {
+    condition = (
+      aws_lb.this.access_logs[0].enabled &&
+      !aws_lb.this.connection_logs[0].enabled &&
+      !aws_lb.this.health_check_logs[0].enabled
+    )
+    error_message = "A null must leave only the access logs on."
   }
 
   assert {
