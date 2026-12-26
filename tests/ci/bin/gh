@@ -2,13 +2,15 @@
 """The GitHub CLI, over the files in $FAKE_GITHUB, with one JSON object per line.
 
 run-<id> has the jobs of a run, and artifacts has the artifacts of the repository.
-For `gh run`, every run is of the commit asked for, and every job took 62 seconds.
+For `gh run`, every run is of the commit asked for, and its jobs ran one after the other,
+62 seconds each.
 """
 
 import json
 import os
 import re
 import sys
+from datetime import datetime, timedelta
 from pathlib import Path
 
 
@@ -30,9 +32,13 @@ def run_command(command, *arguments):
             for name in failed
             for line in ("a line that is not about the failure", f"FAIL in {name}")
         )
-    times = {"startedAt": "2026-01-01T00:00:00Z", "completedAt": "2026-01-01T00:01:02Z"}
+    start = datetime.fromisoformat("2026-01-01T00:00:00Z")
+    for position, job in enumerate(jobs):
+        job["startedAt"] = (start + timedelta(seconds=62 * position)).isoformat()
+        job["completedAt"] = (start + timedelta(seconds=62 * (position + 1))).isoformat()
+    attempt = max(job["run_attempt"] for job in jobs)
     conclusion = "failure" if failed else "success"
-    return json.dumps({"conclusion": conclusion, "url": "https://example.com", "jobs": [job | times for job in jobs]})
+    return json.dumps({"attempt": attempt, "conclusion": conclusion, "url": "https://example.com", "jobs": jobs})
 
 
 if sys.argv[1] == "run":

@@ -16,6 +16,30 @@ new_run() {
 
 new_run "run that succeeded" "success 1 check / aws/alpha" "success 1 check / aws/beta"
 expect passes "success    62s  check / aws/alpha" ci/watch
+expect_absent "real apply"
+
+new_run "run that had nothing to apply" "success 1 apply / pending" "skipped 1 apply / matrix.module" "skipped 1 apply / cleanup"
+expect passes "skipped    62s  apply / cleanup" ci/watch
+expect_absent "real apply"
+
+# From the start of the choice of the modules to the end of the cleanup.
+new_run "real apply of a module" "success 1 check / aws/alpha" "success 1 apply / aws/alpha" "success 1 apply / cleanup"
+expect passes "real apply: 2min04s, of the 3min that ADR-0001 allows" ci/watch
+
+new_run "real apply that takes too long" "success 1 apply / pending" "success 1 apply / aws/alpha" "success 1 apply / cleanup"
+expect passes "real apply: 3min06s, OVER the 3min that ADR-0001 allows" ci/watch
+
+new_run "real apply of a load balancer" "success 1 apply / aws/load-balancer" "success 1 check / aws/beta" "success 1 apply / cleanup"
+expect passes "real apply: 3min06s, of the 6min that ADR-0001 allows" ci/watch
+
+new_run "real apply of ecs-service and another" "success 1 apply / aws/alpha" "success 1 apply / aws/ecs-service" "success 1 apply / cleanup"
+expect passes "real apply: 3min06s, of the 10min that ADR-0001 allows" ci/watch
+
+new_run "real apply of several modules" "success 1 apply / aws/alpha" "success 1 apply / aws/load-balancer" "success 1 apply / cleanup"
+expect passes "real apply: 3min06s. ADR-0001 sets no limit for these modules together" ci/watch
+
+new_run "jobs that were run again" "success 1 apply / aws/alpha" "success 2 apply / cleanup"
+expect passes "real apply: not measured, because jobs were run again" ci/watch
 
 new_run "run that failed" "failure 1 check / aws/alpha" "success 1 check / aws/beta" "skipped 1 apply"
 expect fails "FAIL in check / aws/alpha" ci/watch

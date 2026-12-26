@@ -26,6 +26,8 @@ O limite sobe para 6 minutos num push que altera só o `load-balancer`, e para 1
 
 O `ecs-service` precisa de mais por causa da limpeza: o exemplo dele tem um listener TLS num Network Load Balancer, e a AWS segura o certificado por cerca de 3min30s depois de o load balancer ser apagado. Em 2026-12-26, com os nove módulos em paralelo, o estágio levou 8min17s. A alternativa era tirar esse listener do apply real, o que perderia a prova e deixaria o estágio em cerca de 6 minutos, ainda no limite.
 
+O estágio vai da escolha dos módulos, o job `pending`, ao fim da limpeza. `mise run ci:watch` mostra o tempo dele e o limite que vale para os módulos aplicados.
+
 ## Consequências
 
 - Que o `terraform destroy` funciona não é provado: um módulo que a AWS cria e o Terraform não consegue destruir passa.
