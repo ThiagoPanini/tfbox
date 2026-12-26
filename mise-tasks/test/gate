@@ -2,6 +2,7 @@
 #MISE description="Prove that each check of the gate turns red on a defective module"
 #MISE quiet=true
 #MISE output="interleave"
+#MISE lock="tfbox-harness"
 set -euo pipefail
 
 # Out of the repository: an editor that is open on it would load the schema of the AWS
