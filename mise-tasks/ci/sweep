@@ -10,11 +10,22 @@ It lists and deletes until the listings come back empty: AWS refuses to delete a
 resource that is still being created, and takes a while to delete some of them.
 What is left when the time is up makes it fail.
 
-Only for a queue it is enough that AWS accepts the deletion, which cannot be
-undone: SQS may go on listing the queue for a minute.
+For a queue, a load balancer, a target group, a server certificate and a bucket, it
+is enough that AWS accepts the deletion, which cannot be undone. The listings may be
+behind: SQS may go on listing a queue for a minute.
 
-A scaling policy or target that AWS no longer finds counts as deleted, even if it
-is still listed: a policy goes away with its target.
+A scaling policy or target, a load balancer, a server certificate or a bucket that
+AWS no longer finds counts as deleted, even if it is still listed. A policy goes away
+with its target.
+
+A load balancer takes its listeners and rules with it. Its deletion protection is
+turned off first. The network interfaces that it leaves hold its security groups for a
+while, and its target groups and certificates may still be in use: those deletions are
+tried again, as any other that AWS refuses.
+
+A bucket is emptied before it is deleted, with every version of the objects and the
+delete markers. AWS refuses to delete one that receives an object in between, and the
+next round empties it again. Only the buckets of the test region are listed.
 
 A cluster that is inactive counts as deleted: ECS may go on returning it, and AWS
 does not say for how long. So does a revision of a task definition that is not
@@ -48,22 +59,33 @@ class AwsError(Exception):
     pass
 
 
-def aws(service, operation, /, **options):
+def without_account(text):
+    """Some of what AWS says, and some of the names, carry the account ID."""
+    return re.sub(r"(?<!\d)\d{12}(?!\d)", "<account>", text)
+
+
+def aws(service, operation, stdin=None, /, **options):
     command = ["aws", service, operation, "--output", "json"]
     for option, value in options.items():
         command += [f"--{option.replace('_', '-')}", *(value if isinstance(value, list) else [value])]
+    environment = {**os.environ, "AWS_MAX_ATTEMPTS": "10"}
     # The listings follow the pages by themselves.
-    result = subprocess.run(command, capture_output=True, text=True, env={**os.environ, "AWS_MAX_ATTEMPTS": "10"})
+    result = subprocess.run(command, input=stdin, capture_output=True, text=True, env=environment)
     if result.returncode != 0:
-        # Some of the messages carry the account ID.
-        raise AwsError(re.sub(r"\b\d{12}\b", "<account>", result.stderr.strip()))
+        raise AwsError(without_account(result.stderr.strip()))
     # The CLI prints nothing for an empty response.
     return json.loads(result.stdout or "{}")
 
 
 def name_of(identifier):
     """The name in an ARN or in a queue URL, without the account ID they carry."""
-    return re.sub(r"^(arn:([^:]*:){4}((policy|cluster|service|task-definition)/)?|https:.*/)", "", identifier)
+    types = r"(policy|cluster|service|task-definition|loadbalancer/[^/]*|targetgroup)/"
+    return re.sub(rf"^(arn:([^:]*:){{4}}({types})?|https:.*/)", "", identifier)
+
+
+def label(identifier):
+    """How the log tells of a resource. The log is public, and a bucket may have the account ID in its name."""
+    return without_account(name_of(identifier))
 
 
 def of_tests(identifiers):
@@ -160,6 +182,55 @@ def delete_service(arn):
     aws("ecs", "delete-service", cluster=cluster, service=service, force=[])
 
 
+def load_balancers():
+    found = aws("elbv2", "describe-load-balancers").get("LoadBalancers", [])
+    return of_tests(balancer["LoadBalancerArn"] for balancer in found)
+
+
+def delete_load_balancer(arn):
+    """Its listeners, and their rules, go away with it."""
+    # AWS refuses to delete one that is protected. It is no error to turn off what is off.
+    unprotected = "Key=deletion_protection.enabled,Value=false"
+    aws("elbv2", "modify-load-balancer-attributes", load_balancer_arn=arn, attributes=unprotected)
+    aws("elbv2", "delete-load-balancer", load_balancer_arn=arn)
+
+
+def target_groups():
+    return of_tests(
+        group["TargetGroupArn"] for group in aws("elbv2", "describe-target-groups").get("TargetGroups", [])
+    )
+
+
+def server_certificates():
+    found = aws("iam", "list-server-certificates").get("ServerCertificateMetadataList", [])
+    return of_tests(certificate["ServerCertificateName"] for certificate in found)
+
+
+def buckets():
+    # S3 lists the ones of every region, unless one is asked for. The role acts in a single one.
+    found = aws("s3api", "list-buckets", bucket_region=os.environ["AWS_REGION"]).get("Buckets", [])
+    return of_tests(bucket["Name"] for bucket in found)
+
+
+def delete_bucket(name):
+    listing = aws("s3api", "list-object-versions", bucket=name)
+    # An object of a bucket without versioning has a single version, whose ID is "null".
+    versions = [
+        {"Key": version["Key"], "VersionId": version["VersionId"]}
+        for kind in ("Versions", "DeleteMarkers")
+        for version in listing.get(kind, [])
+    ]
+    # S3 deletes up to 1000 at a time, which do not fit in an argument.
+    for batch in batched(versions, 1000):
+        payload = json.dumps({"Objects": batch, "Quiet": True})
+        # S3 answers with success, and tells what it refused.
+        errors = aws("s3api", "delete-objects", payload, bucket=name, delete="file:///dev/stdin").get("Errors")
+        if errors:
+            code, message = errors[0]["Code"], without_account(errors[0]["Message"])
+            raise AwsError(f"An error occurred ({code}) when calling the DeleteObjects operation: {message}")
+    aws("s3api", "delete-bucket", bucket=name)
+
+
 def task_definitions():
     # The other revisions are inactive or being deleted.
     return of_tests(aws("ecs", "list-task-definitions", status="ACTIVE").get("taskDefinitionArns", []))
@@ -248,6 +319,14 @@ KINDS = {
     "scalable target": (scalable_targets, lambda service: change_scaling("deregister-scalable-target", service)),
     "alarm": (alarms, lambda name: aws("cloudwatch", "delete-alarms", alarm_names=name)),
     "service": (None, delete_service),
+    "load balancer": (load_balancers, delete_load_balancer),
+    "target group": (target_groups, lambda arn: aws("elbv2", "delete-target-group", target_group_arn=arn)),
+    "server certificate": (
+        server_certificates,
+        lambda name: aws("iam", "delete-server-certificate", server_certificate_name=name),
+    ),
+    # With its objects.
+    "bucket": (buckets, delete_bucket),
     "task definition": (task_definitions, delete_task_definition),
     # With its images.
     "repository": (repositories, lambda name: aws("ecr", "delete-repository", repository_name=name, force=[])),
@@ -259,6 +338,20 @@ KINDS = {
     "table": (tables, lambda name: aws("dynamodb", "delete-table", table_name=name)),
     "role": (roles, delete_role),
     "policy": (policies, delete_policy),
+}
+
+
+# AWS may go on listing one of these for a moment. That it accepted the deletion is
+# enough, because it cannot be undone.
+GONE_ONCE_ACCEPTED = {"queue", "load balancer", "target group", "server certificate", "bucket"}
+
+# What AWS answers about one that it still lists and no longer finds.
+NOT_FOUND = {
+    "scaling policy": "ObjectNotFoundException",
+    "scalable target": "ObjectNotFoundException",
+    "load balancer": "LoadBalancerNotFound",
+    "server certificate": "NoSuchEntity",
+    "bucket": "NoSuchBucket",
 }
 
 
@@ -291,15 +384,14 @@ def delete(resource):
     kind, identifier = resource
     if resource not in attempted:
         attempted.add(resource)
-        print(f"deleting {kind} {name_of(identifier)}", flush=True)
+        print(f"deleting {kind} {label(identifier)}", flush=True)
     try:
         KINDS[kind][1](identifier)
-        if kind == "queue":
+        if kind in GONE_ONCE_ACCEPTED:
             gone.add(resource)
     except AwsError as error:
         last_error[resource] = error
-        # Only Application Auto Scaling answers with this one.
-        if "(ObjectNotFoundException)" in str(error):
+        if kind in NOT_FOUND and f"({NOT_FOUND[kind]})" in str(error):
             gone.add(resource)
 
 
@@ -318,18 +410,26 @@ while True:
     time.sleep(arguments.interval)
 
 problems = [
-    f"cannot delete {kind} {name_of(identifier)}: {last_error.get((kind, identifier), 'AWS still lists it')}"
+    f"cannot delete {kind} {label(identifier)}: {last_error.get((kind, identifier), 'AWS still lists it')}"
     for kind, identifier in remaining
 ]
 if strangers:
     problems.append(f"Lambda functions in the region that are not from the tests: {strangers}. It is reserved for them")
 if problems:
     sys.exit("\n".join(problems))
+
+
+def listed(*kinds):
+    return sum(kind in kinds for kind, _ in found)
+
+
 # With nothing remaining, all that was found is gone.
-queues_left = sum(kind == "queue" for kind, _ in found)
 still_listed = {
-    "queues that SQS agreed to delete and still lists": queues_left,
-    "scaling policies and targets that are gone and AWS still lists": len(found) - queues_left,
+    "queues that SQS agreed to delete and still lists": listed("queue"),
+    "scaling policies and targets that are gone and AWS still lists": listed("scaling policy", "scalable target"),
+    "load balancers, target groups, server certificates and buckets that are gone and AWS still lists": listed(
+        "load balancer", "target group", "server certificate", "bucket"
+    ),
     "clusters that ECS still lists as inactive": len(inactive_clusters),
 }
 exceptions = "".join(f", except {what}: {count}" for what, count in still_listed.items() if count)

@@ -12,14 +12,22 @@ Deny with it applies.
 
 The keys of the account are the kinds of resource below, where a security group
 and a scalable target go with their tags, a service with how many tasks it wants, a
-repository with its images, a revision of a task definition with its status and a
-scaling policy with the alarms that AWS created for it, and:
+repository with its images, a revision of a task definition with its status, a
+scaling policy with the alarms that AWS created for it, a bucket with the versions of
+each object, where the delete markers start with "marker", and a load balancer, as
+<type>/<name>/<id>, with the target groups, as <name>/<id>, the certificates and the
+security groups that it uses, and:
 - busy: names whose first deletion is refused;
-- slow: queues, tables, clusters, scaling policies and scalable targets that are
-  still listed after being deleted, and services that drain before they go away;
+- slow: queues, tables, clusters, scaling policies, scalable targets, load balancers,
+  target groups, certificates and buckets that are still listed after being deleted,
+  and services that drain before they go away. What such a load balancer uses becomes
+  busy;
+- protected: load balancers with the deletion protection on;
 - fading_<kind>: the slow ones already deleted. The clusters are listed as inactive.
   The services are not listed, and make AWS refuse the first deletion of their
   cluster;
+- late: buckets, with the objects that arrive once one is emptied;
+- buckets_elsewhere: the ones in other regions, which S3 also lists;
 - vanished_clusters: still listed, and no longer found by any other operation;
 - broken: operations that always fail, with a message that carries the account ID,
   as some of AWS do.
@@ -44,7 +52,12 @@ TARGETS = {
     "log-group-name": "log-group:", "subscription-arn": "", "topic-arn": "", "queue-url": "",
     "table-name": "table/", "role-name": "role/", "policy-arn": "policy/", "group-id": "security-group/",
     "resources": "security-group/", "resource-id": "scalable-target/", "resource-arn": "", "alarm-names": "alarm:",
+    "load-balancer-arn": "", "target-group-arn": "", "server-certificate-name": "server-certificate/",
+    "bucket": "",
 }
+# The services and the operations that IAM knows by another name.
+IAM_NAMES = {"elbv2": "elasticloadbalancing", "s3api": "s3"}
+IAM_ACTIONS = {"ListBuckets": "ListAllMyBuckets", "ListObjectVersions": "ListBucketVersions"}
 BOUNDARY = "arn:aws:iam::123456789012:policy/tfbox-ci-test-boundary"
 # The kinds of resource that have tags here, by what comes before the identifier in their ARN.
 TAGGED = {"security-group": "security_groups", "scalable-target": "scalable_targets"}
@@ -67,6 +80,7 @@ fcntl.flock(lock, fcntl.LOCK_EX)
 account = json.loads(path.read_text())
 service, command, *arguments = sys.argv[1:]
 operation = "".join(word.capitalize() for word in command.split("-"))
+iam_name = IAM_NAMES.get(service, service)
 options = {}
 for argument in arguments:
     if argument.startswith("--"):
@@ -84,6 +98,8 @@ request_tags = dict(
         " ".join(options.get("tag-specifications", []) + options.get("tags", [])),
     )
 )
+# What does not fit in an argument comes in the input.
+versions_to_delete = json.load(sys.stdin)["Objects"] if options.get("delete") == ["file:///dev/stdin"] else []
 
 
 def fail(code, message):
@@ -98,9 +114,11 @@ def id_of(name):
 def arn_of(name):
     if name.startswith("arn:"):
         return name
+    if service == "s3api":
+        return f"arn:aws:s3:::{name}"
     if before_name == "scalable-target/":
         name = id_of(name)
-    arn = ARN.format(service, before_name + re.sub(r"^https:.*/", "", name))
+    arn = ARN.format(iam_name, before_name + re.sub(r"^https:.*/", "", name))
     return arn.replace(":ca-central-1:", "::") if service == "iam" else arn
 
 
@@ -214,9 +232,11 @@ def authorizations():
     if command == "register-scalable-target" and request_tags:
         # AWS checks the tag as another action, on an asterisk in the place of the ID.
         return [(operation, arn_of(target), None), ("TagResource", ARN.format(service, "scalable-target/*"), None)]
+    if command == "delete-objects":
+        return [("DeleteObjectVersion", arn_of(f"{target}/{version['Key']}"), None) for version in versions_to_delete]
     # An operation that names no resource needs a permission for all of them.
     named = [] if command in UNSCOPED else [arn_of(name) for name in targets]
-    return [(operation, resource, None) for resource in named or ["*"]]
+    return [(IAM_ACTIONS.get(operation, operation), resource, None) for resource in named or ["*"]]
 
 
 def check_permission():
@@ -229,10 +249,10 @@ def check_permission():
     for action, resource, part_of in authorizations():
         answers = {"Allow": set(), "Deny": set()}
         for statement in statements:
-            if covers(statement, "Action", f"{service}:{action}") and covers(statement, "Resource", resource):
+            if covers(statement, "Action", f"{iam_name}:{action}") and covers(statement, "Resource", resource):
                 answers[statement["Effect"]].add(meets(statement.get("Condition", {}), resource, part_of))
         if True not in answers["Allow"] or answers["Deny"] - {False}:
-            fail("AccessDenied", f"not authorized to perform: {service}:{action} on {resource}")
+            fail("AccessDenied", f"not authorized to perform: {iam_name}:{action} on {resource}")
 
 
 def names(kind):
@@ -247,12 +267,17 @@ def last_part(value):
     return re.split(r"[:/]", value)[-1]
 
 
+def after_type(arn):
+    """What identifies a resource whose ARN has more than its name after the type."""
+    return arn.partition("/")[2]
+
+
 def delete(kind, name, *blockers):
     if name not in account.get(kind, []):
         fail("ResourceNotFoundException", f"{name} does not exist")
     if name in account.get("busy", []):
         account["busy"].remove(name)
-        fail("ResourceInUseException", f"{name} is being created")
+        fail("ResourceInUseException", f"{name} is busy")
     if any(blockers):
         fail("DeleteConflict", f"{name} is in use")
     if name in account.get("slow", []):
@@ -311,6 +336,81 @@ def delete_service():
     if account.get("services", {}).get(target) and "force" not in options:
         fail("InvalidParameterException", "The service cannot be stopped while it is scaled above 0.")
     delete("services", target)
+
+
+def modify_load_balancer_attributes():
+    if options["attributes"] != ["Key=deletion_protection.enabled,Value=false"]:
+        fail("ValidationError", "the fake only knows how to turn off the deletion protection")
+    if after_type(target) not in names("load_balancers"):
+        fail("LoadBalancerNotFound", "One or more load balancers not found")
+    account["protected"] = [name for name in names("protected") if name != after_type(target)]
+
+
+def delete_load_balancer():
+    if after_type(target) in names("protected"):
+        fail("OperationNotPermitted", f"{target} cannot be deleted because deletion protection is enabled")
+    if after_type(target) in names("slow"):
+        account.setdefault("busy", []).extend(account["load_balancers"][after_type(target)])
+    delete("load_balancers", after_type(target))
+
+
+def delete_target_group():
+    # It is not an error to delete one that is gone.
+    if after_type(target) not in names("fading_target_groups"):
+        delete_from_load_balancers("target_groups", after_type(target))
+
+
+def delete_server_certificate():
+    if target not in names("server_certificates"):
+        fail("NoSuchEntity", f"The Server Certificate with name {target} cannot be found.")
+    delete_from_load_balancers("server_certificates", target)
+
+
+def delete_from_load_balancers(kind, name):
+    delete(kind, name, any(name in used for used in account.get("load_balancers", {}).values()))
+
+
+def objects_of(bucket):
+    if bucket in names("buckets_elsewhere"):
+        fail("AccessDenied", "the role only acts in one region")
+    if bucket not in names("buckets"):
+        fail("NoSuchBucket", "The specified bucket does not exist")
+    return account["buckets"][bucket]
+
+
+def list_object_versions():
+    versions = [
+        {"Key": key, "VersionId": version} for key, versions in objects_of(target).items() for version in versions
+    ]
+    markers = [version for version in versions if version["VersionId"].startswith("marker")]
+    # The real CLI leaves out what there is none of.
+    listed = {"Versions": [version for version in versions if version not in markers], "DeleteMarkers": markers}
+    return {"RequestCharged": None} | {kind: found for kind, found in listed.items() if found}
+
+
+def delete_objects():
+    objects, errors = objects_of(target), []
+    if len(versions_to_delete) > 1000:
+        fail("MalformedXML", "The XML you provided was not well-formed")
+    for version in versions_to_delete:
+        key = version["Key"]
+        if key in names("busy"):
+            account["busy"].remove(key)
+            errors.append(version | {"Code": "ResourceInUseException", "Message": f"{key} is busy"})
+            continue
+        objects[key].remove(version["VersionId"])
+        if not objects[key]:
+            del objects[key]
+    if not objects:
+        objects.update(account.get("late", {}).pop(target, {}))
+    # A refusal does not make the command fail.
+    return {"Errors": errors} if errors else None
+
+
+def delete_bucket():
+    if objects_of(target):
+        fail("BucketNotEmpty", "The bucket you tried to delete is not empty")
+    delete("buckets", target)
 
 
 def list_task_definitions():
@@ -442,6 +542,38 @@ OPERATIONS = {
     "ecs list-task-definitions": list_task_definitions,
     "ecs deregister-task-definition": deregister_task_definition,
     "ecs delete-task-definitions": delete_task_definitions,
+    "elbv2 describe-load-balancers": lambda: {
+        "LoadBalancers": [
+            {
+                "LoadBalancerArn": ARN.format("elasticloadbalancing", f"loadbalancer/{name}"),
+                "LoadBalancerName": name.split("/")[1],
+            }
+            for name in names("load_balancers") + names("fading_load_balancers")
+        ]
+    },
+    "elbv2 modify-load-balancer-attributes": modify_load_balancer_attributes,
+    "elbv2 delete-load-balancer": delete_load_balancer,
+    "elbv2 describe-target-groups": lambda: {
+        "TargetGroups": [
+            {
+                "TargetGroupArn": ARN.format("elasticloadbalancing", f"targetgroup/{name}"),
+                "TargetGroupName": name.split("/")[0],
+            }
+            for name in names("target_groups") + names("fading_target_groups")
+        ]
+    },
+    "elbv2 delete-target-group": delete_target_group,
+    "s3api list-buckets": lambda: {
+        "Buckets": [
+            {"Name": name}
+            for name in names("buckets")
+            + names("fading_buckets")
+            + ([] if "bucket-region" in options else names("buckets_elsewhere"))
+        ]
+    },
+    "s3api list-object-versions": list_object_versions,
+    "s3api delete-objects": delete_objects,
+    "s3api delete-bucket": delete_bucket,
     "ecr describe-repositories": lambda: {
         "repositories": [
             {"repositoryArn": ARN.format("ecr", f"repository/{name}"), "repositoryName": name}
@@ -451,7 +583,7 @@ OPERATIONS = {
     "ecr delete-repository": delete_repository,
     "ec2 create-security-group": create_security_group,
     "ec2 describe-security-groups": describe_security_groups,
-    "ec2 delete-security-group": lambda: delete("security_groups", target),
+    "ec2 delete-security-group": lambda: delete_from_load_balancers("security_groups", target),
     "application-autoscaling describe-scalable-targets": lambda: {
         "ScalableTargets": [
             {"ResourceId": name} for name in names("scalable_targets") + names("fading_scalable_targets")
@@ -494,6 +626,13 @@ OPERATIONS = {
     "iam list-role-policies": lambda: {"PolicyNames": account["roles"][target]["inline"]},
     "iam delete-role-policy": lambda: account["roles"][target]["inline"].remove(options["policy-name"][0]),
     "iam delete-role": lambda: delete("roles", target, *account["roles"].get(target, {}).values()),
+    "iam list-server-certificates": lambda: {
+        "ServerCertificateMetadataList": [
+            {"ServerCertificateName": name}
+            for name in names("server_certificates") + names("fading_server_certificates")
+        ]
+    },
+    "iam delete-server-certificate": delete_server_certificate,
     "iam list-policies": lambda: {
         "Policies": [
             {"PolicyName": name, "Arn": f"arn:aws:iam::{'123456789012' if options.get('scope') == ['Local'] else 'aws'}:policy/{name}"}
