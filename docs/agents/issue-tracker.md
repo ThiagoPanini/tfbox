@@ -22,6 +22,8 @@ O GitHub usa uma só numeração para issues e PRs: resolva um `#42` com `gh pr 
 
 Crie uma GitHub issue.
 
+Nos tickets de uma spec, a dúvida que só a AWS responde vem primeiro: cada item de "A confirmar no primeiro apply" entra no primeiro ticket que a CI aplica, nem que seja só um argumento a mais num exemplo. A resposta chega antes do código que depende dela.
+
 ## Quando uma skill diz "fetch the relevant ticket"
 
 Leia a issue como em **Ler**.

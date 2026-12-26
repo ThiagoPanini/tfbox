@@ -3,9 +3,12 @@
 #MISE depends=["check:lock", "providers", "tflint-plugins"]
 #MISE quiet=true
 #MISE output="interleave"
+#MISE lock="tfbox-harness"
 #USAGE arg "[modules]" var=#true help="Module directories, such as modules/aws/sqs-queue; none means the whole repository"
 set -euo pipefail
 shopt -s nullglob
+
+# The lock is the one of the harness: see mise-tasks/test/_default.
 
 modules=()
 eval "modules=(${usage_modules:-})"
@@ -32,6 +35,9 @@ for module in "${modules[@]}"; do
   for example in "$module"/examples/*/; do
     tasks+=(::: check:example "${example%/}")
   done
+  if [[ -f $module/tests/plans.py ]]; then
+    tasks+=(::: check:plans "$module")
+  fi
 done
 
 mise run --skip-deps --continue-on-error --output summary "${tasks[@]:1}"

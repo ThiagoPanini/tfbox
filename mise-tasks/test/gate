@@ -2,6 +2,7 @@
 #MISE description="Prove that each check of the gate turns red on a defective module"
 #MISE quiet=true
 #MISE output="interleave"
+#MISE lock="tfbox-harness"
 set -euo pipefail
 
 # Out of the repository: an editor that is open on it would load the schema of the AWS
@@ -13,6 +14,7 @@ cp -R tests/gate/module "$work/correct"
 cp -R tests/gate/module "$work/justified-exceptions"
 sed -i -e 's/sqs_managed_sse_enabled = true/sqs_managed_sse_enabled = false/' \
   -e '7i# trivy:ignore:AWS-0096 -- the queue only carries public events' "$work/justified-exceptions/main.tf"
+sed -i 's/"sqs_managed_sse_enabled": True/"sqs_managed_sse_enabled": False/' "$work/justified-exceptions/tests/plans.py"
 cat >"$work/justified-exceptions/locals.tf" <<'TF'
 locals {
   # tflint-ignore: terraform_unused_declarations # proves that a justified exception is accepted
@@ -255,6 +257,26 @@ sed -i '/^run/,$d' "$copy/tests/unit.tftest.hcl"
 defect unavailable-provider unit 'hashicorp/random'
 sed -i 's/^  required_providers {$/&\n    random = {\n      source  = "hashicorp\/random"\n      version = ">= 3.0"\n    }/' "$copy/versions.tf"
 
+# --- plans ---
+
+defect plan-with-a-change plans 'unchanged: expected no change, and the plan has aws_sqs_queue.this update'
+sed -i '0,/sqs_managed_sse_enabled = true/s//sqs_managed_sse_enabled = false/' "$copy/main.tf"
+
+defect plan-without-the-change plans 'renamed: expected aws_sqs_queue.this replace, and the plan has no change'
+sed -i '0,/= var.name$/s//= "renamed"/' "$copy/main.tf"
+
+defect refusal-that-does-not-come plans "long_name: must be refused with 'at most 76 characters', and got: no error"
+sed -i 's/<= 76/<= 80/' "$copy/variables.tf"
+
+defect refusal-for-another-reason plans "long_name: must be refused with 'at most 76 characters', and got: Invalid value for variable: Too long."
+sed -i 's/"The name must have at most 76.*"/"Too long."/' "$copy/variables.tf"
+
+defect accepted-case-with-an-error plans 'renamed: the plan failed: Invalid value for variable'
+sed -i 's/<= 76/<= 4/' "$copy/variables.tf"
+
+defect plans-without-cases plans 'tests/plans.py: has no case'
+echo 'CASES = {}' >"$copy/tests/plans.py"
+
 # --- validations ---
 
 defect untested-validation validations 'variables.tf:18: no run breaks this validation of dead_letter_queue alone'
@@ -418,7 +440,7 @@ if ! mise run check "$work/correct" "$work/justified-exceptions" >"$output" 2>&1
   cat "$output" >&2
   fail "correct modules: the gate must pass"
 fi
-for run in format lint standard security unit validations example; do
+for run in format lint standard security unit plans validations example; do
   if grep -qF "[check:$run $work/correct" "$output"; then
     echo "ok   correct module: $run"
   else

@@ -6,7 +6,7 @@ variables {
 }
 
 # The simulated provider never returns an index that the code does not declare, not even with an override. So the
-# refusal of the last index cannot be seen here: these runs only prove that it does not reach a right map.
+# refusal of the last index is proven in plans.py: these runs only prove that it does not reach a right map.
 run "indexes_the_table_only_on_request" {
   command = plan
 

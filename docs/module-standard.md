@@ -17,6 +17,7 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
    examples/basic/     main.tf  variables.tf  outputs.tf  versions.tf
    examples/complete/  main.tf  variables.tf  outputs.tf  versions.tf
    tests/unit.tftest.hcl, ou um arquivo por assunto
+   tests/plans.py, se o módulo contorna um defeito do provider
    ```
 
    Outros arquivos `.tf` agrupam recursos por assunto, como no guia de estilo da HashiCorp. Um valor local fica no topo do arquivo que o usa ou, se mais de um o usa, em `locals.tf`. Um data source segue a mesma regra, com `data.tf`. Assim cada um só pode estar em dois lugares, e nenhum outro arquivo tem só valores locais.
@@ -68,16 +69,18 @@ O que `modules/aws/sqs-queue` resolve e nenhum check cobra:
 
 ## Testes
 
-Os testes unitários ficam em `tests/unit.tftest.hcl`. Quando ele passa de umas mil linhas, vira um arquivo por assunto, com o nome do `.tf` que prova, como em `modules/aws/ecs-service/tests`: quem mexe num assunto lê só o arquivo dele. O Terraform não tem como dividir valores entre arquivos, então cada um repete no topo os que usa.
+Os testes unitários ficam em `tests/unit.tftest.hcl`. Quando ele passa de umas mil linhas, vira um arquivo por assunto, com o nome do assunto, como em `modules/aws/ecs-service/tests`: quem mexe num assunto lê só o arquivo dele. O Terraform não tem como dividir valores entre arquivos, então cada um repete no topo os que usa.
 
 Cada arquivo leva `mock_provider "aws" {}` e `command = plan` em todo `run`. Roda sem credencial, cobre a lógica condicional e cada validação, e confere o comportamento pela interface do módulo. No `plan`, ARN e URL ainda são desconhecidos: para conferi-los, use `override_during = plan`. Um `run` que planeja um exemplo só é simulado se o `versions.tf` do exemplo declara o provider.
+
+O provider simulado planeja tudo como novo. O que o módulo faz com um recurso que já existe se prova em `tests/plans.py`, que `check:plans` planeja com o provider real, sem credencial, a partir de um state escrito à mão. Escreva um caso ali quando o módulo contorna o provider: uma mudança que ele não planeja, planeja errado ou que precisa ser recusada. É o único aviso quando uma versão nova do provider muda esse comportamento. O exemplo é `modules/aws/dynamodb-table/tests/plans.py`.
 
 Um arquivo de teste fora de `tests/`, ou numa pasta dentro dela, é recusado, porque o gate não o executaria. O que só a AWS sabe responder é provado pelos exemplos, no [apply real](#apply-real). Por isso o `complete` usa toda opção que cria um recurso ou que a AWS pode recusar.
 
 Uma opção pode ficar fora do apply real por quatro motivos, e só por eles:
 
 - **Tempo**: estoura o orçamento do [ADR-0001](adr/0001-real-apply-only-in-ci.md).
-- **Custo**: exige um recurso caro.
+- **Custo**: exige um recurso caro ou multiplica uma cobrança fixa.
 - **Fronteira de segurança**: o papel de teste a nega de propósito, ou ela iniciaria um contêiner, que os testes nunca rodam.
 - **Exclusão**: não combina com outra que o `complete` usa, nem cabe no `basic`. Se as variantes não cabem numa chamada só, o `complete` chama o módulo uma segunda vez antes de usar este motivo.
 

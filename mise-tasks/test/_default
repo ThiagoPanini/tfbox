@@ -5,8 +5,10 @@
 #MISE lock="tfbox-harness"
 set -euo pipefail
 
-# The lock keeps the worktrees of a machine from doing this at the same time. Its name
-# comes before the ones of the tasks that run here, or mise would refuse theirs.
+# The gate, test:gate and this task share a lock, so that the worktrees of a machine do
+# not run them at the same time: each one takes most of its memory. A task that runs
+# inside another one that holds the lock does not wait for it. The name comes before the
+# ones of the other locks taken here, or mise would refuse theirs.
 
 status=0
 mise run --continue-on-error --output summary test:ci ::: test:github-settings &

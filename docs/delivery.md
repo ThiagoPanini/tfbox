@@ -21,6 +21,8 @@ git branch --all --list '*feature/improving-modules'
 
 - **Só existe a local**: é trabalho nunca publicado ou sobra de uma spec já entregue. Descubra qual dos dois antes de apagar.
 
+Antes do primeiro worktree, leia todos os tickets e peça ao mantenedor, numa só mensagem, os passos que só ele faz. A sessão da AWS (`aws login --profile tfbox`), que vale por até 12 horas, entra aqui. Só espera a revisão o passo que aplica algo escrito nesta spec, como o papel de teste.
+
 ## 2. Trabalhar em worktrees
 
 Cada worktree usa uma branch local temporária, que nunca vai para o remoto e parte da ponta da branch de trabalho:
@@ -43,14 +45,25 @@ git worktree remove <caminho>
 git branch -d <branch>
 ```
 
-Um ticket bloqueado só por um passo humano ou pela CI pode ser construído antes, no worktree dele. Integre na ordem dos tickets, e peça o passo humano depois da revisão do que ele aplica.
+Um ticket bloqueado só por um passo humano ou pela CI pode ser construído antes, no worktree dele. Integre na ordem dos tickets.
+
+Os gates da máquina esperam uns pelos outros, mesmo em worktrees diferentes, porque cada um ocupa boa parte da memória.
+
+### Com subagentes
+
+Um subagente que implementa recebe o número do ticket, o caminho do worktree e este passo. A sessão principal integra, faz o push e escreve nas issues. Ponha no prompt o que nenhum documento mostra:
+
+- Rascunhos ficam em `~/.cache/tfbox-worktrees/`, porque o `/tmp` pode ser memória e sumir numa queda.
+- O `terraform-ls` é do editor do mantenedor, e continua rodando mesmo que ocupe muita memória.
+- O relato traz os commits, o gate que rodou, os critérios que só a CI prova e o que foi decidido além do ticket.
 
 ## 3. Abrir o PR
 
 - Um por spec, da branch de trabalho para a `main`, em rascunho enquanto faltar ticket.
 - O título, em português, segue o formato dos commits, porque vira o título do commit de squash na `main`.
 - O corpo traz um `Closes #<n>` para cada ticket entregue. A spec fica de fora: ela só fecha no passo 4.
-- Acompanhe a CI de cada push com `mise run ci:watch`, que também serve antes de o PR existir. Ele espera a execução terminar, resume os jobs e, se algum falhar, mostra o log dele: corrija na branch de trabalho.
+- Acompanhe a CI de cada push com `mise run ci:watch`, que também serve antes de o PR existir. Ele espera a execução terminar, resume os jobs e o que cada exemplo criou e, se algum falhar, mostra o log dele: corrija na branch de trabalho.
+- Para fazer vários pushes seguidos, espere entre eles com `mise run ci:watch --checks`. Um push novo cancela os checks do anterior e toma o lugar do apply que ainda espera a vez, mas nunca para um apply que já começou.
 - Confira o comentário do plano de release: ele lista cada módulo alterado e a versão que vai sair. Mudança só em testes ou exemplos não gera versão. Módulo ou versão inesperada se corrige nos commits, antes do merge.
 - Com todos os tickets entregues, rode `gh pr ready` e `gh pr merge --auto --squash`. O PR entra sozinho quando `gate` ficar verde.
 
