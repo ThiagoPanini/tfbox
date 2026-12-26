@@ -13,12 +13,20 @@ module "table" {
     type = "N"
   }
 
+  on_demand_limits = {
+    read_units  = 100
+    write_units = 50
+  }
+
+  table_class = "STANDARD_INFREQUENT_ACCESS"
+
   global_secondary_indexes = {
     by_place = {
       partition_keys     = [{ name = "country" }, { name = "city" }]
       sort_keys          = [{ name = "status" }, { name = "read_at", type = "N" }]
       projection_type    = "INCLUDE"
       non_key_attributes = ["temperature"]
+      on_demand_limits   = { read_units = 200, write_units = 100 }
     }
     by_status = {
       partition_keys = [{ name = "status" }]
@@ -27,6 +35,10 @@ module "table" {
 
   stream = {
     view_type = "NEW_AND_OLD_IMAGES"
+  }
+
+  ttl = {
+    attribute_name = "expires_at"
   }
 
   point_in_time_recovery = {

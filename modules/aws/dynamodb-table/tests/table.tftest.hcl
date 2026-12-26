@@ -131,6 +131,8 @@ run "null_takes_the_defaults" {
     deletion_protection      = null
     point_in_time_recovery   = null
     global_secondary_indexes = null
+    on_demand_limits         = null
+    table_class              = null
   }
 
   assert {
@@ -149,6 +151,16 @@ run "null_takes_the_defaults" {
   assert {
     condition     = length(output.index_arns) == 0
     error_message = "A null must be the same as no index."
+  }
+
+  assert {
+    condition     = length(aws_dynamodb_table.this.on_demand_throughput) == 0
+    error_message = "A null must be the same as no limit."
+  }
+
+  assert {
+    condition     = aws_dynamodb_table.this.table_class == "STANDARD"
+    error_message = "A null must not change the class of the table."
   }
 }
 

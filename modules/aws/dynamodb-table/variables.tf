@@ -86,6 +86,61 @@ variable "provisioned_capacity" {
   }
 }
 
+variable "on_demand_limits" {
+  description = <<-EOT
+    Limits of a table paid per request, so that a loop in the code does not become a bill. There is none by default. Refused with `provisioned_capacity`, which is a limit by itself.
+
+    - `read_units`: read request units per second, a whole number from 1, or -1 to lift the limit. It also applies to each index without a `read_units` of its own.
+    - `write_units`: write request units per second, a whole number from 1, or -1 to lift the limit. It does not apply to the indexes: a write to an index always comes from a write to the table.
+
+    A request over the limit is refused, and the application must try it again. AWS takes the limit as a target, and not as a guarantee: a short burst may go over it.
+
+    AWS counts each index apart from the table and from the other indexes. With `read_units = 100` and two indexes that take it, up to 300 units per second can be read.
+
+    Lifting a limit takes two steps: apply it as -1, and only then delete the line. Without the first step, AWS keeps the limit, every plan shows the same change, and the apply may fail. The -1 only lifts a limit that exists: AWS refuses it in a table that it is creating.
+  EOT
+  type = object({
+    read_units  = optional(number)
+    write_units = optional(number)
+  })
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = var.on_demand_limits.read_units == null ? true : var.on_demand_limits.read_units == -1 || var.on_demand_limits.read_units >= 1 && floor(var.on_demand_limits.read_units) == var.on_demand_limits.read_units
+    error_message = "on_demand_limits.read_units must be a whole number from 1, or -1 to lift the limit."
+  }
+
+  validation {
+    condition     = var.on_demand_limits.write_units == null ? true : var.on_demand_limits.write_units == -1 || var.on_demand_limits.write_units >= 1 && floor(var.on_demand_limits.write_units) == var.on_demand_limits.write_units
+    error_message = "on_demand_limits.write_units must be a whole number from 1, or -1 to lift the limit."
+  }
+
+  validation {
+    condition     = var.provisioned_capacity == null ? true : var.on_demand_limits.read_units == null && var.on_demand_limits.write_units == null
+    error_message = "on_demand_limits must have neither read_units nor write_units with provisioned_capacity, because it only limits a table paid per request."
+  }
+}
+
+variable "table_class" {
+  description = <<-EOT
+    Storage class of the table and of its indexes.
+
+    - `STANDARD`: the default.
+    - `STANDARD_INFREQUENT_ACCESS`: storage costs less, and every request costs more. It pays off when the storage costs more than half of what the requests cost, as in a table with a long history that is rarely read.
+
+    AWS only accepts two changes of class in 30 days.
+  EOT
+  type        = string
+  default     = "STANDARD"
+  nullable    = false
+
+  validation {
+    condition     = contains(["STANDARD", "STANDARD_INFREQUENT_ACCESS"], var.table_class)
+    error_message = "table_class must be \"STANDARD\" or \"STANDARD_INFREQUENT_ACCESS\"."
+  }
+}
+
 variable "global_secondary_indexes" {
   description = <<-EOT
     Global indexes, by name, to query the table by other keys. AWS charges for what an index stores and for each write to it.
@@ -95,6 +150,7 @@ variable "global_secondary_indexes" {
     - `projection_type`: what the index has of each item. `ALL` for the whole item, `KEYS_ONLY` for the keys of the index and of the table, or `INCLUDE` for the keys and `non_key_attributes`. Defaults to `ALL`.
     - `non_key_attributes`: attributes to project with `INCLUDE`, and only with it. All indexes together can have up to 100, and an attribute in two indexes counts twice.
     - `provisioned_capacity`: capacity to reserve for the index, with `read_units` and `write_units`, at least 1 each. Required when the table has `provisioned_capacity`, and refused when it does not.
+    - `on_demand_limits`: limits of the index, with `read_units` and `write_units`, as in the `on_demand_limits` of the table. Without `read_units`, the index takes the one of the table. Without `write_units`, it has no write limit, and the one of the table already stops the writes. A write limit that is too low in an index also stops the writes to the table. Refused when the table has `provisioned_capacity`.
 
     Each attribute in `partition_keys` and `sort_keys` has:
 
@@ -104,6 +160,8 @@ variable "global_secondary_indexes" {
     Changing the key or the projection of an index recreates it, and the queries to it fail until it is ready. The exception is a new type alone, in a part of the key with several attributes: the index stays as it was, unless its name changes too.
 
     A new index on a full table takes a while, because AWS reads the whole table to build it.
+
+    Lifting a limit of an index takes the same two steps as in the table. When the index takes the limit from the table, apply the -1 there. Do not keep a -1 in an index, because every plan would show a change: for it to read more than the table, give it a higher limit of its own.
 
     Terraform cannot delete the last index of a table: taking it out of the map is an error in the plan while the index exists, because AWS would keep charging for it. Delete it with `aws dynamodb update-table --table-name <table> --global-secondary-index-updates '[{"Delete":{"IndexName":"<index>"}}]'`, wait for it to be gone and plan again.
   EOT
@@ -122,6 +180,10 @@ variable "global_secondary_indexes" {
       read_units  = number
       write_units = number
     }))
+    on_demand_limits = optional(object({
+      read_units  = optional(number)
+      write_units = optional(number)
+    }), {})
   }))
   default  = {}
   nullable = false
@@ -211,6 +273,27 @@ variable "global_secondary_indexes" {
     ])
     error_message = "global_secondary_indexes[*].provisioned_capacity.write_units must be at least 1."
   }
+
+  validation {
+    condition = alltrue([
+      for units in values(var.global_secondary_indexes)[*].on_demand_limits.read_units : units == null ? true : units == -1 || units >= 1 && floor(units) == units
+    ])
+    error_message = "global_secondary_indexes[*].on_demand_limits.read_units must be a whole number from 1, or -1 to lift the limit."
+  }
+
+  validation {
+    condition = alltrue([
+      for units in values(var.global_secondary_indexes)[*].on_demand_limits.write_units : units == null ? true : units == -1 || units >= 1 && floor(units) == units
+    ])
+    error_message = "global_secondary_indexes[*].on_demand_limits.write_units must be a whole number from 1, or -1 to lift the limit."
+  }
+
+  validation {
+    condition = var.provisioned_capacity == null ? true : alltrue([
+      for index in values(var.global_secondary_indexes) : index.on_demand_limits.read_units == null && index.on_demand_limits.write_units == null
+    ])
+    error_message = "global_secondary_indexes[*].on_demand_limits must have neither read_units nor write_units when the table has provisioned_capacity, because it only limits a table paid per request."
+  }
 }
 
 variable "stream" {
@@ -227,6 +310,42 @@ variable "stream" {
   validation {
     condition     = var.stream == null ? true : contains(["KEYS_ONLY", "NEW_IMAGE", "OLD_IMAGE", "NEW_AND_OLD_IMAGES"], var.stream.view_type)
     error_message = "stream.view_type must be \"KEYS_ONLY\", \"NEW_IMAGE\", \"OLD_IMAGE\" or \"NEW_AND_OLD_IMAGES\"."
+  }
+}
+
+variable "ttl" {
+  description = <<-EOT
+    Expiration of the items, or null to keep them until something deletes them. AWS deletes an expired item at no cost.
+
+    - `attribute_name`: attribute with the expiration of the item, as a number in seconds since 1970. AWS ignores any other format, without a warning. An item without the attribute never expires. If the attribute is also a key, its type must be `N`.
+    - `enabled`: set to false to turn the expiration off. Defaults to true.
+
+    AWS may take a few days to delete an expired item, and until then the queries still return it: filter the expired ones out when that matters. The stream gets the deletion too, with `dynamodb.amazonaws.com` as its author.
+
+    Turning it off takes `enabled = false` with the same `attribute_name`, because AWS requires the name. Only after that apply may the variable go away. Before it, the apply fails.
+
+    Changing the attribute takes two applies, one hour apart: the first with `enabled = false` and the current attribute, and the second with the new one.
+  EOT
+  type = object({
+    attribute_name = string
+    enabled        = optional(bool, true)
+  })
+  default = null
+
+  validation {
+    condition     = var.ttl == null ? true : try(length(var.ttl.attribute_name) >= 1 && length(var.ttl.attribute_name) <= 255, false)
+    error_message = "ttl.attribute_name must have from 1 to 255 characters. To turn the expiration off, keep the name and set ttl.enabled to false."
+  }
+
+  validation {
+    condition = var.ttl == null ? true : alltrue([
+      for key in concat(
+        [var.partition_key],
+        var.sort_key == null ? [] : [var.sort_key],
+        flatten([for index in values(var.global_secondary_indexes) : try(concat(index.partition_keys, index.sort_keys), [])]),
+      ) : key.type == "N" if key.name == var.ttl.attribute_name
+    ])
+    error_message = "ttl.attribute_name must not be a key of type \"S\" or \"B\", of the table or of an index. DynamoDB only expires an item by a number, so the type of that key must be \"N\"."
   }
 }
 

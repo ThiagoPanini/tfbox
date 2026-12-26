@@ -22,6 +22,10 @@
  * instead. The module keeps the reserved capacity at the given values, so it does
  * not work with Application Auto Scaling.
  *
+ * A table paid per request takes every request that comes, unless `on_demand_limits` sets a
+ * limit. Two other options hold the cost: `ttl` deletes the expired items, and `table_class`
+ * stores a table that is rarely read at a lower price.
+ *
  * DynamoDB always encrypts the items, by default with a key it owns, at no cost. Set
  * `encryption` to use a KMS key.
  *
@@ -36,6 +40,15 @@ locals {
     var.sort_key == null ? [] : [var.sort_key],
     flatten([for index in values(var.global_secondary_indexes) : concat(index.partition_keys, index.sort_keys)]),
   ))
+
+  # Only the read limit comes from the table. A write to an index always comes from a write to the table, which is
+  # already limited, and may cost twice as much: the same limit in the index would stop the table too early.
+  index_limits = {
+    for name, index in var.global_secondary_indexes : name => {
+      read_units  = index.on_demand_limits.read_units == null ? var.on_demand_limits.read_units : index.on_demand_limits.read_units
+      write_units = index.on_demand_limits.write_units
+    }
+  }
 }
 
 resource "aws_dynamodb_table" "this" {
@@ -56,6 +69,19 @@ resource "aws_dynamodb_table" "this" {
   billing_mode   = var.provisioned_capacity == null ? "PAY_PER_REQUEST" : "PROVISIONED"
   read_capacity  = var.provisioned_capacity == null ? null : var.provisioned_capacity.read_units
   write_capacity = var.provisioned_capacity == null ? null : var.provisioned_capacity.write_units
+
+  table_class = var.table_class
+
+  # Left out without a limit, and not sent as -1: AWS refuses -1 in a table that it is creating.
+  dynamic "on_demand_throughput" {
+    for_each = [for limits in [var.on_demand_limits] : limits if limits.read_units != null || limits.write_units != null]
+
+    content {
+      # How the provider reads a side without a limit. It does not send the 0.
+      max_read_request_units  = coalesce(on_demand_throughput.value.read_units, 0)
+      max_write_request_units = coalesce(on_demand_throughput.value.write_units, 0)
+    }
+  }
 
   dynamic "global_secondary_index" {
     for_each = var.global_secondary_indexes
@@ -78,11 +104,27 @@ resource "aws_dynamodb_table" "this" {
           key_type       = key_schema.value.type
         }
       }
+
+      # As in the table.
+      dynamic "on_demand_throughput" {
+        for_each = [for limits in [local.index_limits[global_secondary_index.key]] : limits if limits.read_units != null || limits.write_units != null]
+
+        content {
+          max_read_request_units  = coalesce(on_demand_throughput.value.read_units, 0)
+          max_write_request_units = coalesce(on_demand_throughput.value.write_units, 0)
+        }
+      }
     }
   }
 
   stream_enabled   = var.stream != null
   stream_view_type = var.stream == null ? null : var.stream.view_type
+
+  # Always declared, even when off: without the block, the provider leaves on a TTL that was on, and AWS goes on deleting items.
+  ttl {
+    enabled        = var.ttl == null ? false : var.ttl.enabled
+    attribute_name = var.ttl == null ? null : var.ttl.attribute_name
+  }
 
   deletion_protection_enabled = var.deletion_protection
 
