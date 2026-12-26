@@ -28,7 +28,17 @@ output "vpc_id" {
   value       = module.load_balancer.vpc_id
 }
 
+output "security_group_id" {
+  description = "ID of the security group created for the load balancer."
+  value       = module.load_balancer.security_group_id
+}
+
+output "https_listener_arn" {
+  description = "ARN of the HTTPS listener, where the services add their rules."
+  value       = module.load_balancer.https_listener_arn
+}
+
 output "http_listener_arn" {
-  description = "ARN of the HTTP listener, where the services add their rules."
+  description = "ARN of the HTTP listener, which only redirects to HTTPS."
   value       = module.load_balancer.http_listener_arn
 }

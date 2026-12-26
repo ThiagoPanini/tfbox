@@ -35,6 +35,11 @@ run "creates_a_private_and_protected_application_load_balancer_by_default" {
     condition     = aws_lb.this.security_groups == toset(["sg-main"])
     error_message = "The load balancer must have only the given security groups."
   }
+
+  assert {
+    condition     = length(aws_security_group.this) == 0
+    error_message = "The module must create no security group by default."
+  }
 }
 
 run "refuses_malformed_requests_by_default" {
@@ -77,6 +82,11 @@ run "answers_404_to_what_no_service_takes" {
   }
 
   assert {
+    condition     = length(aws_lb_listener.https) == 0
+    error_message = "Nothing must take HTTPS unless https is given."
+  }
+
+  assert {
     condition = (
       length(aws_lb_listener.http) == 1 &&
       aws_lb_listener.http[0].load_balancer_arn == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:loadbalancer/app/main/50dc6c495c0c9188"
@@ -103,13 +113,241 @@ run "answers_404_to_what_no_service_takes" {
   }
 }
 
+run "takes_https_with_only_the_arn_of_the_certificate" {
+  command = plan
+
+  variables {
+    https = { certificate_arn = "arn:aws:acm:ca-central-1:123456789012:certificate/12345678-1234-1234-1234-123456789012" }
+    http  = null
+  }
+
+  override_resource {
+    target          = aws_lb.this
+    override_during = plan
+    values = {
+      arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:loadbalancer/app/main/50dc6c495c0c9188"
+    }
+  }
+
+  assert {
+    condition = (
+      length(aws_lb_listener.https) == 1 &&
+      aws_lb_listener.https[0].load_balancer_arn == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:loadbalancer/app/main/50dc6c495c0c9188"
+    )
+    error_message = "The load balancer must have one HTTPS listener."
+  }
+
+  assert {
+    condition     = aws_lb_listener.https[0].protocol == "HTTPS" && aws_lb_listener.https[0].port == 443
+    error_message = "The listener must take HTTPS on port 443 by default."
+  }
+
+  assert {
+    condition     = aws_lb_listener.https[0].certificate_arn == "arn:aws:acm:ca-central-1:123456789012:certificate/12345678-1234-1234-1234-123456789012"
+    error_message = "The default certificate of the listener must be the given one."
+  }
+
+  assert {
+    condition     = aws_lb_listener.https[0].ssl_policy == "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"
+    error_message = "The listener must use the security policy that AWS recommends, and not the one of 2016 that a missing value brings."
+  }
+
+  assert {
+    condition = (
+      one(aws_lb_listener.https[0].default_action).type == "fixed-response" &&
+      one(one(aws_lb_listener.https[0].default_action).fixed_response).status_code == "404" &&
+      one(one(aws_lb_listener.https[0].default_action).fixed_response).message_body == null
+    )
+    error_message = "The default answer must be a 404 without a body."
+  }
+
+  assert {
+    condition     = length(aws_lb_listener.http) == 0
+    error_message = "Nothing must take plain HTTP unless http is given."
+  }
+}
+
+run "redirects_plain_http_to_https" {
+  command = plan
+
+  variables {
+    https = { certificate_arn = "arn:aws:acm:ca-central-1:123456789012:certificate/12345678-1234-1234-1234-123456789012", port = 8443 }
+    http  = {}
+  }
+
+  assert {
+    condition     = aws_lb_listener.http[0].protocol == "HTTP" && aws_lb_listener.http[0].port == 80
+    error_message = "The listener that redirects must take plain HTTP on port 80 by default."
+  }
+
+  assert {
+    condition = (
+      one(aws_lb_listener.http[0].default_action).type == "redirect" &&
+      length(one(aws_lb_listener.http[0].default_action).fixed_response) == 0
+    )
+    error_message = "The HTTP listener must only redirect."
+  }
+
+  assert {
+    condition = (
+      one(one(aws_lb_listener.http[0].default_action).redirect).protocol == "HTTPS" &&
+      one(one(aws_lb_listener.http[0].default_action).redirect).port == "8443" &&
+      one(one(aws_lb_listener.http[0].default_action).redirect).status_code == "HTTP_301"
+    )
+    error_message = "The client must be sent for good to the port of the HTTPS listener."
+  }
+
+  assert {
+    condition     = one(aws_lb_listener.https[0].default_action).type == "fixed-response"
+    error_message = "The HTTPS listener must keep the 404 for what no service takes."
+  }
+}
+
+run "takes_plain_http_next_to_https_only_on_request" {
+  command = plan
+
+  variables {
+    https = { certificate_arn = "arn:aws:acm:ca-central-1:123456789012:certificate/12345678-1234-1234-1234-123456789012" }
+    http  = { redirect_to_https = false }
+  }
+
+  assert {
+    condition = (
+      one(one(aws_lb_listener.http[0].default_action).fixed_response).status_code == "404" &&
+      one(one(aws_lb_listener.https[0].default_action).fixed_response).status_code == "404"
+    )
+    error_message = "Both listeners must take the rules of the services, and answer 404 to the rest."
+  }
+
+  assert {
+    condition     = length(one(aws_lb_listener.http[0].default_action).redirect) == 0
+    error_message = "The HTTP listener must not redirect when redirect_to_https is false."
+  }
+}
+
+# Compared as JSON, where a null has no type.
+run "creates_a_security_group_with_the_given_rules" {
+  command = plan
+
+  variables {
+    security_group_ids = []
+    security_group = {
+      vpc_id = "vpc-main"
+      ingress_rules = {
+        office      = { description = "HTTPS from the office", ip_protocol = "tcp", from_port = 443, to_port = 443, cidr_ipv4 = "10.0.0.0/16" }
+        office_ipv6 = { ip_protocol = "tcp", from_port = 443, to_port = 443, cidr_ipv6 = "2001:db8::/56" }
+        cloudfront  = { ip_protocol = "tcp", from_port = 443, to_port = 443, prefix_list_id = "pl-cloudfront" }
+        jobs        = { ip_protocol = "-1", referenced_security_group_id = "sg-jobs" }
+      }
+      egress_rules = {
+        orders = { description = "To the service", ip_protocol = "tcp", from_port = 8080, to_port = 8090, referenced_security_group_id = "sg-orders" }
+      }
+    }
+  }
+
+  override_resource {
+    target          = aws_security_group.this
+    override_during = plan
+    values          = { id = "sg-created" }
+  }
+
+  assert {
+    condition     = aws_security_group.this[0].name == "main" && aws_security_group.this[0].vpc_id == "vpc-main"
+    error_message = "The group must have the name of the load balancer and be in the given VPC."
+  }
+
+  assert {
+    condition     = aws_lb.this.security_groups == toset(["sg-created"])
+    error_message = "The created group must be enough, without an existing one."
+  }
+
+  assert {
+    condition = jsonencode({
+      for key, rule in aws_vpc_security_group_ingress_rule.this : key => [
+        rule.security_group_id, rule.description, rule.ip_protocol, rule.from_port, rule.to_port,
+        rule.cidr_ipv4, rule.cidr_ipv6, rule.prefix_list_id, rule.referenced_security_group_id,
+      ]
+      }) == jsonencode({
+      office      = ["sg-created", "HTTPS from the office", "tcp", 443, 443, "10.0.0.0/16", null, null, null]
+      office_ipv6 = ["sg-created", null, "tcp", 443, 443, null, "2001:db8::/56", null, null]
+      cloudfront  = ["sg-created", null, "tcp", 443, 443, null, null, "pl-cloudfront", null]
+      jobs        = ["sg-created", null, "-1", null, null, null, null, null, "sg-jobs"]
+    })
+    error_message = "The group must have each ingress rule as it was given, and no other."
+  }
+
+  assert {
+    condition = jsonencode({
+      for key, rule in aws_vpc_security_group_egress_rule.this : key => [
+        rule.security_group_id, rule.description, rule.ip_protocol, rule.from_port, rule.to_port,
+        rule.cidr_ipv4, rule.cidr_ipv6, rule.prefix_list_id, rule.referenced_security_group_id,
+      ]
+      }) == jsonencode({
+      orders = ["sg-created", "To the service", "tcp", 8080, 8090, null, null, null, "sg-orders"]
+    })
+    error_message = "The group must have each egress rule as it was given, and no other."
+  }
+}
+
+run "creates_no_rule_of_its_own" {
+  command = plan
+
+  variables {
+    security_group = { vpc_id = "vpc-main", ingress_rules = {}, egress_rules = null }
+  }
+
+  override_resource {
+    target          = aws_security_group.this
+    override_during = plan
+    values          = { id = "sg-created" }
+  }
+
+  assert {
+    condition     = length(aws_vpc_security_group_ingress_rule.this) == 0 && length(aws_vpc_security_group_egress_rule.this) == 0
+    error_message = "The group must let nothing in or out unless it is given a rule."
+  }
+
+  assert {
+    condition     = aws_lb.this.security_groups == toset(["sg-main", "sg-created"])
+    error_message = "The load balancer must have the created group next to the existing ones."
+  }
+}
+
+# The example takes from other resources the certificate, the VPC and the group of a rule.
+run "accepts_what_is_only_known_at_the_apply" {
+  command = plan
+
+  module {
+    source = "./examples/complete"
+  }
+
+  variables {
+    name_prefix = "tfbox-test-12345-1-lb-"
+  }
+
+  override_data {
+    target = data.aws_vpc.default
+    values = { cidr_block = "10.0.0.0/16" }
+  }
+
+  assert {
+    condition     = output.name == "tfbox-test-12345-1-lb-complete"
+    error_message = "The plan must not need the ARN of a certificate that does not exist yet, and the name must fit the prefix the CI gives."
+  }
+}
+
 run "applies_the_options" {
   command = plan
 
   variables {
     security_group_ids = ["sg-main", "sg-partners"]
-    http               = { port = 8080, redirect_to_https = false }
-    idle_timeout       = 120
+    https = {
+      certificate_arn = "arn:aws:iam::123456789012:server-certificate/main"
+      ssl_policy      = "ELBSecurityPolicy-TLS13-1-3-PQ-2025-09"
+      port            = 8443
+    }
+    http         = { port = 8080, redirect_to_https = false }
+    idle_timeout = 120
   }
 
   assert {
@@ -118,8 +356,16 @@ run "applies_the_options" {
   }
 
   assert {
-    condition     = aws_lb_listener.http[0].port == 8080
-    error_message = "The listener must use the given port."
+    condition     = aws_lb_listener.http[0].port == 8080 && aws_lb_listener.https[0].port == 8443
+    error_message = "Each listener must use the given port."
+  }
+
+  assert {
+    condition = (
+      aws_lb_listener.https[0].certificate_arn == "arn:aws:iam::123456789012:server-certificate/main" &&
+      aws_lb_listener.https[0].ssl_policy == "ELBSecurityPolicy-TLS13-1-3-PQ-2025-09"
+    )
+    error_message = "The HTTPS listener must use the given certificate, which can come from IAM, and the given security policy."
   }
 
   assert {
@@ -162,7 +408,8 @@ run "null_takes_the_defaults" {
   variables {
     internal            = null
     deletion_protection = null
-    http                = { port = null, redirect_to_https = false }
+    https               = { certificate_arn = "arn:aws:acm:ca-central-1:123456789012:certificate/12345678-1234-1234-1234-123456789012", ssl_policy = null, port = null }
+    http                = { port = null, redirect_to_https = null }
     tags                = null
   }
 
@@ -172,8 +419,18 @@ run "null_takes_the_defaults" {
   }
 
   assert {
-    condition     = aws_lb_listener.http[0].port == 80
-    error_message = "A null port must be the one of HTTP."
+    condition     = aws_lb_listener.http[0].port == 80 && aws_lb_listener.https[0].port == 443
+    error_message = "A null port must be the one of the protocol."
+  }
+
+  assert {
+    condition     = one(aws_lb_listener.http[0].default_action).type == "redirect"
+    error_message = "A null must not let plain HTTP reach a service."
+  }
+
+  assert {
+    condition     = aws_lb_listener.https[0].ssl_policy == "ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09"
+    error_message = "A null must not bring the security policy of 2016."
   }
 
   assert {
@@ -182,10 +439,16 @@ run "null_takes_the_defaults" {
   }
 }
 
-run "tags_the_load_balancer_and_its_listener" {
+run "tags_everything_but_the_rules_of_the_security_group" {
   command = plan
 
   variables {
+    https = { certificate_arn = "arn:aws:acm:ca-central-1:123456789012:certificate/12345678-1234-1234-1234-123456789012" }
+    security_group = {
+      vpc_id        = "vpc-main"
+      ingress_rules = { all = { ip_protocol = "-1", cidr_ipv4 = "10.0.0.0/16" } }
+      egress_rules  = { all = { ip_protocol = "-1", cidr_ipv4 = "10.0.0.0/16" } }
+    }
     tags = { team = "platform" }
   }
 
@@ -195,8 +458,20 @@ run "tags_the_load_balancer_and_its_listener" {
   }
 
   assert {
-    condition     = aws_lb_listener.http[0].tags == tomap({ team = "platform" })
-    error_message = "The listener must have the given tags."
+    condition = (
+      aws_lb_listener.http[0].tags == tomap({ team = "platform" }) &&
+      aws_lb_listener.https[0].tags == tomap({ team = "platform" })
+    )
+    error_message = "Both listeners must have the given tags."
+  }
+
+  assert {
+    condition = (
+      aws_security_group.this[0].tags == tomap({ team = "platform" }) &&
+      aws_vpc_security_group_ingress_rule.this["all"].tags == null &&
+      aws_vpc_security_group_egress_rule.this["all"].tags == null
+    )
+    error_message = "The security group must have only the given tags, and its rules must have none."
   }
 }
 
@@ -246,6 +521,48 @@ run "identifies_what_it_creates_in_the_outputs" {
       output.http_listener_arn == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/app/main/50dc6c495c0c9188/f2f7dc8efc522ab2"
     )
     error_message = "The outputs must have what a service needs to add its rule."
+  }
+
+  assert {
+    condition     = output.https_listener_arn == null && output.security_group_id == null
+    error_message = "The outputs must be null when the module creates neither an HTTPS listener nor a security group."
+  }
+}
+
+run "identifies_the_https_listener_and_the_security_group_in_the_outputs" {
+  command = plan
+
+  variables {
+    https          = { certificate_arn = "arn:aws:acm:ca-central-1:123456789012:certificate/12345678-1234-1234-1234-123456789012" }
+    http           = null
+    security_group = { vpc_id = "vpc-main", ingress_rules = {} }
+  }
+
+  override_resource {
+    target          = aws_lb_listener.https
+    override_during = plan
+    values = {
+      arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/app/main/50dc6c495c0c9188/0467ef3c8400ae65"
+    }
+  }
+
+  override_resource {
+    target          = aws_security_group.this
+    override_during = plan
+    values          = { id = "sg-created" }
+  }
+
+  assert {
+    condition = (
+      output.https_listener_arn == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/app/main/50dc6c495c0c9188/0467ef3c8400ae65" &&
+      output.security_group_id == "sg-created"
+    )
+    error_message = "The outputs must have the listener and the group that a service needs."
+  }
+
+  assert {
+    condition     = output.http_listener_arn == null
+    error_message = "The output must be null when the module creates no HTTP listener."
   }
 }
 
@@ -340,4 +657,68 @@ run "rejects_a_redirect_without_an_https_listener" {
   }
 
   expect_failures = [var.http]
+}
+
+run "rejects_a_certificate_of_another_service" {
+  command = plan
+
+  variables {
+    https = { certificate_arn = "arn:aws:acm-pca:ca-central-1:123456789012:certificate-authority/12345678-1234-1234-1234-123456789012" }
+  }
+
+  expect_failures = [var.https]
+}
+
+run "rejects_an_ingress_rule_without_a_source" {
+  command = plan
+
+  variables {
+    security_group = {
+      vpc_id        = "vpc-main"
+      ingress_rules = { https = { ip_protocol = "tcp", from_port = 443, to_port = 443 } }
+    }
+  }
+
+  expect_failures = [var.security_group]
+}
+
+run "rejects_an_ingress_rule_with_two_sources" {
+  command = plan
+
+  variables {
+    security_group = {
+      vpc_id        = "vpc-main"
+      ingress_rules = { https = { ip_protocol = "tcp", from_port = 443, to_port = 443, cidr_ipv4 = "10.0.0.0/16", referenced_security_group_id = "sg-jobs" } }
+    }
+  }
+
+  expect_failures = [var.security_group]
+}
+
+run "rejects_an_egress_rule_without_a_destination" {
+  command = plan
+
+  variables {
+    security_group = {
+      vpc_id        = "vpc-main"
+      ingress_rules = {}
+      egress_rules  = { https = { ip_protocol = "tcp", from_port = 443, to_port = 443 } }
+    }
+  }
+
+  expect_failures = [var.security_group]
+}
+
+run "rejects_an_egress_rule_with_two_destinations" {
+  command = plan
+
+  variables {
+    security_group = {
+      vpc_id        = "vpc-main"
+      ingress_rules = {}
+      egress_rules  = { https = { ip_protocol = "tcp", from_port = 443, to_port = 443, cidr_ipv4 = "10.0.0.0/16", referenced_security_group_id = "sg-orders" } }
+    }
+  }
+
+  expect_failures = [var.security_group]
 }
