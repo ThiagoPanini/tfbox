@@ -3136,6 +3136,20 @@ run "rejects_a_queue_url_in_place_of_its_name" {
   expect_failures = [var.autoscaling]
 }
 
+run "rejects_a_queue_without_a_name" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 1
+      max_capacity = 2
+      queue        = { name = null, backlog_per_task = 100 }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
 run "rejects_a_backlog_of_no_messages" {
   command = plan
 
@@ -3144,6 +3158,20 @@ run "rejects_a_backlog_of_no_messages" {
       min_capacity = 1
       max_capacity = 2
       queue        = { name = "jobs", backlog_per_task = 0 }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_queue_without_a_backlog" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 1
+      max_capacity = 2
+      queue        = { name = "jobs", backlog_per_task = null }
     }
   }
 
@@ -3211,6 +3239,20 @@ run "rejects_queue_steps_with_a_queue_arn" {
   expect_failures = [var.autoscaling]
 }
 
+run "rejects_queue_steps_without_the_name_of_the_queue" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 2
+      queue_steps  = { name = null, scale_out = [{ messages = 1, add = 1 }] }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
 run "rejects_queue_steps_without_a_step" {
   command = plan
 
@@ -3225,6 +3267,20 @@ run "rejects_queue_steps_without_a_step" {
   expect_failures = [var.autoscaling]
 }
 
+run "rejects_queue_steps_without_the_list_of_steps" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 2
+      queue_steps  = { name = "jobs", scale_out = null }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
 run "rejects_a_step_of_no_messages" {
   command = plan
 
@@ -3233,6 +3289,20 @@ run "rejects_a_step_of_no_messages" {
       min_capacity = 0
       max_capacity = 2
       queue_steps  = { name = "jobs", scale_out = [{ messages = 0, add = 1 }] }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_step_without_messages" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 2
+      queue_steps  = { name = "jobs", scale_out = [{ messages = null, add = 1 }] }
     }
   }
 
@@ -3261,6 +3331,20 @@ run "rejects_a_step_that_adds_no_task" {
       min_capacity = 0
       max_capacity = 2
       queue_steps  = { name = "jobs", scale_out = [{ messages = 1, add = 0 }] }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_step_without_tasks_to_add" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 2
+      queue_steps  = { name = "jobs", scale_out = [{ messages = 1, add = null }] }
     }
   }
 

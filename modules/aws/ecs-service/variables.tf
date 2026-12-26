@@ -610,17 +610,17 @@ variable "autoscaling" {
   }
 
   validation {
-    condition     = try(var.autoscaling.queue == null || var.autoscaling.min_capacity >= 1, true)
+    condition     = var.autoscaling == null ? true : var.autoscaling.queue == null ? true : var.autoscaling.min_capacity >= 1
     error_message = "autoscaling.min_capacity must be at least 1 with queue: the backlog is divided by the running tasks, so a service without any would never start one again. queue_steps works with 0."
   }
 
   validation {
-    condition     = try(length(regexall("^[0-9A-Za-z_-]+(\\.fifo)?$", var.autoscaling.queue.name)) == 1, true)
+    condition     = var.autoscaling == null ? true : var.autoscaling.queue == null ? true : can(regex("^[0-9A-Za-z_-]+(\\.fifo)?$", var.autoscaling.queue.name))
     error_message = "autoscaling.queue.name must be the name of an SQS queue, and not its URL or ARN."
   }
 
   validation {
-    condition     = try(var.autoscaling.queue.backlog_per_task > 0, true)
+    condition     = var.autoscaling == null ? true : var.autoscaling.queue == null ? true : try(var.autoscaling.queue.backlog_per_task > 0, false)
     error_message = "autoscaling.queue.backlog_per_task must be above 0."
   }
 
@@ -630,22 +630,22 @@ variable "autoscaling" {
   }
 
   validation {
-    condition     = try(length(regexall("^[0-9A-Za-z_-]+(\\.fifo)?$", var.autoscaling.queue_steps.name)) == 1, true)
+    condition     = var.autoscaling == null ? true : var.autoscaling.queue_steps == null ? true : can(regex("^[0-9A-Za-z_-]+(\\.fifo)?$", var.autoscaling.queue_steps.name))
     error_message = "autoscaling.queue_steps.name must be the name of an SQS queue, and not its URL or ARN."
   }
 
   validation {
-    condition     = try(length(var.autoscaling.queue_steps.scale_out) >= 1 && alltrue([for step in var.autoscaling.queue_steps.scale_out : step.messages >= 1 && floor(step.messages) == step.messages]), true)
+    condition     = var.autoscaling == null ? true : var.autoscaling.queue_steps == null ? true : try(length(var.autoscaling.queue_steps.scale_out) >= 1 && alltrue([for step in var.autoscaling.queue_steps.scale_out : step.messages >= 1 && floor(step.messages) == step.messages]), false)
     error_message = "autoscaling.queue_steps.scale_out must have at least one step, with messages as a whole number of 1 or more in each one."
   }
 
   validation {
-    condition     = try(alltrue([for index, step in var.autoscaling.queue_steps.scale_out : index == 0 ? true : step.messages > var.autoscaling.queue_steps.scale_out[index - 1].messages]), true)
+    condition     = var.autoscaling == null ? true : var.autoscaling.queue_steps == null ? true : var.autoscaling.queue_steps.scale_out == null ? true : try(alltrue([for index, step in var.autoscaling.queue_steps.scale_out : index == 0 ? true : step.messages > var.autoscaling.queue_steps.scale_out[index - 1].messages]), false)
     error_message = "autoscaling.queue_steps.scale_out[*].messages must grow from each step to the next."
   }
 
   validation {
-    condition     = try(alltrue([for step in var.autoscaling.queue_steps.scale_out : step.add >= 1 && floor(step.add) == step.add]), true)
+    condition     = var.autoscaling == null ? true : var.autoscaling.queue_steps == null ? true : var.autoscaling.queue_steps.scale_out == null ? true : try(alltrue([for step in var.autoscaling.queue_steps.scale_out : step.add >= 1 && floor(step.add) == step.add]), false)
     error_message = "autoscaling.queue_steps.scale_out[*].add must be a whole number of tasks, of 1 or more."
   }
 }
