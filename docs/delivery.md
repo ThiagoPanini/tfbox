@@ -60,7 +60,7 @@ Um subagente que implementa recebe o número do ticket, o caminho do worktree e 
 ## 3. Abrir o PR
 
 - Um por spec, da branch de trabalho para a `main`, em rascunho enquanto faltar ticket.
-- O título, em português, segue o formato dos commits, porque vira o título do commit de squash na `main`.
+- O título, em inglês, segue o formato dos commits, porque vira o título do commit de squash na `main` e abre o changelog de cada módulo alterado. Nenhum check o lê. O corpo é em português e não vai para o changelog.
 - O corpo traz um `Closes #<n>` para cada ticket entregue. A spec fica de fora: ela só fecha no passo 4.
 - Acompanhe a CI de cada push com `mise run ci:watch`, que também serve antes de o PR existir. Ele espera a execução terminar, resume os jobs e o que cada exemplo criou e, se algum falhar, mostra o log dele: corrija na branch de trabalho.
 - Para fazer vários pushes seguidos, espere entre eles com `mise run ci:watch --checks`. Um push novo cancela os checks do anterior e toma o lugar do apply que ainda espera a vez, mas nunca para um apply que já começou.

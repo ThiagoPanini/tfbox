@@ -1,28 +1,28 @@
 <div align="center">
-  <img src="docs/imgs/logo-tfbox.png" width="200" alt="Logo do tfbox">
+  <img src="docs/imgs/logo-tfbox.png" width="200" alt="tfbox logo">
 </div>
 
 # tfbox
 
-Módulos Terraform para AWS, seguros por padrão e com versão própria. Cada versão passa por um apply real na AWS antes de sair.
+Terraform modules for AWS, secure by default and versioned one by one. Every version goes through a real apply on AWS before it is released.
 
-## Módulos
+## Modules
 
-| Módulo | O que cria |
+| Module | What it creates |
 | --- | --- |
-| [`dynamodb-table`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95dynamodb%E2%80%92table) | Tabela DynamoDB protegida contra exclusão e com backup contínuo e, opcionalmente, índices globais, stream, TTL, teto de consumo, chave KMS, política de acesso e diagnóstico de throttling |
-| [`ecs-cluster`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95ecs%E2%80%92cluster) | Cluster ECS, com capacity providers associados e estratégia padrão de capacidade |
-| [`ecs-service`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95ecs%E2%80%92service) | Serviço ECS no Fargate a partir de uma imagem ou da pasta do código, com grupo de logs e, opcionalmente, security group, escala automática e entrada por um load balancer |
-| [`iam-role`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95iam%E2%80%92role) | Role de IAM, com políticas escritas como arquivos de template |
-| [`lambda-function`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95lambda%E2%80%92function) | Função Lambda a partir de um diretório de código, com grupo de logs e agendamento opcional |
-| [`lambda-layer`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95lambda%E2%80%92layer) | Layer de Lambda a partir de uma lista de requirements do Python |
-| [`load-balancer`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95load%E2%80%92balancer) | Application ou Network Load Balancer para vários serviços, com HTTPS, redirecionamento do HTTP e, opcionalmente, security group, logs e endereços fixos |
-| [`sns-topic`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95sns%E2%80%92topic) | Tópico SNS, padrão ou FIFO, com as assinaturas |
-| [`sqs-queue`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95sqs%E2%80%92queue) | Fila SQS, padrão ou FIFO, com fila de mensagens mortas opcional |
+| [`dynamodb-table`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95dynamodb%E2%80%92table) | DynamoDB table protected against deletion and with continuous backup and, optionally, global indexes, a stream, TTL, a consumption limit, a KMS key, an access policy and the diagnosis of its throttling |
+| [`ecs-cluster`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95ecs%E2%80%92cluster) | ECS cluster, with its capacity providers and default capacity provider strategy |
+| [`ecs-service`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95ecs%E2%80%92service) | ECS service on Fargate from an image or from the directory of the code, with its log group and, optionally, a security group, autoscaling and traffic from a load balancer |
+| [`iam-role`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95iam%E2%80%92role) | IAM role, with its policies written as template files |
+| [`lambda-function`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95lambda%E2%80%92function) | Lambda function from a directory of code, with its log group and an optional schedule |
+| [`lambda-layer`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95lambda%E2%80%92layer) | Lambda layer from a list of Python requirements |
+| [`load-balancer`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95load%E2%80%92balancer) | Application or Network Load Balancer for several services to share, with HTTPS, the redirect from HTTP and, optionally, a security group, logs and fixed addresses |
+| [`sns-topic`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95sns%E2%80%92topic) | SNS topic, standard or FIFO, with its subscriptions |
+| [`sqs-queue`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95sqs%E2%80%92queue) | SQS queue, standard or FIFO, with an optional dead-letter queue |
 
-O link leva à página do módulo na Wiki, com as decisões de desenho, as entradas, as saídas e o changelog.
+Each link goes to the page of the module on the Wiki, with its design decisions, inputs, outputs and changelog.
 
-## Como usar
+## Usage
 
 ```hcl
 module "orders_queue" {
@@ -32,6 +32,6 @@ module "orders_queue" {
 }
 ```
 
-O `ref` é a tag da versão, sempre no formato `aws/<módulo>/vX.Y.Z`. Ela contém só aquele módulo, então o `source` não leva subdiretório (`//modules/aws/sqs-queue`). As versões publicadas estão nos [releases](https://github.com/ThiagoPanini/tfbox/releases).
+The `ref` is the tag of the version, always in the format `aws/<module>/vX.Y.Z`. It holds only that module, so the `source` takes no subdirectory (`//modules/aws/sqs-queue`). The published versions are in the [releases](https://github.com/ThiagoPanini/tfbox/releases).
 
-Os módulos exigem Terraform 1.15 ou mais novo. A versão mínima do provider AWS, sempre da 6 em diante, está na página de cada um.
+The modules require Terraform 1.15 or later. The minimum version of the AWS provider, always 6 or later, is on the page of each module.
