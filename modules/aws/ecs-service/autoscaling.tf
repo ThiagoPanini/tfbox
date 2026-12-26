@@ -72,6 +72,38 @@ resource "aws_appautoscaling_policy" "utilization" {
   }
 }
 
+resource "aws_appautoscaling_policy" "requests" {
+  count = var.autoscaling == null ? 0 : var.autoscaling.requests_target == null ? 0 : 1
+
+  name        = "${var.name}-requests"
+  policy_type = "TargetTrackingScaling"
+
+  service_namespace  = aws_appautoscaling_target.this[0].service_namespace
+  scalable_dimension = aws_appautoscaling_target.this[0].scalable_dimension
+  resource_id        = aws_appautoscaling_target.this[0].resource_id
+
+  target_tracking_scaling_policy_configuration {
+    target_value       = var.autoscaling.requests_target
+    scale_in_cooldown  = var.autoscaling.scale_in_cooldown
+    scale_out_cooldown = var.autoscaling.scale_out_cooldown
+
+    predefined_metric_specification {
+      predefined_metric_type = "ALBRequestCountPerTarget"
+
+      # The load balancer and the target group, each by the end of its ARN. The ARN of the listener has the
+      # first one in it: "...:listener/app/<name>/<id>/<listener id>".
+      resource_label = "${join("/", slice(split("/", local.rule.listener_arn), 1, 4))}/${aws_lb_target_group.this[0].arn_suffix}"
+    }
+  }
+
+  # AWS refuses the metric of a target group that the load balancer does not use yet.
+  depends_on = [aws_lb_listener_rule.this]
+
+  lifecycle {
+    replace_triggered_by = [aws_appautoscaling_target.this[0].id]
+  }
+}
+
 resource "aws_appautoscaling_policy" "queue" {
   count = local.queue == null ? 0 : 1
 

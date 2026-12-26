@@ -32,7 +32,7 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
    O bloco `provider` é cobrado por `check:standard`; o resto, por revisão.
 
 5. **Seguro por padrão.** Criptografia ligada, retenção finita, acesso mínimo. Quem precisa do contrário desliga de forma explícita, por uma variável.
-   Severidade alta ou crítica é cobrada por `check:security`, no módulo e com os valores de cada exemplo; o resto, por revisão. O Trivy não acusa nada quando o argumento que ele examina vale `null`, então o teste unitário também confere cada default seguro. Ele também não lê política que vem de `file()` ou `templatefile()`, nem acusa `Action: "*"` em `Resource: "*"`: essas são conferidas por revisão. Exceções seguem a [forma abaixo](#exceções).
+   Severidade alta ou crítica é cobrada por `check:security`, no módulo e com os valores de cada exemplo; o resto, por revisão. Quando o argumento vale `null`, o comportamento do Trivy varia por check: uns acusam, outros não. E ele não examina um recurso ligado a outro que vem de fora do módulo, como um listener num load balancer recebido por ARN. Por isso o teste unitário confere cada default seguro, com ou sem um check do Trivy para ele. O Trivy também não lê política que vem de `file()` ou `templatefile()`, nem acusa `Action: "*"` em `Resource: "*"`: essas são conferidas por revisão. Exceções seguem a [forma abaixo](#exceções), e a que fica acima de um bloco `module` vale só para aquela chamada.
 
 6. **Sub-recurso opcional é um objeto.** Uma única variável do tipo `object`, que vale `null` quando o sub-recurso está desligado. Não há booleano `create_*` com uma família de variáveis prefixadas.
    Cobrado por revisão.
@@ -55,7 +55,7 @@ Declaração sem uso, provider usado e não declarado e formatação fora do pad
 
 O que `modules/aws/sqs-queue` resolve e nenhum check cobra:
 
-- **`null` tem um só sentido, "desligado".** Vale num objeto opcional e num ARN opcional, como o do permissions boundary. Nas outras variáveis com default, `nullable = false` faz o `null` de quem repassa variáveis cair no default, e não no default da AWS.
+- **`null` tem um só sentido, "desligado".** Vale num objeto opcional e num ARN opcional, como o do permissions boundary. Nas outras variáveis com default, `nullable = false` faz o `null` de quem repassa variáveis cair no default, e não no default da AWS. A exceção é a opção que só existe num dos tipos do recurso, como `idle_timeout` e `cross_zone` no `load-balancer`: nela, `null` quer dizer "não informada", porque o módulo precisa distinguir isso do default para recusar a opção no outro tipo.
 - **Documento opcional vai num objeto** (`{ json, file }`), e o obrigatório é uma string. O `count` que liga o recurso compara a variável com `null`, e o Terraform recusa o `plan` quando essa comparação só se resolve no apply, como a de um documento que cita o ARN de um recurso ainda não criado. O objeto é conhecido mesmo quando o conteúdo dele não é.
 - **Desligar um default seguro é um atributo com nome** (`encryption = { enabled = false }`), nunca um `null`, que poderia vir de um descuido.
 - **Os atributos de um objeto são descritos na `description` da variável**, um por item de lista. É o que a Wiki mostra.
@@ -73,7 +73,7 @@ Uma opção pode ficar fora do apply real por quatro motivos, e só por eles:
 - **Tempo**: estoura o orçamento do [ADR-0001](adr/0001-real-apply-only-in-ci.md).
 - **Custo**: exige um recurso caro.
 - **Fronteira de segurança**: o papel de teste a nega de propósito, ou ela iniciaria um contêiner, que os testes nunca rodam.
-- **Exclusão**: não combina com outra que o `complete` usa, nem cabe no `basic`.
+- **Exclusão**: não combina com outra que o `complete` usa, nem cabe no `basic`. Se as variantes não cabem numa chamada só, o `complete` chama o módulo uma segunda vez antes de usar este motivo.
 
 Toda opção nessa condição tem teste unitário, com o motivo num comentário acima dele. O registro fica só ali: nada disso aparece no comentário de abertura, nas descrições de variáveis nem na Wiki. Tudo isso é conferido por revisão.
 
@@ -88,11 +88,12 @@ Ela entrega três variáveis pelo ambiente:
 | Variável | Valor | Quem a usa |
 | --- | --- | --- |
 | `AWS_REGION` | a região dos testes | o provider, que a lê sozinho |
-| `TF_VAR_name_prefix` | `tfbox-test-<número da execução>-<tentativa>-<módulo>-` | todo exemplo, no nome de todo recurso |
+| `TF_VAR_name_prefix` | `tfbox-test-<número da execução>-<tentativa>-<sigla>-` | todo exemplo, no nome de todo recurso |
 | `TF_VAR_permissions_boundary_arn` | o ARN do permissions boundary | só o exemplo que cria role, com `default = null` |
 
 - **O exemplo declara só as variáveis que usa.** O Terraform ignora as outras. Que a região não aparece no exemplo é cobrado por `check:standard`.
-- **Sobram 29 caracteres para o nome** depois do prefixo, numa execução de número com cinco dígitos, com menos de dez tentativas, e contando os sufixos do módulo (`-trigger`, `-dlq.fifo`). É a folga da função, da role e da regra do EventBridge em `lambda-function`, que a AWS limita a 64. A role tem 36 em `iam-role`, e a fila tem 51 em `sqs-queue`.
+- **A sigla são as iniciais das palavras do nome do diretório do módulo**: `es` para `ecs-service`, `sq` para `sqs-queue`. O nome inteiro não deixaria espaço nos nomes que a AWS limita a 32 caracteres. `check:module-codes` recusa dois módulos com a mesma sigla, porque todos são aplicados ao mesmo tempo. A saída de uma colisão é decisão do mantenedor.
+- **O prefixo tem 22 caracteres**, numa execução de número com cinco dígitos, com menos de dez tentativas e com a sigla de duas letras. Sobram 42 num nome de 64, como o da função, o da role e o da regra do EventBridge, e 10 num de 32, como o do load balancer e o do target group. O que o módulo acrescenta ao nome, como `-trigger`, sai dessa sobra.
 - **O segundo `plan` é o de uma máquina limpa**: tem o state, mas nada do que o `apply` gravou no diretório do módulo, no do exemplo ou no temporário (`TMPDIR`). Um módulo que constrói um artefato local passa por ele se o `plan` não depende de o artefato existir.
 
 O que o papel de teste permite está em [`aws-test-role.md`](aws-test-role.md#regras-para-exemplos-e-testes).
@@ -119,3 +120,5 @@ Os testes rodam com as versões exatas de `tests/providers/versions.tf`, e um pr
 ```bash
 mise exec -- env -u TF_CLI_CONFIG_FILE terraform -chdir=tests/providers providers lock -platform=linux_amd64
 ```
+
+O `tls` está na lista só para os exemplos, que geram com ele um certificado autoassinado na própria execução, sem domínio. Nenhum módulo o usa.

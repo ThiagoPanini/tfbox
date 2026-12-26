@@ -42,3 +42,23 @@ output "image" {
   description = "Reference of the image the container runs."
   value       = local.image
 }
+
+output "target_group_arn" {
+  description = "ARN of the target group created for the service, or null when there is none."
+  value       = one(aws_lb_target_group.this[*].arn)
+}
+
+output "target_group_arn_suffix" {
+  description = "The part of the ARN of the created target group that its CloudWatch metrics have in the `TargetGroup` dimension, or null when there is none."
+  value       = one(aws_lb_target_group.this[*].arn_suffix)
+}
+
+output "listener_rule_arn" {
+  description = "ARN of the listener rule created for the service, or null when there is none."
+  value       = one(aws_lb_listener_rule.this[*].arn)
+}
+
+output "listener_arn" {
+  description = "ARN of the listener created for the service in a Network Load Balancer, or null when there is none."
+  value       = one(aws_lb_listener.this[*].arn)
+}

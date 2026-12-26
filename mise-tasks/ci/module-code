@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+#MISE description="Print the code of a module in the prefix of the real apply"
+#MISE hide=true
+#USAGE arg "<module>"
+#
+# The initials of the words of its directory: sq for sqs-queue. Some AWS names have
+# only 32 characters, and the name of the module would leave no room for them.
+set -euo pipefail
+
+module=${1:?module directory, such as modules/aws/sqs-queue}
+
+sed -E 's/([^-])[^-]*-?/\1/g' <<<"${module##*/}"
