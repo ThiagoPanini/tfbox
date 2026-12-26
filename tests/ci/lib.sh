@@ -4,10 +4,9 @@
 set -euo pipefail
 
 root=$PWD
-# The sections run side by side, each one in its own directory.
-work=$root/.cache/ci-test/${0##*/}
-rm -rf "$work"
-mkdir -p "$work"
+# Out of the repository, where an editor would read every copy of a module.
+work=$(mktemp -d)
+trap 'if [[ $? -eq 0 ]]; then rm -rf "$work"; else echo "the throwaway repositories are in $work" >&2; fi' EXIT
 
 # A hook of Git, or the --exec of a rebase, points these at the real repository,
 # and the throwaway ones would be written over it.
