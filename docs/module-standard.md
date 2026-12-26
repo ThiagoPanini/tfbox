@@ -32,7 +32,7 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
    O bloco `provider` é cobrado por `check:standard`; o resto, por revisão.
 
 5. **Seguro por padrão.** Criptografia ligada, retenção finita, acesso mínimo. Quem precisa do contrário desliga de forma explícita, por uma variável.
-   Severidade alta ou crítica é cobrada por `check:security`, no módulo e com os valores de cada exemplo; o resto, por revisão. O Trivy não acusa nada quando o argumento que ele examina vale `null`, então o teste unitário também confere cada default seguro. Ele também não lê política que vem de `file()` ou `templatefile()`, nem acusa `Action: "*"` em `Resource: "*"`: essas são conferidas por revisão. Exceções seguem a [forma abaixo](#exceções).
+   Severidade alta ou crítica é cobrada por `check:security`, no módulo e com os valores de cada exemplo; o resto, por revisão. Quando o argumento vale `null`, o comportamento do Trivy varia por check: uns acusam, outros não. E ele não examina um recurso ligado a outro que vem de fora do módulo, como um listener num load balancer recebido por ARN. Por isso o teste unitário confere cada default seguro, com ou sem um check do Trivy para ele. O Trivy também não lê política que vem de `file()` ou `templatefile()`, nem acusa `Action: "*"` em `Resource: "*"`: essas são conferidas por revisão. Exceções seguem a [forma abaixo](#exceções), e a que fica acima de um bloco `module` vale só para aquela chamada.
 
 6. **Sub-recurso opcional é um objeto.** Uma única variável do tipo `object`, que vale `null` quando o sub-recurso está desligado. Não há booleano `create_*` com uma família de variáveis prefixadas.
    Cobrado por revisão.
@@ -73,7 +73,7 @@ Uma opção pode ficar fora do apply real por quatro motivos, e só por eles:
 - **Tempo**: estoura o orçamento do [ADR-0001](adr/0001-real-apply-only-in-ci.md).
 - **Custo**: exige um recurso caro.
 - **Fronteira de segurança**: o papel de teste a nega de propósito, ou ela iniciaria um contêiner, que os testes nunca rodam.
-- **Exclusão**: não combina com outra que o `complete` usa, nem cabe no `basic`.
+- **Exclusão**: não combina com outra que o `complete` usa, nem cabe no `basic`. Se as variantes não cabem numa chamada só, o `complete` chama o módulo uma segunda vez antes de usar este motivo.
 
 Toda opção nessa condição tem teste unitário, com o motivo num comentário acima dele. O registro fica só ali: nada disso aparece no comentário de abertura, nas descrições de variáveis nem na Wiki. Tudo isso é conferido por revisão.
 
