@@ -1,6 +1,6 @@
 /**
- * Creates a DynamoDB table and, optionally, its global indexes, its stream and its access
- * policy.
+ * Creates a DynamoDB table and, optionally, its global indexes, its stream, its access
+ * policy and the diagnosis of its throttling.
  *
  * The table is protected by default. AWS refuses to delete it, and a continuous backup
  * restores it, as a new table, to any second of the last 35 days. AWS charges for the

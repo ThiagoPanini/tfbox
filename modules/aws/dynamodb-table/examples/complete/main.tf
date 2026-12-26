@@ -51,6 +51,8 @@ module "table" {
     json = data.aws_iam_policy_document.no_scan.json
   }
 
+  contributor_insights = {}
+
   tags = {
     example = "complete"
   }

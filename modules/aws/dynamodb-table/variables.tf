@@ -418,6 +418,31 @@ variable "access_policy" {
   }
 }
 
+variable "contributor_insights" {
+  description = <<-EOT
+    Diagnosis of the throttling, with CloudWatch Contributor Insights: it shows which keys of the table, and of each global index, have the most refused requests. Null, the default, leaves it off, because it has a fixed charge. `{}` turns it on.
+
+    - `mode`: `THROTTLED_KEYS` shows the keys with the most throttled requests. `ACCESSED_AND_THROTTLED_KEYS` also shows the keys with the most reads and writes. Changing it deletes the rules and creates them again, so the history starts over. Defaults to `THROTTLED_KEYS`.
+
+    CloudWatch charges a fixed price per month for each rule, and also for the requests that the rules count. With `THROTTLED_KEYS`, the table and each index create one rule each, or two when they have a sort key. With `ACCESSED_AND_THROTTLED_KEYS`, they create two rules each, or four when they have a sort key.
+
+    Neither mode shows a write that is throttled because an index lacks write capacity: AWS does not measure it.
+
+    CloudWatch shows the values of the keys in plain text, and does not encrypt them with the key in `encryption`.
+
+    AWS creates the service-linked role `AWSServiceRoleForDynamoDBCloudWatchContributorInsights` the first time that an account uses this. Whoever applies needs `iam:CreateServiceLinkedRole`, unless the role already exists. With a KMS key of yours in `encryption`, they also need `kms:Decrypt` on it.
+  EOT
+  type = object({
+    mode = optional(string, "THROTTLED_KEYS")
+  })
+  default = null
+
+  validation {
+    condition     = var.contributor_insights == null ? true : contains(["THROTTLED_KEYS", "ACCESSED_AND_THROTTLED_KEYS"], var.contributor_insights.mode)
+    error_message = "contributor_insights.mode must be \"THROTTLED_KEYS\" or \"ACCESSED_AND_THROTTLED_KEYS\"."
+  }
+}
+
 variable "tags" {
   description = "Tags of the table."
   type        = map(string)
