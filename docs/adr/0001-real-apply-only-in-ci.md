@@ -22,6 +22,8 @@ Em três medições, em 2026-12-24, o estágio levou de 2min16s a 3min06s com os
 
 Critério de abandono: o apply real sai da CI se o estágio passar de 3 minutos num push que altera um só módulo. O outro critério era não ter achado nenhum defeito com os seis módulos prontos, e ele achou um: na região de teste, a AWS recusou a política de proteção de dados do tópico SNS, que passava em todos os checks locais.
 
+O limite sobe para 6 minutos num push que altera só o `load-balancer` ou só o `ecs-service`. Os exemplos dos dois criam load balancers, e a AWS leva de 2min19s a 2min54s para criar um, segundo nove logs públicos.
+
 ## Consequências
 
 - Que o `terraform destroy` funciona não é provado: um módulo que a AWS cria e o Terraform não consegue destruir passa.
