@@ -27,7 +27,8 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
 2. **Documentação no código.** O `main.tf` abre com um único comentário `/** ... */`, que diz o que o módulo cria, as decisões de desenho e as ressalvas. Ele vira a introdução do módulo na Wiki, no meio da página, então não começa com título (`# ...`). Fora dele só há comentários `#`, e nenhum arquivo tem cabeçalho.
    Cobrado por `check:standard`; o conteúdo, por revisão.
 
-3. **Um recurso principal.** O módulo leva o nome do recurso principal e cria tudo o que é preciso para entregá-lo. Composição de vários recursos principais não pertence a este repositório.
+3. **Um recurso principal.** O módulo cria um recurso principal e tudo o que é preciso para entregá-lo. O que nasce e some com ele é opção do módulo dele. O que tem dono ou ciclo de vida próprio é outro módulo, mesmo que seja do mesmo serviço da AWS. Composição de vários recursos principais não pertence a este repositório.
+   O nome do módulo diz o que uma chamada entrega, com o serviço na frente quando o nome sozinho não o identifica: `sqs-queue` e `route53-zone`, mas `load-balancer` e `api-gateway`. O serviço sozinho, como `sqs` ou `route53`, não diz o que a chamada cria.
    Cobrado por revisão.
 
 4. **Uma instância por chamada.** Quem quer várias usa `for_each` no bloco `module`. O módulo não recebe lista de instâncias nem configura provider, o que impediria o `for_each`.
