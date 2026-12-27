@@ -2,7 +2,7 @@
 
 The simulated provider of the unit tests plans everything as new. When one of these cases turns red
 after a new version of the provider, see whether the module still needs what it guards. The last ones
-are about documents that are only known at the apply, which a unit test cannot pass to the module.
+are about values that are only known at the apply, which a unit test cannot pass to the module.
 
 The name of a case is the name of its bucket, so it has hyphens and no underscores.
 """
@@ -36,22 +36,37 @@ REQUIRE_TLS = {
 }
 
 
-def rule(name, days=0, marker=False, noncurrent=0, abort=0):
-    """A lifecycle rule for the whole bucket, as the provider reads it."""
+def condition(**given):
+    """The filter of a rule with a single condition, or with none, as the provider reads it."""
+    nothing = {"and": [], "object_size_greater_than": None, "object_size_less_than": None, "prefix": None, "tag": []}
+    return nothing | (given or {"prefix": ""})
+
+
+def conditions(**given):
+    """The filter of a rule with two conditions or more, where what is not given is a zero."""
+    nothing = {"object_size_greater_than": 0, "object_size_less_than": 0, "prefix": "", "tags": None}
+    return condition(**{"and": [nothing | given]})
+
+
+def rule(name, days=0, marker=False, noncurrent=0, abort=0, only=None, transitions=(), noncurrent_transitions=()):
+    """A lifecycle rule as the provider reads it, for the whole bucket if it has no filter of its own."""
     return {
         "id": name,
         "status": "Enabled",
         "prefix": "",
-        "filter": [
-            {"and": [], "object_size_greater_than": None, "object_size_less_than": None, "prefix": "", "tag": []}
-        ],
+        "filter": [only or condition()],
         "expiration": [{"date": None, "days": days, "expired_object_delete_marker": marker}] if days or marker else [],
         "noncurrent_version_expiration": (
             [{"newer_noncurrent_versions": None, "noncurrent_days": noncurrent}] if noncurrent else []
         ),
-        "noncurrent_version_transition": [],
+        "noncurrent_version_transition": [
+            {"newer_noncurrent_versions": None, "noncurrent_days": days, "storage_class": storage_class}
+            for storage_class, days in noncurrent_transitions
+        ],
         "abort_incomplete_multipart_upload": [{"days_after_initiation": abort}] if abort else [],
-        "transition": [],
+        "transition": [
+            {"date": None, "days": days, "storage_class": storage_class} for storage_class, days in transitions
+        ],
     }
 
 
@@ -137,6 +152,44 @@ def bucket(key="", rules=(DEFAULTS,), locked=False):
     return state
 
 
+# One rule for each form of the filter.
+RULES = """
+lifecycle_rules = {
+  all     = { all_objects = true, noncurrent_versions = { transitions = { GLACIER_IR = 5 }, expire_after_days = 10 } }
+  larger  = { larger_than_bytes = 1048576, transitions = { INTELLIGENT_TIERING = 0 } }
+  mixed   = { prefix = "backups/", tags = { team = "photos" }, transitions = { GLACIER_IR = 0, DEEP_ARCHIVE = 180 } }
+  prefix  = { prefix = "logs/", expire_after_days = 90 }
+  sizes   = { larger_than_bytes = 10, smaller_than_bytes = 100, expire_after_days = 30 }
+  smaller = { smaller_than_bytes = 1024, expire_after_days = 30 }
+  tag     = { tags = { keep = "week" }, expire_after_days = 7 }
+  tags    = { tags = { keep = "week", team = "photos" }, expire_after_days = 7 }
+}
+"""
+RULES_OF_THE_BUCKET = (
+    DEFAULTS,
+    rule("all", noncurrent=10, noncurrent_transitions=[("GLACIER_IR", 5)]),
+    rule("larger", only=condition(object_size_greater_than=1048576), transitions=[("INTELLIGENT_TIERING", 0)]),
+    rule(
+        "mixed",
+        only=conditions(prefix="backups/", tags={"team": "photos"}),
+        transitions=[("GLACIER_IR", 0), ("DEEP_ARCHIVE", 180)],
+    ),
+    rule("prefix", days=90, only=condition(prefix="logs/")),
+    rule("sizes", days=30, only=conditions(object_size_greater_than=10, object_size_less_than=100)),
+    rule("smaller", days=30, only=condition(object_size_less_than=1024)),
+    rule("tag", days=7, only=condition(tag=[{"key": "keep", "value": "week"}])),
+    rule("tags", days=7, only=conditions(tags={"keep": "week", "team": "photos"})),
+)
+
+
+def rules(**given):
+    """The argument lifecycle_rules, with a rule whose prefix is only known at the apply, beside the ones
+    given in HCL."""
+    unknown = '{ prefix = "${module.CASE.bucket_regional_domain_name}/", tags = { a = "b" }, expire_after_days = 1 }'
+    body = "\n".join(f"{key} = {value}" for key, value in ({"a_unknown": unknown} | given).items())
+    return f"lifecycle_rules = {{\n{body}\n}}"
+
+
 def documents(**given):
     """The argument access_policies, with a document that cites the domain of the bucket, which nothing
     tells before the apply, beside the ones given in HCL."""
@@ -159,6 +212,8 @@ CASES = {
     "lock-unchanged": case(NAME + "object_lock = { days = 30 }", bucket(locked=True)),
     "lock-no-longer-asked-for": case(NAME, bucket(locked=True), {LOCK: "delete"}),
     "lock-turned-on-later": case(NAME + "object_lock = { days = 30 }", bucket(), {LOCK: "create"}),
+    "every-form-of-filter-unchanged": case(NAME + RULES, bucket(rules=RULES_OF_THE_BUCKET)),
+    "prefix-known-only-at-the-apply": case(NAME + rules(), changes=dict.fromkeys(ALL, "create")),
     "document-known-only-at-the-apply": case(NAME + documents(), changes=dict.fromkeys(ALL, "create")),
     # The document that is not known yet does not hide the mistakes of the others. Their mistakes come
     # from the name of the bucket, which validate does not know: one that it already sees would stop it
@@ -170,6 +225,10 @@ CASES = {
             two='{ json = jsonencode({ Statement = [{ Sid = module.CASE.name }] }) }',
         ),
         refused="must not repeat a Sid",
+    ),
+    "wrong-rule-beside-a-prefix-known-only-at-the-apply": case(
+        NAME + rules(other='{ prefix = "a/", expire_after_days = length(module.CASE.name) - 100 }'),
+        refused="must be whole numbers of days, from 1",
     ),
     "wrong-document-beside-one-known-only-at-the-apply": case(
         NAME + documents(other="{ json = jsonencode({ Statements = module.CASE.name }) }"),

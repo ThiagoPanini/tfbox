@@ -1,3 +1,15 @@
+locals {
+  # From the warmest to the coldest, with the days that an object must stay in each one before the next.
+  storage_classes = [
+    { name = "STANDARD_IA", days = 30 },
+    { name = "INTELLIGENT_TIERING", days = 1 },
+    { name = "ONEZONE_IA", days = 30 },
+    { name = "GLACIER_IR", days = 90 },
+    { name = "GLACIER", days = 90 },
+    { name = "DEEP_ARCHIVE", days = 0 },
+  ]
+}
+
 variable "name" {
   description = <<-EOT
     Full name of the bucket, from 3 to 63 lowercase letters, digits, hyphens and dots, which no other AWS account may be using. Changing it creates another bucket and deletes this one, which AWS refuses while it has objects.
@@ -84,6 +96,162 @@ variable "incomplete_upload_retention_days" {
   validation {
     condition     = var.incomplete_upload_retention_days >= 0 && floor(var.incomplete_upload_retention_days) == var.incomplete_upload_retention_days
     error_message = "incomplete_upload_retention_days must be a whole number of days, or 0 to keep the parts forever."
+  }
+}
+
+variable "lifecycle_rules" {
+  description = <<-EOT
+    Lifecycle rules, which delete objects or move them to a cheaper storage class. They are also for what is already in the bucket. The key is the ID of the rule, and `defaults` is taken by the one of the module. Each change of the rules takes about a minute to apply.
+
+    Every rule says which objects it takes: at least one of `prefix`, `tags`, `larger_than_bytes` and `smaller_than_bytes`, where an object must meet all that are given, or `all_objects = true` alone.
+
+    - `enabled`: set to false to stop the rule without deleting it from the code.
+    - `all_objects`: true for a rule that takes every object of the bucket.
+    - `prefix`: start of the object keys, such as `logs/`.
+    - `tags`: tags that the object must have.
+    - `larger_than_bytes` and `smaller_than_bytes`: exclusive limits of the object size. S3 moves no object smaller than 128 KB to another class, unless the rule has one of them, or two conditions or more: the provider then writes a limit of 0 bytes, which also leaves the empty objects out of the rule. Where there are many small objects, give `larger_than_bytes`, because S3 charges for each one it moves.
+    - `expire_after_days`: days after the upload when the object is deleted, from 1. With versioning, it becomes an old version, and leaves the bucket when those expire.
+    - `transitions`: storage class => days after the upload when the object moves to it, from 0. The classes, from the warmest to the coldest, are `STANDARD_IA`, `INTELLIGENT_TIERING`, `ONEZONE_IA`, `GLACIER_IR`, `GLACIER` and `DEEP_ARCHIVE`. An object only moves to a colder one, 30 days after `STANDARD_IA` or `ONEZONE_IA` and 90 after `GLACIER_IR` or `GLACIER`, and never from `ONEZONE_IA` to `GLACIER_IR`. `{ INTELLIGENT_TIERING = 0 }` works as the default class of the objects.
+    - `noncurrent_versions`: what to do with the old versions, counting from the day they are deleted or overwritten.
+      - `expire_after_days`: days after which they are deleted, from 1.
+      - `keep_newest`: how many of the newest ones to keep of each object, from 1 to 100, no matter their age. It needs `expire_after_days`.
+      - `transitions`: storage class => days, from 1, with the same classes and order.
+
+    Between two rules for the same version, S3 follows the shorter one. To keep some versions for longer than `versioning.noncurrent_retention_days`, set it to 0 and write one rule for each part of the bucket.
+  EOT
+  type = map(object({
+    enabled            = optional(bool, true)
+    all_objects        = optional(bool, false)
+    prefix             = optional(string)
+    tags               = optional(map(string), {})
+    larger_than_bytes  = optional(number)
+    smaller_than_bytes = optional(number)
+    expire_after_days  = optional(number)
+    transitions        = optional(map(number), {})
+    noncurrent_versions = optional(object({
+      expire_after_days = optional(number)
+      keep_newest       = optional(number)
+      transitions       = optional(map(number), {})
+    }), {})
+  }))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = !contains(keys(var.lifecycle_rules), "defaults")
+    error_message = "lifecycle_rules must not have the name \"defaults\", which is the one of the rule of the module."
+  }
+
+  # Terraform drops in silence an attribute that the type does not have. Without this, a rule with
+  # "prefx" would delete the whole bucket.
+  validation {
+    condition = !anytrue([
+      for rule in var.lifecycle_rules :
+      rule.prefix == "" || rule.all_objects == (rule.prefix != null || length(rule.tags) > 0 || rule.larger_than_bytes != null || rule.smaller_than_bytes != null)
+    ])
+    error_message = "lifecycle_rules[*] must say which objects it takes: at least one of prefix, which cannot be empty, tags, larger_than_bytes and smaller_than_bytes, or all_objects = true alone. Check the names of the attributes: Terraform ignores one that does not exist."
+  }
+
+  validation {
+    condition = !anytrue([
+      for rule in var.lifecycle_rules :
+      rule.expire_after_days == null && length(rule.transitions) == 0 && rule.noncurrent_versions.expire_after_days == null && length(rule.noncurrent_versions.transitions) == 0
+    ])
+    error_message = "lifecycle_rules[*] must have at least one of expire_after_days, transitions, noncurrent_versions.expire_after_days and noncurrent_versions.transitions. Check the names of the attributes: Terraform ignores one that does not exist."
+  }
+
+  validation {
+    condition = !anytrue([
+      for rule in var.lifecycle_rules : anytrue([
+        for days in [rule.expire_after_days, rule.noncurrent_versions.expire_after_days] : days == null ? false : days < 1 || floor(days) != days
+      ])
+    ])
+    error_message = "lifecycle_rules[*].expire_after_days and noncurrent_versions.expire_after_days must be whole numbers of days, from 1."
+  }
+
+  validation {
+    condition = !anytrue([
+      for rule in var.lifecycle_rules : anytrue([
+        for class in concat(keys(rule.transitions), keys(rule.noncurrent_versions.transitions)) : !contains(local.storage_classes[*].name, class)
+      ])
+    ])
+    error_message = "lifecycle_rules[*].transitions and noncurrent_versions.transitions must have as keys \"STANDARD_IA\", \"INTELLIGENT_TIERING\", \"ONEZONE_IA\", \"GLACIER_IR\", \"GLACIER\" or \"DEEP_ARCHIVE\"."
+  }
+
+  validation {
+    condition = !anytrue([
+      for rule in var.lifecycle_rules : anytrue(concat(
+        [for days in values(rule.transitions) : days == null ? true : days < 0 || floor(days) != days],
+        [for days in values(rule.noncurrent_versions.transitions) : days == null ? true : days < 1 || floor(days) != days],
+      ))
+    ])
+    error_message = "lifecycle_rules[*].transitions must have whole numbers of days, from 0, and noncurrent_versions.transitions, from 1."
+  }
+
+  validation {
+    condition = !anytrue([
+      for rule in var.lifecycle_rules : anytrue([
+        for transitions in [rule.transitions, rule.noncurrent_versions.transitions] : anytrue([
+          for position, warm in local.storage_classes : anytrue([
+            for cold in slice(local.storage_classes, position + 1, length(local.storage_classes)) :
+            try(transitions[cold.name] < transitions[warm.name] + warm.days, false)
+          ])
+        ])
+      ])
+    ])
+    error_message = "lifecycle_rules[*].transitions and noncurrent_versions.transitions must go to a colder class on a later day: at least 30 days after \"STANDARD_IA\" or \"ONEZONE_IA\", and 90 after \"GLACIER_IR\" or \"GLACIER\"."
+  }
+
+  validation {
+    condition = !anytrue([
+      for rule in var.lifecycle_rules : anytrue([
+        for transitions in [rule.transitions, rule.noncurrent_versions.transitions] : length(setintersection(keys(transitions), ["ONEZONE_IA", "GLACIER_IR"])) == 2
+      ])
+    ])
+    error_message = "lifecycle_rules[*].transitions and noncurrent_versions.transitions must not have both \"ONEZONE_IA\" and \"GLACIER_IR\": S3 does not move objects from the first to the second."
+  }
+
+  validation {
+    condition = !anytrue([
+      for rule in var.lifecycle_rules : anytrue(concat(
+        [for days in values(rule.transitions) : try(rule.expire_after_days <= days, false)],
+        [for days in values(rule.noncurrent_versions.transitions) : try(rule.noncurrent_versions.expire_after_days <= days, false)],
+      ))
+    ])
+    error_message = "lifecycle_rules[*].expire_after_days must be later than the last of transitions, and noncurrent_versions.expire_after_days, later than the last of noncurrent_versions.transitions."
+  }
+
+  validation {
+    condition = !anytrue([
+      for rule in var.lifecycle_rules : rule.noncurrent_versions.keep_newest == null ? false : (
+        rule.noncurrent_versions.expire_after_days == null ||
+        rule.noncurrent_versions.keep_newest < 1 || rule.noncurrent_versions.keep_newest > 100 ||
+        floor(rule.noncurrent_versions.keep_newest) != rule.noncurrent_versions.keep_newest
+      )
+    ])
+    error_message = "lifecycle_rules[*].noncurrent_versions.keep_newest must be a whole number from 1 to 100, and needs noncurrent_versions.expire_after_days."
+  }
+
+  validation {
+    condition = !anytrue([
+      for rule in var.lifecycle_rules : anytrue([
+        try(rule.larger_than_bytes < 0 || floor(rule.larger_than_bytes) != rule.larger_than_bytes, false),
+        try(rule.smaller_than_bytes < 1 || floor(rule.smaller_than_bytes) != rule.smaller_than_bytes, false),
+        try(rule.smaller_than_bytes <= rule.larger_than_bytes, false),
+      ])
+    ])
+    error_message = "lifecycle_rules[*].larger_than_bytes must be a whole number from 0, and smaller_than_bytes, one from 1 that is greater than larger_than_bytes."
+  }
+
+  # The rule of the module would delete those versions first, with versioning off too. A rule that is off deletes nothing.
+  validation {
+    condition = var.versioning.noncurrent_retention_days == 0 ? true : !anytrue([
+      for rule in var.lifecycle_rules : rule.enabled && anytrue(concat(
+        [rule.noncurrent_versions.keep_newest != null, try(rule.noncurrent_versions.expire_after_days > var.versioning.noncurrent_retention_days, false)],
+        [for days in values(rule.noncurrent_versions.transitions) : try(days >= var.versioning.noncurrent_retention_days, false)],
+      ))
+    ])
+    error_message = "lifecycle_rules[*].noncurrent_versions must not keep versions for longer than versioning.noncurrent_retention_days, which deletes them first: no expire_after_days above it, no keep_newest and no transition on that day or later. To keep them, set versioning.noncurrent_retention_days to 0 and write one rule for each part of the bucket."
   }
 }
 

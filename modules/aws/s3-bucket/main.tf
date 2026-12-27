@@ -12,7 +12,9 @@
  * 35 days, with the delete markers that have no version left behind them, and those parts after 7.
  * Where objects change often, such as in a site published many times a day, a shorter
  * `versioning.noncurrent_retention_days` keeps the bill down. In a bucket that only takes logs, turn
- * versioning off.
+ * versioning off. `lifecycle_rules` adds the rules of the caller, which delete objects or move them to a
+ * cheaper storage class. Each one has to say which objects it takes, and what AWS would refuse in
+ * its classes and days already stops the plan.
  *
  * A bucket and what uses it often name each other. `name`, `arn` and `bucket_regional_domain_name`
  * are known before the policy of the bucket is written, so a distribution can take them while the

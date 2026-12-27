@@ -21,6 +21,57 @@ module "complete" {
   }
   incomplete_upload_retention_days = 3
 
+  lifecycle_rules = {
+    archive = {
+      prefix            = "backups/"
+      tags              = { period = "month", team = "photos" }
+      larger_than_bytes = 131072
+      transitions       = { STANDARD_IA = 0, GLACIER_IR = 30, DEEP_ARCHIVE = 180 }
+      expire_after_days = 730
+    }
+
+    exports = {
+      prefix            = "exports/"
+      expire_after_days = 30
+    }
+
+    large = {
+      larger_than_bytes = 10737418240
+      expire_after_days = 180
+    }
+
+    old-versions = {
+      all_objects = true
+      noncurrent_versions = {
+        transitions       = { ONEZONE_IA = 1, GLACIER = 31 }
+        expire_after_days = 60
+      }
+    }
+
+    previews = {
+      tags              = { kind = "preview", state = "draft" }
+      expire_after_days = 30
+    }
+
+    small = {
+      smaller_than_bytes = 1024
+      expire_after_days  = 365
+    }
+
+    videos = {
+      larger_than_bytes  = 1048576
+      smaller_than_bytes = 1073741824
+      expire_after_days  = 365
+    }
+
+    # Kept in the code, and off for now.
+    weekly = {
+      enabled           = false
+      tags              = { keep = "week" }
+      expire_after_days = 7
+    }
+  }
+
   access_policies = {
     # From a file that serves any bucket. The ones of a single bucket can go straight in the attribute file.
     old_links = { json = templatefile("${path.module}/policies/old-links.json", { bucket_arn = module.complete.arn }) }
@@ -96,6 +147,10 @@ module "logs" {
       "s3_server_access",
     ]
   }
+
+  lifecycle_rules = {
+    expire = { all_objects = true, expire_after_days = 90 }
+  }
 }
 
 # Takes the copies. Its name is an ordinary one, which any account could have taken first.
@@ -103,6 +158,21 @@ module "replica" {
   source = "../../"
 
   name = "${var.name_prefix}replica"
+
+  # Forever for the rule of the module, because the one below keeps some versions for longer.
+  versioning = { noncurrent_retention_days = 0 }
+
+  lifecycle_rules = {
+    # From the first day, S3 finds the cheapest class for each object.
+    tiering = {
+      all_objects = true
+      transitions = { INTELLIGENT_TIERING = 0 }
+      noncurrent_versions = {
+        expire_after_days = 60
+        keep_newest       = 5
+      }
+    }
+  }
 }
 
 # Not even who can delete its objects deletes one before its time.
@@ -111,135 +181,7 @@ module "locked" {
 
   name = "${var.name_prefix}locked-${local.account_suffix}"
 
-  # Its rules are the ones of aws_s3_bucket_lifecycle_configuration.locked, and a bucket has only one
-  # configuration of them.
-  versioning                       = { noncurrent_retention_days = 0 }
-  incomplete_upload_retention_days = 0
-
   object_lock = { days = 1 }
-}
-
-# The lifecycle rules, one for each form of the filter.
-
-resource "aws_s3_bucket_lifecycle_configuration" "locked" {
-  bucket = module.locked.ready.name
-
-  rule {
-    id     = "every-object"
-    status = "Enabled"
-
-    filter {}
-
-    noncurrent_version_expiration {
-      noncurrent_days           = 60
-      newer_noncurrent_versions = 5
-    }
-
-    noncurrent_version_transition {
-      noncurrent_days = 30
-      storage_class   = "GLACIER_IR"
-    }
-  }
-
-  rule {
-    id     = "prefix"
-    status = "Enabled"
-
-    filter {
-      prefix = "exports/"
-    }
-
-    expiration {
-      days = 30
-    }
-  }
-
-  rule {
-    id     = "tag"
-    status = "Disabled"
-
-    filter {
-      tag {
-        key   = "keep"
-        value = "week"
-      }
-    }
-
-    expiration {
-      days = 7
-    }
-  }
-
-  rule {
-    id     = "larger"
-    status = "Enabled"
-
-    filter {
-      object_size_greater_than = 1048576
-    }
-
-    transition {
-      days          = 0
-      storage_class = "INTELLIGENT_TIERING"
-    }
-  }
-
-  rule {
-    id     = "smaller"
-    status = "Enabled"
-
-    filter {
-      object_size_less_than = 1024
-    }
-
-    expiration {
-      days = 365
-    }
-  }
-
-  rule {
-    id     = "prefix-and-tags"
-    status = "Enabled"
-
-    filter {
-      and {
-        prefix = "backups/"
-        tags   = { period = "month", team = "photos" }
-      }
-    }
-
-    transition {
-      days          = 30
-      storage_class = "GLACIER_IR"
-    }
-
-    transition {
-      days          = 180
-      storage_class = "DEEP_ARCHIVE"
-    }
-
-    expiration {
-      days = 730
-    }
-  }
-
-  rule {
-    id     = "prefix-and-sizes"
-    status = "Enabled"
-
-    filter {
-      and {
-        prefix                   = "videos/"
-        object_size_greater_than = 1048576
-        object_size_less_than    = 1073741824
-      }
-    }
-
-    transition {
-      days          = 0
-      storage_class = "STANDARD_IA"
-    }
-  }
 }
 
 # What S3 needs to copy the objects.
