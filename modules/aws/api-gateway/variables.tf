@@ -662,6 +662,8 @@ variable "cors" {
 
     A `$default` route takes the preflight too, and refuses it when it is not public: then `routes` must have `OPTIONS /{proxy+}` with `authorization = "public"`, on any integration.
 
+    A route of `ANY` matches `OPTIONS` too, so one that is not public may refuse the preflight of its path: then add a public `OPTIONS` route of the same path, on any integration, such as `OPTIONS /orders/{proxy+}` for `ANY /orders/{proxy+}`.
+
     - `allow_origins`: origins of the pages, such as `https://shop.example.com`, or `*` for any.
     - `allow_methods`: methods the pages may use, or `*`. Defaults to none.
     - `allow_headers`: headers the pages may send, or `*`. Defaults to none.
