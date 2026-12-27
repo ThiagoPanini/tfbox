@@ -216,6 +216,14 @@ def check_region():
             report(name, "must not set the region, which comes from the environment (rule 1)")
 
 
+def check_locks():
+    """An object locked in the COMPLIANCE mode holds its bucket in the account until the date, and
+    not even the root user deletes it. IAM cannot refuse this mode in the default of a bucket."""
+    for name, text in texts.items():
+        if name.startswith("examples/") and re.search(r"\bCOMPLIANCE\b", without_comments(text)):
+            report(name, "must not use the COMPLIANCE mode of Object Lock, which nobody undoes: use GOVERNANCE (rule 1)")
+
+
 def check_exceptions():
     for name, path in files.items():
         if TOOL_FILES.fullmatch(path.name):
@@ -239,6 +247,7 @@ check_versions()
 check_unit_tests()
 check_nulls()
 check_region()
+check_locks()
 check_exceptions()
 
 sys.exit("\n".join(problems) or None)
