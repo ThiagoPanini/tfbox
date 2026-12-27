@@ -168,6 +168,25 @@ TAGGED = {
 }
 # The ones of EC2 that are in no VPC, and so never have the key of one.
 OUTSIDE_A_VPC = {"vpc", "elastic-ip", "internet-gateway", "vpc-flow-log"}
+# What EC2 makes of a network, by the command that makes it, and the options that name
+# what a creation or a change is built on.
+MADE = {
+    "create-vpc": "vpc", "create-subnet": "subnet", "create-route-table": "route-table",
+    "create-nat-gateway": "natgateway", "create-vpc-endpoint": "vpc-endpoint",
+}
+BUILT_ON = {
+    "vpc-id": "vpc", "subnet-id": "subnet", "allocation-id": "elastic-ip",
+    "add-subnet-ids": "subnet", "add-route-table-ids": "route-table",
+}
+# The resources of which EC2 tells no VPC in an action, whatever they are in: the
+# service reference of AWS has no ec2:Vpc for them.
+WITHOUT_VPC = {
+    "ec2:CreateNatGateway": {"natgateway"},
+    "ec2:CreateRouteTable": {"route-table"},
+    "ec2:CreateSubnet": {"subnet"},
+    "ec2:CreateVpcEndpoint": {"vpc-endpoint", "subnet", "route-table", "security-group"},
+    "ec2:ModifyVpcEndpoint": {"vpc-endpoint", "route-table"},
+}
 # A security group and a scalable target are their tags. The others have more.
 TAGS_ALONE = {"security_groups", "scalable_targets"}
 # The operations that AWS only authorizes for all the resources, although they name one.
@@ -208,7 +227,7 @@ for argument in arguments:
     else:
         values.append(argument)
 for option in ("service", "service-name"):
-    if option in options:
+    if option in options and "cluster" in options:
         # Its name goes with the one of its cluster.
         options["service"] = [f"{options['cluster'][0]}/{options[option][0]}"]
 targets, before_name = next(((options[name], TARGETS[name]) for name in TARGETS if name in options), ([], ""))
@@ -328,9 +347,9 @@ def vpc_of_subnet(subnet):
     return DEFAULT_VPC if identifier in DEFAULT_SUBNETS else account.get("subnets", {}).get(identifier, {}).get("vpc")
 
 
-def vpc_of(kind, identifier):
-    """The ARN of the VPC of a resource of EC2, none if it is in no VPC. None if the fake cannot tell."""
-    if kind in OUTSIDE_A_VPC:
+def vpc_of(action, kind, identifier):
+    """The ARN of the VPC of a resource of EC2, none if EC2 tells none. None if the fake cannot tell."""
+    if kind in OUTSIDE_A_VPC or kind in WITHOUT_VPC.get(action, ()):
         return []
     if identifier == "new":
         # A creation names the VPC that it is made in.
@@ -364,7 +383,7 @@ def values_of(key, action, resource, part_of):
         certificate = account.get("certificates", {}).get(identifier) if tagged == "certificates" else None
         return [] if certificate is None else [certificate.get("origin", "CUSTOMER_PROVIDED")]
     if name == "ec2:Vpc":
-        return vpc_of(kind, identifier)
+        return vpc_of(action, kind, identifier)
     network = " ".join(options.get("network-configuration", []))
     if name == "ecs:subnet":
         found = re.search(r"subnets=\[([^\]]*)\]", network)
@@ -445,9 +464,19 @@ def authorizations():
     if command == "detach-internet-gateway":
         vpc = ARN.format("ec2", f"vpc/{options['vpc-id'][0]}")
         return [(operation, arn_of(target), None), (operation, vpc, None)]
-    if command in ("create-vpc", "create-subnet"):
-        made = ARN.format("ec2", f"{command.removeprefix('create-')}/new")
-        parents = [ARN.format("ec2", f"vpc/{vpc}") for vpc in options.get("vpc-id", [])]
+    if command == "associate-address":
+        named = [("elastic-ip", "allocation-id"), ("network-interface", "network-interface-id")]
+        return [(operation, ARN.format("ec2", f"{kind}/{options[option][0]}"), None) for kind, option in named]
+    if command in MADE or command == "modify-vpc-endpoint":
+        built_on = [(kind, one) for option, kind in BUILT_ON.items() for one in options.get(option, [])]
+        parents = [ARN.format("ec2", f"{kind}/{one}") for kind, one in built_on]
+        if command == "modify-vpc-endpoint":
+            parents.append(ARN.format("ec2", f"vpc-endpoint/{options['vpc-endpoint-id'][0]}"))
+            return [(operation, parent, None) for parent in parents]
+        # A NAT gateway names its subnet, and is checked against the VPC of it too.
+        if command == "create-nat-gateway":
+            parents.append(ARN.format("ec2", f"vpc/{vpc_of_subnet(options['subnet-id'][0])}"))
+        made = ARN.format("ec2", f"{MADE[command]}/new")
         tagging = [("CreateTags", made, operation)] if request_tags else []
         return [(operation, made, None), *((operation, parent, None) for parent in parents), *tagging]
     if command == "register-scalable-target" and request_tags:
@@ -1239,6 +1268,12 @@ OPERATIONS = {
     "ec2 create-vpc": lambda: {"Vpc": {"VpcId": create_network_part("vpcs")}},
     "ec2 create-subnet": lambda: {"Subnet": {"SubnetId": create_network_part("subnets", vpc=options["vpc-id"][0])}},
     "ec2 create-route": lambda: {"Return": True},
+    "ec2 replace-route": lambda: {"Return": True},
+    "ec2 create-route-table": lambda: create_network_part("route_tables", vpc=options["vpc-id"][0]) and None,
+    "ec2 create-nat-gateway": lambda: create_network_part("nat_gateways", subnet=options["subnet-id"][0]) and None,
+    "ec2 create-vpc-endpoint": lambda: create_network_part("vpc_endpoints", vpc=options["vpc-id"][0]) and None,
+    "ec2 modify-vpc-endpoint": lambda: {"Return": True},
+    "ec2 associate-address": lambda: None,
     "ec2 create-tags": lambda: account["security_groups"][target].update(request_tags),
     "ec2 delete-network-interface": delete_network_interface,
     **{f"ec2 {listed}": describe_parts for listed in EC2_LISTINGS},
