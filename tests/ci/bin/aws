@@ -7,9 +7,10 @@ infra/test-role/template.yaml, or from the one in $FAKE_AWS_TEMPLATE.
 
 Of the conditions, it knows the region, the tags of the request and of the
 resource, the permissions boundary, which every role of the account has, the names
-of the records that a change writes, the VPC of a new zone and that no request is
-one of an AWS service. One that it does not know never opens anything: an Allow with
-it is left out, and a Deny with it applies.
+of the records that a change writes, the VPC of a new zone, the origin of the key of
+a certificate of ACM, and whether a request is one that an AWS service makes for the
+role, as Cloud Map does with the zone of a namespace. One that it does not know never
+opens anything: an Allow with it is left out, and a Deny with it applies.
 
 The keys of the account are the kinds of resource below, where a security group
 and a scalable target go with their tags, a service with how many tasks it wants, a
@@ -20,15 +21,25 @@ each object, where the delete markers start with "marker", a load balancer, as
 security groups that it uses, a zone of Route 53, by its id, with its name and its
 records, as "<name> <type>": [<value>] or {"alias": <name>}, without the NS and the
 SOA that every zone has, a query logging config with its zone, and:
+- domain_names: the ones of API Gateway, each with the certificate of ACM that it uses
+  and its mappings, {<id>: <API>}. The ones in vanished_mappings are still listed and
+  no longer found;
+- apis and vpc_links: each by its id, with its name and tags, and a VPC link with the
+  security groups that it uses;
+- namespaces and discovery_services: the ones of Cloud Map, each by its id, with its
+  name and tags, a namespace with the zone that Cloud Map created for it and a service
+  with its namespace;
+- certificates: the ones of ACM, each by its id, with its tags, its key_type, RSA_2048
+  if not told, and its origin, CUSTOMER_PROVIDED if not told;
 - log_groups_us_east_1: the log groups of that region, and not of the test one;
-- off_limits: zones that no operation may name, because not even reading them is right;
+- off_limits: what no operation may name, because not even reading it is right;
 - security_group_rules: the group of each rule, its direction and the group or the range
   that it refers to. A group cannot be deleted while a rule of another refers to it;
-- busy: names whose first deletion is refused;
+- busy: names whose first deletion is refused, each as its service refuses it;
 - slow: queues, tables, clusters, scaling policies, scalable targets, load balancers,
   target groups, certificates and buckets that are still listed after being deleted,
   and services that drain before they go away. What such a load balancer uses becomes
-  busy;
+  busy. A certificate of ACM goes on telling its tags;
 - protected: load balancers and tables with the deletion protection on, and records,
   as "<name> <type>", that Route 53 does not let go of;
 - slow_to_update: tables that any update makes busy, even one that changes nothing;
@@ -39,8 +50,14 @@ SOA that every zone has, a query logging config with its zone, and:
 - buckets_elsewhere: the ones in other regions, which S3 also lists;
 - vanished_clusters: still listed, and no longer found by any other operation;
 - vanished_zones: the same, with their names, by id;
+- vanished_domain_names, vanished_apis, vanished_vpc_links, vanished_namespaces,
+  vanished_discovery_services and vanished_certificates: the same, with what the
+  account keeps of each one;
 - broken: operations that always fail, with a message that carries the account ID,
   as some of AWS do.
+
+The listings of get-vpc-links and get-api-mappings come in pages, as the CLI does not
+follow theirs.
 """
 
 import fcntl
@@ -64,15 +81,52 @@ TARGETS = {
     "resources": "security-group/", "resource-id": "scalable-target/", "resource-arn": "", "alarm-names": "alarm:",
     "load-balancer-arn": "", "target-group-arn": "", "server-certificate-name": "server-certificate/",
     "bucket": "",
-    # Of Route 53, whose ARNs are built apart.
+    # Of Route 53 and of Cloud Map, whose ARNs are built apart.
     "hosted-zone-id": "", "id": "",
+    # Of API Gateway, whose paths are built apart, and of ACM.
+    "domain-name": "", "api-id": "", "vpc-link-id": "", "certificate-arn": "",
 }
 # The services and the operations that IAM knows by another name.
-IAM_NAMES = {"elbv2": "elasticloadbalancing", "s3api": "s3"}
+IAM_NAMES = {"elbv2": "elasticloadbalancing", "s3api": "s3", "apigatewayv2": "apigateway"}
+# The path of the resource that each command of API Gateway asks about. The action that
+# IAM knows is the verb of the request, which is the one of the command.
+API_PATHS = {
+    "get-domain-names": "/domainnames",
+    "delete-domain-name": "/domainnames/{domain-name}",
+    "get-api-mappings": "/domainnames/{domain-name}/apimappings",
+    "delete-api-mapping": "/domainnames/{domain-name}/apimappings/{api-mapping-id}",
+    "get-apis": "/apis",
+    "delete-api": "/apis/{api-id}",
+    "get-vpc-links": "/vpclinks",
+    "delete-vpc-link": "/vpclinks/{vpc-link-id}",
+}
+# The size of the pages of the listings that the CLI does not follow.
+PAGE = 2
+# How a service answers for what it does not find, and for a deletion that it refuses
+# for now, where it is not ResourceNotFoundException or ResourceInUseException.
+NOT_FOUND = {
+    "domain_names": "NotFoundException", "apis": "NotFoundException", "vpc_links": "NotFoundException",
+    "discovery_services": "ServiceNotFound", "namespaces": "NamespaceNotFound",
+}
+BUSY = {
+    "domain_names": "TooManyRequestsException", "vpc_links": "TooManyRequestsException",
+    "discovery_services": "ResourceInUse", "namespaces": "ResourceInUse",
+}
 IAM_ACTIONS = {"ListBuckets": "ListAllMyBuckets", "ListObjectVersions": "ListBucketVersions"}
 BOUNDARY = "arn:aws:iam::123456789012:policy/tfbox-ci-test-boundary"
-# The kinds of resource that have tags here, by what comes before the identifier in their ARN.
-TAGGED = {"security-group": "security_groups", "scalable-target": "scalable_targets"}
+# The kinds of resource that have tags here, by their service and what comes before
+# the identifier in their ARN.
+TAGGED = {
+    "ec2:security-group": "security_groups",
+    "application-autoscaling:scalable-target": "scalable_targets",
+    "apigateway:apis": "apis",
+    "apigateway:vpclinks": "vpc_links",
+    "acm:certificate": "certificates",
+    "servicediscovery:namespace": "namespaces",
+    "servicediscovery:service": "discovery_services",
+}
+# A security group and a scalable target are their tags. The others have more.
+TAGS_ALONE = {"security_groups", "scalable_targets"}
 # The operations that AWS only authorizes for all the resources, although they name one.
 UNSCOPED = {"list-services", "deregister-task-definition", "create-hosted-zone"}
 # The keys that may have many values in a request, and need an operator for them.
@@ -82,6 +136,7 @@ MANY_VALUES = {"aws:TagKeys", "route53:ChangeResourceRecordSetsNormalizedRecordN
 OPERATORS = {
     "BoolIfExists": (operator.eq, any, True),
     "StringEquals": (operator.eq, any, True),
+    "StringEqualsIfExists": (operator.eq, any, True),
     "StringNotEquals": (operator.eq, any, False),
     "StringLike": (fnmatch.fnmatchcase, any, True),
     "StringNotLike": (fnmatch.fnmatchcase, any, False),
@@ -141,6 +196,9 @@ def arn_of(name):
         # The ARN of a global service has neither a region nor an account.
         kind = "queryloggingconfig" if command.endswith("query-logging-config") else "hostedzone"
         return f"arn:aws:route53:::{kind}/{name}"
+    if service == "servicediscovery":
+        # The ID of a namespace and of a service goes by the same option.
+        return ARN.format(service, f"{command.removeprefix('delete-')}/{name}")
     if before_name == "scalable-target/":
         name = id_of(name)
     arn = ARN.format(iam_name, before_name + re.sub(r"^https:.*/", "", name))
@@ -204,12 +262,23 @@ def role_statements():
     return [item for policy in policies for item in resolve(policy["Properties"]["PolicyDocument"]["Statement"])]
 
 
-def values_of(key, resource, part_of):
+def known(kind):
+    """The resources of a kind that a policy may look at, the gone ones whose tags are still told included."""
+    gone = account.get(f"vanished_{kind}", {})
+    if kind == "certificates":
+        gone = gone | account.get("fading_certificates", {})
+    return account.get(kind, {}) | gone
+
+
+def values_of(key, action, resource, part_of):
     """The values of a condition key, none if the request does not have it. None if the fake cannot tell."""
     name, _, tag = key.partition("/")
-    kind, _, identifier = resource.split(":")[-1].partition("/")
+    asked_of = action.partition(":")[0]
+    arn = resource.split(":")
+    kind, _, identifier = arn[-1].removeprefix("/").partition("/")
+    tagged = TAGGED.get(f"{arn[2]}:{kind}") if len(arn) > 2 else None
     if name == "aws:RequestedRegion":
-        return [region]
+        return ["us-east-1" if asked_of == "route53" else region]
     if name == "route53:ChangeResourceRecordSetsNormalizedRecordNames":
         # IAM receives them in lowercase and without the last dot.
         return [change["ResourceRecordSet"]["Name"].lower().rstrip(".") for change in changes]
@@ -217,8 +286,11 @@ def values_of(key, resource, part_of):
         # Only a private zone is created with one.
         return options.get("vpc", [])
     if name == "aws:ViaAWSService":
-        # The fake only takes what the role asks by itself.
-        return ["false"]
+        # What a service asks of another one for the role, as Cloud Map does for its zones.
+        return ["false" if asked_of == iam_name else "true"]
+    if name == "acm:CertificateKeyPairOrigin":
+        certificate = account.get("certificates", {}).get(identifier) if tagged == "certificates" else None
+        return [] if certificate is None else [certificate.get("origin", "CUSTOMER_PROVIDED")]
     if name == "iam:PermissionsBoundary" and target in account.get("roles", {}):
         return [BOUNDARY]
     if name == "ec2:CreateAction":
@@ -226,30 +298,34 @@ def values_of(key, resource, part_of):
     # AWS checks the tag of a new scalable target without telling the tags of the request.
     if identifier == "*" and name in ("aws:TagKeys", "aws:RequestTag"):
         return []
-    # EC2 does not tell them when it checks a VPC, which has none here.
-    if kind in TAGGED and name == "aws:TagKeys":
+    # EC2 does not tell them when it checks a VPC, which has none here. A creation that
+    # takes no resource tells them.
+    if (tagged or resource == "*") and name == "aws:TagKeys":
         return list(request_tags)
-    if kind in TAGGED and name in ("aws:RequestTag", "aws:ResourceTag"):
+    if (tagged or resource == "*") and name == "aws:RequestTag" or tagged and name == "aws:ResourceTag":
         tags = request_tags
         if name == "aws:ResourceTag":
-            existing = account.get(TAGGED[kind], {}).items()
-            tags = next((tags for resource, tags in existing if identifier in (resource, id_of(resource))), {})
+            existing = known(tagged).items()
+            found = next((value for one, value in existing if identifier in (one, id_of(one))), {})
+            tags = found if tagged in TAGS_ALONE else found.get("tags", {})
         # The key of a condition is not case-sensitive, so two tags may answer for it.
         values = [value for key, value in tags.items() if key.lower() == tag.lower()]
         return values if len(values) < 2 else None
     return None
 
 
-def meets(condition, resource, part_of):
+def meets(condition, action, resource, part_of):
     """Whether a request meets a condition. None if the fake cannot tell."""
     answers = set()
     for test, keys in condition.items():
         for key, expected in keys.items():
-            values = values_of(key, resource, part_of)
+            values = values_of(key, action, resource, part_of)
             if values is not None and test == "Null":
                 answers.add(expected == ("false" if values else "true"))
             elif values is None or test not in OPERATORS or (key in MANY_VALUES) != test.startswith(("ForAny", "ForAll")):
                 answers.add(None)
+            elif not values and test.endswith("IfExists"):
+                answers.add(True)
             else:
                 matches, over, wanted = OPERATORS[test]
                 matched = (any(matches(value, item) for item in as_list(expected)) for value in values)
@@ -258,7 +334,20 @@ def meets(condition, resource, part_of):
 
 
 def authorizations():
-    """What AWS checks for this command: an action, a resource and the creation that the action is a part of."""
+    """What AWS checks for this command: an action, a resource and the creation that the
+    action is a part of. An action of another service is one that this one asks for the
+    role."""
+    if service == "apigatewayv2":
+        path = API_PATHS[command].format(**{option: values[0] for option, values in options.items() if values})
+        return [(command.partition("-")[0].upper(), f"arn:aws:apigateway:{region}::{path}", None)]
+    if command == "create-private-dns-namespace":
+        # Cloud Map reads the regions and the zones, and creates the zone, for the role.
+        asked = ["ec2:DescribeRegions", "route53:ListHostedZonesByName", "route53:CreateHostedZone"]
+        return [(action, "*", None) for action in [operation, *(["TagResource"] if request_tags else []), *asked]]
+    zone = account.get("namespaces", {}).get(target, {}).get("zone") if command == "delete-namespace" else None
+    if zone:
+        hosted_zone = f"arn:aws:route53:::hostedzone/{zone}"
+        return [(operation, arn_of(target), None), ("route53:DeleteHostedZone", hosted_zone, None)]
     if command == "create-security-group":
         group, vpc = ARN.format("ec2", "security-group/new"), ARN.format("ec2", f"vpc/{options['vpc-id'][0]}")
         tagging = [("CreateTags", group, operation)] if request_tags else []
@@ -281,12 +370,13 @@ def check_permission():
 
     statements = role_statements()
     for action, resource, part_of in authorizations():
+        action = action if ":" in action else f"{iam_name}:{action}"
         answers = {"Allow": set(), "Deny": set()}
         for statement in statements:
-            if covers(statement, "Action", f"{iam_name}:{action}") and covers(statement, "Resource", resource):
-                answers[statement["Effect"]].add(meets(statement.get("Condition", {}), resource, part_of))
+            if covers(statement, "Action", action) and covers(statement, "Resource", resource):
+                answers[statement["Effect"]].add(meets(statement.get("Condition", {}), action, resource, part_of))
         if True not in answers["Allow"] or answers["Deny"] - {False}:
-            fail("AccessDenied", f"not authorized to perform: {iam_name}:{action} on {resource}")
+            fail("AccessDenied", f"not authorized to perform: {action} on {resource}")
 
 
 def names(kind):
@@ -308,15 +398,18 @@ def after_type(arn):
 
 def delete(kind, name, *blockers):
     if name not in account.get(kind, []):
-        fail("ResourceNotFoundException", f"{name} does not exist")
+        fail(NOT_FOUND.get(kind, "ResourceNotFoundException"), f"{name} does not exist")
     if name in account.get("busy", []):
         account["busy"].remove(name)
-        fail("ResourceInUseException", f"{name} is busy")
+        fail(BUSY.get(kind, "ResourceInUseException"), f"{name} is busy")
     if any(blockers):
         fail("DeleteConflict", f"{name} is in use")
     if name in account.get("slow", []):
         account["slow"].remove(name)
-        account.setdefault("fading_" + kind, []).append(name)
+        if kind == "certificates":
+            account.setdefault("fading_certificates", {})[name] = account[kind][name]
+        else:
+            account.setdefault("fading_" + kind, []).append(name)
     if isinstance(account[kind], dict):
         del account[kind][name]
     else:
@@ -513,7 +606,8 @@ def revoke_security_group_rules():
 
 def delete_security_group():
     rules = account.get("security_group_rules", {})
-    if any(referred == target != owner for owner, _, referred in rules.values()):
+    referred_to = any(referred == target != owner for owner, _, referred in rules.values())
+    if referred_to or any(target in link.get("security_groups", []) for link in account.get("vpc_links", {}).values()):
         fail("DependencyViolation", f"resource {target} has a dependent object")
     delete_from_load_balancers("security_groups", target)
     # The ones of the group go away with it.
@@ -669,6 +763,108 @@ def detach_role_policy():
     account["roles"][target]["attached"].remove(last_part(options["policy-arn"][0]))
 
 
+def listing(kind):
+    """What the listing of a kind of API Gateway or Cloud Map has: the gone ones too."""
+    return account.get(kind, {}) | account.get(f"vanished_{kind}", {})
+
+
+def one_page(items):
+    start = int(options.get("next-token", ["0"])[0])
+    following = {"NextToken": str(start + PAGE)} if start + PAGE < len(items) else {}
+    return {"Items": items[start : start + PAGE]} | following
+
+
+def api_items(kind, id_key):
+    return [
+        {id_key: one, "Name": value.get("name", ""), "Tags": value.get("tags", {})} for one, value in listing(kind).items()
+    ]
+
+
+def domain_name():
+    if target not in account.get("domain_names", {}):
+        fail("NotFoundException", "Invalid domain name identifier specified")
+    return account["domain_names"][target]
+
+
+def get_api_mappings():
+    domain = domain_name()
+    mappings = domain.get("mappings", {}) | domain.get("vanished_mappings", {})
+    return one_page([{"ApiMappingId": mapping, "ApiId": api, "Stage": "$default"} for mapping, api in mappings.items()])
+
+
+def delete_api_mapping():
+    mappings, mapping = domain_name().get("mappings", {}), options["api-mapping-id"][0]
+    if mapping not in mappings:
+        fail("NotFoundException", "Invalid ApiMapping identifier specified")
+    del mappings[mapping]
+
+
+def delete_domain_name():
+    # AWS does not say whether it removes the mappings with it: here they go first.
+    if account.get("domain_names", {}).get(target, {}).get("mappings"):
+        fail("ConflictException", "the domain name still has API mappings")
+    delete("domain_names", target)
+
+
+def list_certificates():
+    # Without asking for more key types, ACM leaves out the certificates of the others.
+    included = options.get("includes", ["keyTypes=RSA_1024,RSA_2048"])[0].removeprefix("keyTypes=").split(",")
+    listed = listing("certificates") | account.get("fading_certificates", {})
+    return {
+        "CertificateSummaryList": [
+            {"CertificateArn": ARN.format("acm", f"certificate/{certificate}")}
+            for certificate, value in listed.items()
+            if value.get("key_type", "RSA_2048") in included
+        ]
+    }
+
+
+def list_tags_for_certificate():
+    certificate = last_part(target)
+    found = account.get("certificates", {}) | account.get("fading_certificates", {})
+    if certificate not in found:
+        fail("ResourceNotFoundException", f"{target} does not exist")
+    return {"Tags": [{"Key": key, "Value": value} for key, value in found[certificate].get("tags", {}).items()]}
+
+
+def add_tags_to_certificate():
+    certificate = last_part(target)
+    if certificate not in account.get("certificates", {}):
+        fail("ResourceNotFoundException", f"{target} does not exist")
+    account["certificates"][certificate].setdefault("tags", {}).update(request_tags)
+
+
+def delete_certificate():
+    certificate = last_part(target)
+    if any(domain.get("certificate") == certificate for domain in account.get("domain_names", {}).values()):
+        fail("ResourceInUseException", f"Certificate {target} in account 123456789012 is in use.")
+    delete("certificates", certificate)
+
+
+def cloud_map_items(kind, arn_type):
+    return [
+        {"Id": one, "Arn": ARN.format("servicediscovery", f"{arn_type}/{one}"), "Name": value["name"]}
+        for one, value in listing(kind).items()
+    ]
+
+
+def create_private_dns_namespace():
+    name = options["name"][0]
+    namespace, zone = f"ns-{len(names('namespaces')) + 1}", f"Z{len(names('zones')) + 1}"
+    account.setdefault("namespaces", {})[namespace] = {"name": name, "tags": request_tags, "zone": zone}
+    account.setdefault("zones", {})[zone] = {"name": f"{name}."}
+    return {"OperationId": "operation-1"}
+
+
+def delete_namespace():
+    if any(service.get("namespace") == target for service in account.get("discovery_services", {}).values()):
+        fail("ResourceInUse", "Namespace has associated services")
+    zone = account.get("namespaces", {}).get(target, {}).get("zone")
+    delete("namespaces", target)
+    # Cloud Map deletes the zone that it created for it.
+    account.get("zones", {}).pop(zone, None)
+
+
 OPERATIONS = {
     "sts assume-role-with-web-identity": assume_role,
     "events list-rules": lambda: {"Rules": [{"Name": name} for name in starting_with("name-prefix", "rules")]},
@@ -779,6 +975,23 @@ OPERATIONS = {
     "sns delete-topic": lambda: delete(
         "topics", last_part(target), set(account["topics"].get(last_part(target), [])) - {"PendingConfirmation"}
     ),
+    "apigatewayv2 get-domain-names": lambda: {"Items": [{"DomainName": name} for name in listing("domain_names")]},
+    "apigatewayv2 get-api-mappings": get_api_mappings,
+    "apigatewayv2 delete-api-mapping": delete_api_mapping,
+    "apigatewayv2 delete-domain-name": delete_domain_name,
+    "apigatewayv2 get-apis": lambda: {"Items": api_items("apis", "ApiId")},
+    "apigatewayv2 delete-api": lambda: delete("apis", target),
+    "apigatewayv2 get-vpc-links": lambda: one_page(api_items("vpc_links", "VpcLinkId")),
+    "apigatewayv2 delete-vpc-link": lambda: delete("vpc_links", target),
+    "acm list-certificates": list_certificates,
+    "acm list-tags-for-certificate": list_tags_for_certificate,
+    "acm add-tags-to-certificate": add_tags_to_certificate,
+    "acm delete-certificate": delete_certificate,
+    "servicediscovery list-services": lambda: {"Services": cloud_map_items("discovery_services", "service")},
+    "servicediscovery delete-service": lambda: delete("discovery_services", target),
+    "servicediscovery list-namespaces": lambda: {"Namespaces": cloud_map_items("namespaces", "namespace")},
+    "servicediscovery create-private-dns-namespace": create_private_dns_namespace,
+    "servicediscovery delete-namespace": delete_namespace,
     "sqs list-queues": queue_urls,
     "sqs delete-queue": lambda: delete("queues", last_part(target)),
     "dynamodb list-tables": lambda: {"TableNames": names("tables") + names("fading_tables")},
@@ -831,7 +1044,7 @@ if service == "application-autoscaling" and target and command not in ("register
 if service != "sts":
     check_permission()
 if target in account.get("off_limits", []):
-    fail("InternalError", f"the zone {target} must not be reached")
+    fail("InternalError", f"{target} must not be reached")
 if command in account.get("broken", []):
     fail("InternalError", "the service failed in the account 123456789012")
 before = json.dumps(account, sort_keys=True)
