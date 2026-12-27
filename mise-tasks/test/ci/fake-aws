@@ -130,4 +130,44 @@ expect fails "$denied TagResource" ci/session aws application-autoscaling tag-re
   --resource-arn arn:aws:application-autoscaling:ca-central-1:123456789012:scalable-target/0a1b --tags Name=tfbox-test-7-a
 expect_account "$other_target"
 
+# The conditions of Route 53 are the ones of the real template.
+zone_of_the_tests='{"zones": {"Z1": {"name": "tfbox-test-7-a.test."}}}'
+records_of_the_tests='{"zones": {"Z1": {"name": "tfbox-test-7-a.test.", "records": {"www.tfbox-test-7-a.test. A": ["192.0.2.1"]}}}}'
+new_zone_case() {
+  new_case "$1"
+  unset FAKE_AWS_TEMPLATE
+  echo "$records_of_the_tests" >"$FAKE_AWS"
+}
+change_records=(ci/session aws route53 change-resource-record-sets --hosted-zone-id Z1 --change-batch file:///dev/stdin)
+deletion='{"Action": "DELETE", "ResourceRecordSet": {"Name": "NAME", "Type": "A", "TTL": 300, "ResourceRecords": [{"Value": "192.0.2.1"}]}}'
+of_the_tests=${deletion/NAME/www.tfbox-test-7-a.test.}
+of_a_real_domain=${deletion/NAME/www.example.com.}
+
+new_zone_case "record of a test name"
+expect passes '"Status": "PENDING"' "${change_records[@]}" <<<"{\"Changes\": [$of_the_tests]}"
+expect_account "$zone_of_the_tests"
+
+new_zone_case "record of a real domain, alone or with a test one, and no record at all"
+for changes in "$of_a_real_domain" "$of_the_tests, $of_a_real_domain" ""; do
+  expect fails "$denied ChangeResourceRecordSets operation: not authorized" "${change_records[@]}" <<<"{\"Changes\": [$changes]}"
+done
+expect_account "$records_of_the_tests"
+
+new_zone_case "request to Route 53 counted as one of us-east-1"
+export FAKE_AWS_TEMPLATE=$repo/test-role.yaml
+sed '/^ *- route53:\*$/d' "$root/infra/test-role/template.yaml" >"$FAKE_AWS_TEMPLATE"
+expect fails "$denied ListHostedZones" ci/session aws route53 list-hosted-zones
+
+create_zone=(ci/session aws route53 create-hosted-zone --name tfbox-test-7-a.test --caller-reference 1)
+
+new_zone_case "public zone"
+echo '{}' >"$FAKE_AWS"
+expect passes '"Id": "/hostedzone/Z1"' "${create_zone[@]}"
+expect_account "$zone_of_the_tests"
+
+new_zone_case "private zone"
+echo '{}' >"$FAKE_AWS"
+expect fails "$denied CreateHostedZone" "${create_zone[@]}" --vpc VPCRegion=ca-central-1,VPCId=vpc-1
+expect_account '{}'
+
 exit "$status"
