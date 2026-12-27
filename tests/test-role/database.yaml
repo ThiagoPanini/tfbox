@@ -1,0 +1,32 @@
+AWSTemplateFormatVersion: "2010-09-09"
+
+# The statements of the databases of the test role that need an exception of the lint,
+# in a template that nobody applies. mise-tasks/test/test-role breaks copies of it to
+# prove that each exception reaches no more than it must. The condition of a statement
+# comes last in it.
+
+Description: Throwaway policy that uses each exception of the lint for the databases.
+
+Resources:
+  TestRoleDatabasePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: tfbox-ci-test-database-policy
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: UseDefaultOptionGroups
+            Effect: Allow
+            Action:
+              - rds:CreateDBInstance
+              - rds:ModifyDBInstance
+            Resource: !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:og:default:*
+          - Sid: SecretsThatRdsKeeps
+            Effect: Allow
+            Action:
+              - secretsmanager:CreateSecret
+              - secretsmanager:TagResource
+            Resource: !Sub arn:${AWS::Partition}:secretsmanager:ca-central-1:${AWS::AccountId}:secret:rds!db-*
+            Condition:
+              Bool:
+                aws:ViaAWSService: "true"

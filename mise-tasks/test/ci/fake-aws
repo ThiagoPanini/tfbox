@@ -461,4 +461,80 @@ expect fails "$denied CreateTags" "${name_group[@]}" sg-d
 expect fails "$denied CreateTags" "${name_group[@]}" sg-s
 expect_account "$groups"
 
+# The databases, with the real template. IAM asks a database its name, its class and whether
+# it has a public address, and only a creation tells the last one. RDS checks a creation
+# against each group too, and against the one that AWS makes for its engine where it names
+# none of options.
+new_database_case() {
+  new_case "$1"
+  unset FAKE_AWS_TEMPLATE
+  echo "${2:-$no_database}" >"$FAKE_AWS"
+}
+no_database='{}'
+database_of_the_tests='{"databases": {"tfbox-test-7-a": {}}}'
+create_database=(ci/session aws rds create-db-instance --engine postgres --db-subnet-group-name tfbox-test-7-a
+  --db-parameter-group-name tfbox-test-7-a --db-instance-identifier)
+small=(--db-instance-class db.t4g.micro --no-publicly-accessible)
+
+new_database_case "small private database of the tests"
+expect passes "" "${create_database[@]}" tfbox-test-7-a "${small[@]}"
+expect_account "$database_of_the_tests"
+
+new_database_case "database without the name of the tests, or with a group of options of someone else"
+expect fails "$denied CreateDBInstance" "${create_database[@]}" production "${small[@]}"
+expect fails "$denied CreateDBInstance" "${create_database[@]}" tfbox-test-7-a "${small[@]}" --option-group-name shop
+expect_account "$no_database"
+
+new_database_case "public database"
+expect fails "$denied CreateDBInstance" "${create_database[@]}" tfbox-test-7-a --db-instance-class db.t4g.micro \
+  --publicly-accessible
+expect_account "$no_database"
+
+new_database_case "database of another class"
+for class in db.t4g.medium db.r7g.16xlarge; do
+  expect fails "$denied CreateDBInstance" "${create_database[@]}" tfbox-test-7-a --db-instance-class "$class" \
+    --no-publicly-accessible
+done
+expect_account "$no_database"
+
+# A change that leaves the class alone has no key of it, as the one that turns off the
+# protection of a database.
+modify_database=(ci/session aws rds modify-db-instance --db-instance-identifier tfbox-test-7-a)
+new_database_case "database of the tests changed, with a class of the tests or with none" "$database_of_the_tests"
+expect passes "" "${modify_database[@]}" --no-deletion-protection
+expect passes "" "${modify_database[@]}" --db-instance-class db.t4g.small
+expect fails "$denied ModifyDBInstance" "${modify_database[@]}" --db-instance-class db.r7g.16xlarge
+
+# The role reads back the password that a module keeps, and the value of no other secret.
+secrets='{"secrets": {"rds!db-1": {}, "shop": {}, "tfbox-test-7-a-credentials": {}}}'
+read_secret=(ci/session aws secretsmanager get-secret-value --secret-id)
+read_denied="$denied GetSecretValue operation: not authorized to perform: secretsmanager:GetSecretValue"
+
+new_database_case "secret of the tests read" "$secrets"
+expect passes '"Name": "tfbox-test-7-a-credentials"' "${read_secret[@]}" tfbox-test-7-a-credentials
+
+new_database_case "secret of someone else read, and the one that RDS keeps" "$secrets"
+for secret in shop 'rds!db-1'; do
+  expect fails "$read_denied" "${read_secret[@]}" "$secret"
+done
+
+# The denial is of all that is not a secret of the tests. It holds when a statement allows
+# every secret, which the creation of another one proves that this one does.
+new_database_case "secret of someone else read, even if a statement allows it" "$secrets"
+export FAKE_AWS_TEMPLATE=$repo/test-role.yaml
+sed '/Sid: TestSecrets$/,/Resource:/s|:secret:tfbox-test-\*$|:secret:*|' "$root/infra/test-role/template.yaml" \
+  >"$FAKE_AWS_TEMPLATE"
+expect fails "$read_denied" "${read_secret[@]}" shop
+expect passes "" ci/session aws secretsmanager create-secret --name other
+
+# RDS makes the secret of a password that it manages with the permissions of who creates
+# the database.
+new_database_case "secret that RDS keeps, made for a database"
+expect passes "" "${create_database[@]}" tfbox-test-7-a "${small[@]}" --manage-master-user-password
+expect_account '{"databases": {"tfbox-test-7-a": {}}, "secrets": {"rds!db-1": {}}}'
+
+new_database_case "secret with a name of RDS, made by the role itself"
+expect fails "$denied CreateSecret" ci/session aws secretsmanager create-secret --name 'rds!db-1'
+expect_account "$no_database"
+
 exit "$status"
