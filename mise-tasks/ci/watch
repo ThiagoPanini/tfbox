@@ -37,6 +37,7 @@ HIGHER_LIMITS = {
     "aws/api-gateway": 6,
     "aws/vpc": 8,
     "aws/ecs-service": 10,
+    "aws/cloudfront-distribution": 10,
 }
 
 
