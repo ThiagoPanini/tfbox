@@ -1,10 +1,13 @@
-# Every option of the module. Further down are the routes, integrations and domain written outside
-# of it, on the APIs that it creates.
+# Every option of the module. Further down are the neighbours of its destinations, and the domain
+# written outside of it.
 module "api" {
   source = "../../"
 
   name        = "${var.name_prefix}complete"
   description = "Orders of a shop"
+
+  # A link into the default VPC, for the private destinations.
+  vpc_link = { vpc_id = data.aws_vpc.default.id, subnet_ids = data.aws_subnets.link.ids }
 
   integrations = {
     # The whole function fits in, and its timeout is compared with the wait of the API.
@@ -18,6 +21,19 @@ module "api" {
 
     # As for a function of another account, its permission is written by hand, below.
     reports = { lambda = { arn = aws_lambda_function.this["reports"].arn, permission = false } }
+
+    # A load balancer on HTTPS, which the module lets the link reach. The name on its certificate is
+    # also the Host of the requests.
+    app = {
+      load_balancer = {
+        listener_arn   = aws_lb_listener.https.arn
+        server_name    = "orders.example.com"
+        security_group = { id = aws_security_group.load_balancer.id }
+      }
+    }
+
+    # A service of Cloud Map, reached with no load balancer.
+    portal = { service_discovery = { arn = aws_service_discovery_service.portal.arn } }
 
     # A public URL, with the path and headers changed on the way there, and headers and the status on
     # the way back.
@@ -72,16 +88,18 @@ module "api" {
   }
 
   routes = {
-    "GET /health"        = { integration = "orders", authorization = "public" }
-    "GET /orders"        = { integration = "orders", authorization = "iam", throttling = { rate_limit = 5, burst_limit = 10 } }
-    "GET /orders/{id}"   = { integration = "live", authorization = "iam" }
-    "GET /reports"       = { integration = "reports", authorization = "iam" }
-    "GET /account"       = { integration = "orders", authorization = "login", scopes = ["orders/read"] }
-    "GET /company"       = { integration = "orders", authorization = "company" }
-    "GET /partners"      = { integration = "orders", authorization = "partners" }
-    "GET /site/{proxy+}" = { integration = "site", authorization = "iam" }
-    "POST /jobs"         = { integration = "jobs", authorization = "iam" }
-    "$default"           = { integration = "orders", authorization = "iam" }
+    "GET /health"          = { integration = "orders", authorization = "public" }
+    "GET /orders"          = { integration = "orders", authorization = "iam", throttling = { rate_limit = 5, burst_limit = 10 } }
+    "GET /orders/{id}"     = { integration = "live", authorization = "iam" }
+    "GET /reports"         = { integration = "reports", authorization = "iam" }
+    "GET /account"         = { integration = "orders", authorization = "login", scopes = ["orders/read"] }
+    "GET /company"         = { integration = "orders", authorization = "company" }
+    "GET /partners"        = { integration = "orders", authorization = "partners" }
+    "GET /site/{proxy+}"   = { integration = "site", authorization = "iam" }
+    "POST /jobs"           = { integration = "jobs", authorization = "iam" }
+    "ANY /app/{proxy+}"    = { integration = "app", authorization = "login" }
+    "ANY /portal/{proxy+}" = { integration = "portal", authorization = "company" }
+    "$default"             = { integration = "orders", authorization = "iam" }
 
     # $default takes the preflight of a browser too, and is not public.
     "OPTIONS /{proxy+}" = { integration = "orders", authorization = "public" }
@@ -123,9 +141,13 @@ module "unlogged_api" {
 
   name = "${var.name_prefix}unlogged"
 
+  # The link of the API above.
+  vpc_link_id = module.api.vpc_link_id
+
   integrations = {
     orders  = { lambda = aws_lambda_function.this["orders"] }
     reports = { lambda = aws_lambda_function.this["reports"] }
+    portal  = { service_discovery = { arn = aws_service_discovery_service.portal.arn } }
   }
 
   # The scheme of this name, in the security of the operations of the contract.
@@ -137,9 +159,10 @@ module "unlogged_api" {
     openapi     = file("${path.module}/openapi.yaml")
     integration = "orders"
 
-    # One operation goes elsewhere, with a limit of its own.
+    # Some operations go elsewhere, and one has a limit of its own.
     operations = {
       getReport = { integration = "reports", throttling = { rate_limit = 2, burst_limit = 5 } }
+      getPortal = { integration = "portal" }
     }
   }
 
@@ -234,50 +257,6 @@ resource "aws_lambda_permission" "reports" {
   source_arn    = "${module.api.execution_arn}/*/*"
 }
 
-# A service behind a load balancer and a service of Cloud Map, reached through a VPC link.
-resource "aws_apigatewayv2_route" "load_balancer" {
-  api_id             = module.api.id
-  route_key          = "ANY /app/{proxy+}"
-  target             = "integrations/${aws_apigatewayv2_integration.load_balancer.id}"
-  authorization_type = "JWT"
-  authorizer_id      = module.api.authorizer_ids["login"]
-}
-
-resource "aws_apigatewayv2_integration" "load_balancer" {
-  api_id             = module.api.id
-  integration_type   = "HTTP_PROXY"
-  integration_method = "ANY"
-  integration_uri    = aws_lb_listener.https.arn
-  connection_type    = "VPC_LINK"
-  connection_id      = aws_apigatewayv2_vpc_link.main.id
-
-  # HTTPS, checking the name on the certificate, which is also the Host of the requests.
-  tls_config {
-    server_name_to_verify = "orders.example.com"
-  }
-
-  request_parameters = {
-    "overwrite:header.Host" = "orders.example.com"
-  }
-}
-
-resource "aws_apigatewayv2_route" "service" {
-  api_id             = module.api.id
-  route_key          = "ANY /portal/{proxy+}"
-  target             = "integrations/${aws_apigatewayv2_integration.service.id}"
-  authorization_type = "CUSTOM"
-  authorizer_id      = module.api.authorizer_ids["company"]
-}
-
-resource "aws_apigatewayv2_integration" "service" {
-  api_id             = module.api.id
-  integration_type   = "HTTP_PROXY"
-  integration_method = "ANY"
-  integration_uri    = aws_service_discovery_service.portal.arn
-  connection_type    = "VPC_LINK"
-  connection_id      = aws_apigatewayv2_vpc_link.main.id
-}
-
 data "aws_vpc" "default" {
   default = true
 }
@@ -295,35 +274,6 @@ data "aws_subnets" "link" {
   }
 }
 
-resource "aws_apigatewayv2_vpc_link" "main" {
-  name               = "${var.name_prefix}complete"
-  subnet_ids         = data.aws_subnets.link.ids
-  security_group_ids = [aws_security_group.link.id]
-
-  tags = {
-    Name = "${var.name_prefix}complete"
-  }
-}
-
-resource "aws_security_group" "link" {
-  name        = "${var.name_prefix}complete-link"
-  description = "VPC link of ${var.name_prefix}complete"
-  vpc_id      = data.aws_vpc.default.id
-
-  tags = {
-    Name = "${var.name_prefix}complete-link"
-  }
-}
-
-resource "aws_vpc_security_group_egress_rule" "link" {
-  security_group_id            = aws_security_group.link.id
-  description                  = "HTTPS to the load balancer"
-  ip_protocol                  = "tcp"
-  from_port                    = 443
-  to_port                      = 443
-  referenced_security_group_id = aws_security_group.load_balancer.id
-}
-
 resource "aws_security_group" "load_balancer" {
   name        = "${var.name_prefix}complete-load-balancer"
   description = "Load balancer of ${var.name_prefix}complete"
@@ -332,15 +282,6 @@ resource "aws_security_group" "load_balancer" {
   tags = {
     Name = "${var.name_prefix}complete-load-balancer"
   }
-}
-
-resource "aws_vpc_security_group_ingress_rule" "load_balancer" {
-  security_group_id            = aws_security_group.load_balancer.id
-  description                  = "HTTPS from the VPC link"
-  ip_protocol                  = "tcp"
-  from_port                    = 443
-  to_port                      = 443
-  referenced_security_group_id = aws_security_group.link.id
 }
 
 resource "aws_lb" "main" {
@@ -380,6 +321,36 @@ resource "aws_service_discovery_private_dns_namespace" "main" {
   }
 }
 
+# What the ecs-service module writes for a service that the API reaches with no load balancer: the
+# link out to its tasks, and the tasks letting it in. No task runs here.
+resource "aws_security_group" "portal" {
+  name        = "${var.name_prefix}complete-portal"
+  description = "Tasks of ${var.name_prefix}portal"
+  vpc_id      = data.aws_vpc.default.id
+
+  tags = {
+    Name = "${var.name_prefix}complete-portal"
+  }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "portal" {
+  security_group_id            = aws_security_group.portal.id
+  description                  = "From the VPC link"
+  ip_protocol                  = "tcp"
+  from_port                    = 8080
+  to_port                      = 8080
+  referenced_security_group_id = module.api.vpc_link_security_group_id
+}
+
+resource "aws_vpc_security_group_egress_rule" "portal" {
+  security_group_id            = module.api.vpc_link_security_group_id
+  description                  = "To the tasks of ${var.name_prefix}portal"
+  ip_protocol                  = "tcp"
+  from_port                    = 8080
+  to_port                      = 8080
+  referenced_security_group_id = aws_security_group.portal.id
+}
+
 # Without instances: a task of a service would register one.
 resource "aws_service_discovery_service" "portal" {
   name = "${var.name_prefix}portal"
@@ -396,6 +367,12 @@ resource "aws_service_discovery_service" "portal" {
   tags = {
     Name = "${var.name_prefix}portal"
   }
+
+  # A service of ecs-service may give its ARN only after its rules, which closes no cycle.
+  depends_on = [
+    aws_vpc_security_group_egress_rule.portal,
+    aws_vpc_security_group_ingress_rule.portal,
+  ]
 }
 
 # A queue that the API writes to on its own, with a role that allows only that.

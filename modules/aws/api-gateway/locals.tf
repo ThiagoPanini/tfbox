@@ -31,4 +31,7 @@ locals {
   } }
 
   routes = merge(var.routes, local.contract_routes)
+
+  # The VPC link of the private destinations: the one the module creates, or the one that exists.
+  vpc_link_id = var.vpc_link == null ? var.vpc_link_id : aws_apigatewayv2_vpc_link.this[0].id
 }

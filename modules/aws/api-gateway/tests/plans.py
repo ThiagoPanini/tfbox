@@ -12,6 +12,10 @@ and not the order, which `terraform graph -plan` shows.
 The service cases guard a defect of the provider: AWS wants every parameter of a service in each update
 of its integration, and the provider only sends what changed. So the integration is replaced, and
 its route with it, which Terraform destroys first.
+
+The link cases guard the order of AWS with the VPC link: it changes no subnet of a link, and deletes no
+link that an integration uses. So a new link comes before the old one goes, and the integration moves to
+it in place.
 """
 
 import json
@@ -23,6 +27,7 @@ API_ARN = f"arn:aws:apigateway:{REGION}::/apis/{API_ID}"
 EXECUTION_ARN = f"arn:aws:execute-api:{REGION}:{ACCOUNT}:{API_ID}"
 ENDPOINT = f"https://{API_ID}.execute-api.{REGION}.amazonaws.com"
 FUNCTION = f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:orders"
+LISTENER = f"arn:aws:elasticloadbalancing:{REGION}:{ACCOUNT}:listener/app/main/50dc6c495c0c9188/f2f7dc8efc522ab2"
 AUTHORIZER_FUNCTION = f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:authorizer"
 LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/aws/apigateway/CASE"
 
@@ -313,6 +318,87 @@ def queue_call(role=QUEUE_ROLE, body="$request.body"):
     )
 
 
+def rule(identifier, group, referenced, description):
+    """A rule of a security group, on port 443, as the provider reads it back."""
+    return {
+        "id": identifier,
+        "security_group_rule_id": identifier,
+        "arn": f"arn:aws:ec2:{REGION}:{ACCOUNT}:security-group-rule/{identifier}",
+        "security_group_id": group,
+        "referenced_security_group_id": referenced,
+        "description": description,
+        "ip_protocol": "tcp",
+        "from_port": 443,
+        "to_port": 443,
+        "cidr_ipv4": None,
+        "cidr_ipv6": None,
+        "prefix_list_id": None,
+        "region": REGION,
+        "tags": None,
+        "tags_all": {},
+    }
+
+
+def link_api():
+    """The state of the API of link_call(): its link, the rules and the integration behind the load balancer."""
+    private = {
+        "integration_type": "HTTP_PROXY",
+        "integration_method": "ANY",
+        "integration_uri": LISTENER,
+        "connection_type": "VPC_LINK",
+        "connection_id": "vl-1",
+        "payload_format_version": "1.0",
+        "request_parameters": {"overwrite:header.Host": "orders.example.com"},
+        "tls_config": [{"server_name_to_verify": "orders.example.com"}],
+    }
+    state = base() | routed("ANY /app/{proxy+}", integration("int9", "") | private, route("rt9", "ANY /app/{proxy+}", "int9"))
+    state["aws_security_group.vpc_link[0]"] = {
+        "schema_version": 1,
+        "id": "sg-link",
+        "arn": f"arn:aws:ec2:{REGION}:{ACCOUNT}:security-group/sg-link",
+        "name": "CASE-vpc-link",
+        "name_prefix": "",
+        "description": "VPC link of the API Gateway of the same name",
+        "vpc_id": "vpc-0123456789abcdef0",
+        "owner_id": ACCOUNT,
+        "ingress": [],
+        "egress": [],
+        "revoke_rules_on_delete": False,
+        "timeouts": None,
+        "region": REGION,
+        "tags": {},
+        "tags_all": {},
+    }
+    state["aws_apigatewayv2_vpc_link.this[0]"] = {
+        "id": "vl-1",
+        "name": "CASE",
+        "arn": f"arn:aws:apigateway:{REGION}::/vpclinks/vl-1",
+        "security_group_ids": ["sg-link"],
+        "subnet_ids": ["subnet-a", "subnet-b"],
+        "region": REGION,
+        "tags": {},
+        "tags_all": {},
+    }
+    state['aws_vpc_security_group_egress_rule.vpc_link["app"]'] = rule("sgr-1", "sg-link", "sg-0alb", "To the load balancer of app")
+    state['aws_vpc_security_group_ingress_rule.load_balancer["app"]'] = rule("sgr-2", "sg-0alb", "sg-link", "From the VPC link of CASE")
+    return state
+
+
+def link_call(subnets='["subnet-a", "subnet-b"]'):
+    """One route to a load balancer on HTTPS, through a link that the module creates."""
+    destination = (
+        f'{{ listener_arn = "{LISTENER}", server_name = "orders.example.com", security_group = {{ id = "sg-0alb" }} }}'
+    )
+    return "\n".join(
+        (
+            'name = "CASE"',
+            f'vpc_link = {{ vpc_id = "vpc-0123456789abcdef0", subnet_ids = {subnets} }}',
+            f"integrations = {{ app = {{ load_balancer = {destination} }} }}",
+            'routes = { "ANY /app/{proxy+}" = { integration = "app", authorization = "iam" } }',
+        )
+    )
+
+
 def call(*lines, destination="orders", function=FUNCTION, get="iam", post="iam", site=False):
     """Two routes to one function, one of them with a limit of its own.
 
@@ -416,6 +502,12 @@ CASES = {
             'aws_apigatewayv2_integration.this["GET /orders"]': "replace",
             'aws_apigatewayv2_route.this["GET /orders"]': "replace",
         },
+    ),
+    "unchanged_link": case(link_call(), link_api()),
+    "link_subnets_changed": case(
+        link_call(subnets='["subnet-a", "subnet-c"]'),
+        link_api(),
+        {"aws_apigatewayv2_vpc_link.this[0]": "replace", "aws_apigatewayv2_integration.this[\"ANY /app/{proxy+}\"]": "update"},
     ),
     "authorizer_changes_kind": case(
         call(f'authorizers = {{ login = {{ lambda = {{ arn = "{AUTHORIZER_FUNCTION}" }} }} }}', get="login"),

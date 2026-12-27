@@ -34,13 +34,21 @@ variable "description" {
 
 variable "integrations" {
   description = <<-EOT
-    Destinations of the routes, by name, with letters, digits, hyphens and underscores, each one with exactly one of `lambda`, `http` and `service`. Routes that name the same one share its destination, its timeout and its changes to requests and answers. Renaming one of a function deletes its permission and creates another, so the function may refuse the API for a moment. Changing the kind of a destination, or the action of a service, recreates the route, which is offline for a moment.
+    Destinations of the routes, by name, with letters, digits, hyphens and underscores, each one with exactly one of `lambda`, `load_balancer`, `service_discovery`, `http` and `service`. Routes that name the same one share its destination, its timeout and its changes to requests and answers. Renaming one of a function deletes its permission and creates another, so the function may refuse the API for a moment. Changing a destination from or to `lambda` or `service`, or the action of a service, recreates the route, which is offline for a moment. `load_balancer` and `service_discovery` are in the private network, and require `vpc_link` or `vpc_link_id`.
 
     - `lambda`: function that the routes invoke. The whole `lambda-function` module fits in it, as in `lambda = module.orders`: what is not listed below is ignored. `name` and the key of the integration have at most 76 characters together.
       - `arn`: ARN of the function, of one of its versions or of one of its aliases.
       - `permission`: whether the module lets the API invoke the function. Set to false for a function of another account, whose owner writes the permission, with `<execution_arn>/*/*` as `source_arn`. Defaults to true.
       - `payload_format_version`: format of the event that the function receives, `2.0` or `1.0`. Defaults to `2.0`.
       - `timeout`: timeout of the function, in seconds. With it, `plan` warns when the function may run longer than the API waits for its answer.
+    - `load_balancer`: listener of an internal Application or Network Load Balancer, which the routes forward the request to, through the VPC link, with its method.
+      - `listener_arn`: ARN of the listener, such as the output `https_listener_arn` of the `load-balancer` module.
+      - `port`: port of the listener, for the rules of `security_group`. Defaults to 443: set it when the listener is on another port.
+      - `server_name`: name on the certificate of the listener, which it requires when it speaks HTTPS. With it, the API speaks HTTPS, checks the name on the certificate and sends it in the `Host` header, so a rule of the listener by host matches it. The certificate must be from a public authority: with a self-signed one, or with one from a private authority, the `apply` succeeds and the requests fail. Without it, the API speaks plain HTTP, inside the VPC.
+      - `security_group`: `{ id = <ID of the security group of the load balancer> }`. When the module creates the VPC link, it writes the rule that lets the link out to that group on `port`, and the one that lets it in. Declare it in only one of the integrations on the same load balancer and port, or AWS refuses the second rule. Without it, or with `vpc_link_id`, write the rules yourself: out of the group of the link, and into the one of the load balancer, if it has one.
+    - `service_discovery`: service of AWS Cloud Map where containers register, which the routes forward the request to through the VPC link, with no load balancer.
+      - `arn`: ARN of the service, such as the output `service_discovery_arn` of the `ecs-service` module. A query string, such as `?stage=prod`, picks the instances with that attribute.
+      The module writes no rule for it: the group of the link needs an egress rule to the containers, and theirs an ingress rule from it. The `ecs-service` module writes both, with `service_discovery.security_group = { id = <output vpc_link_security_group_id> }`. During a deployment, ECS may stop a task while the API still sends it requests, for a few seconds, and they answer 503 (https://github.com/aws/containers-roadmap/issues/1639). To lose fewer, keep the application answering for a while after its `SIGTERM`, with a generous `stop_timeout`, or put a load balancer in front.
     - `http`: public URL that the routes forward the request to, with its method.
       - `url`: URL of the destination, with `https://`. Path parameters of the route fill the ones in braces: with `https://example.com/{proxy}` on the route `ANY /docs/{proxy+}`, `/docs/a/b` goes to `https://example.com/a/b`.
     - `service`: action of an AWS service that the routes run directly, with no function in the middle. The caller receives the answer of the service: SQS answers in XML, and EventBridge answers 200 even when an entry fails, which only `FailedEntryCount` in the answer tells.
@@ -48,7 +56,7 @@ variable "integrations" {
       - `role_arn`: ARN of the role, with the permission for the action, that API Gateway assumes to run it. Its trust policy lets `apigateway.amazonaws.com` assume it, with no condition on `aws:SourceAccount` or `aws:SourceArn`: API Gateway sends neither, and could not assume it. Whoever applies needs `iam:PassRole` on it.
       - `parameters`: parameters of the action, by the names AWS gives them, each one a constant or a value of the request, such as `$request.body` or `$request.header.x-id`. These are required: `QueueUrl` for the SQS actions, along with `MessageBody` to send and `ReceiptHandle` to delete; `Detail`, `DetailType` and `Source` for EventBridge; `StreamName`, `Data` and `PartitionKey` for Kinesis; `StateMachineArn` to start an execution and `ExecutionArn` to stop one; `Application`, `Environment`, `Configuration` and `ClientId` for AppConfig. A FIFO queue also asks for `MessageGroupId`, and for `MessageDeduplicationId` unless it deduplicates by content. Changing them or `role_arn` recreates the integration and the route: AWS refuses an update without every parameter, and the AWS provider sends only what changed.
     - `timeout_in_seconds`: how long the API waits for the answer, from 0.05 to 30 seconds, with at most 3 decimal places. Defaults to 30.
-    - `request_parameters`: changes to the request before it reaches the destination, keyed as AWS writes them: `append:header.<name>`, `overwrite:header.<name>` or `remove:header.<name>`, the same three for `querystring.<name>`, or `overwrite:path`. A value is a constant, or one of the request or of the authorizer, such as `$context.authorizer.claims.sub`, and the value of a `remove` is `''`, as in `"remove:header.x-internal" = "''"`. AWS reserves some headers, such as `Authorization`. Not with `service`.
+    - `request_parameters`: changes to the request before it reaches the destination, keyed as AWS writes them: `append:header.<name>`, `overwrite:header.<name>` or `remove:header.<name>`, the same three for `querystring.<name>`, or `overwrite:path`. A value is a constant, or one of the request or of the authorizer, such as `$context.authorizer.claims.sub`, and the value of a `remove` is `''`, as in `"remove:header.x-internal" = "''"`. AWS reserves some headers, such as `Authorization`. Not with `service`, nor on the `Host` header with `load_balancer.server_name`, which writes it.
     - `response_parameters`: changes to the answer of the destination, by the status code it answers with, from 200 to 599, such as `{ "404" = { "overwrite:statuscode" = "410" } }`. The keys are `append:header.<name>`, `overwrite:header.<name>`, `remove:header.<name>` and `overwrite:statuscode`. Changing the ones of a status code that already has some may take two `apply`: the first one can remove them, and the second writes them. Not with `service`.
   EOT
   type = map(object({
@@ -57,6 +65,15 @@ variable "integrations" {
       permission             = optional(bool, true)
       payload_format_version = optional(string, "2.0")
       timeout                = optional(number)
+    }))
+    load_balancer = optional(object({
+      listener_arn   = string
+      port           = optional(number, 443)
+      server_name    = optional(string)
+      security_group = optional(object({ id = string }))
+    }))
+    service_discovery = optional(object({
+      arn = string
     }))
     http = optional(object({
       url = string
@@ -80,10 +97,10 @@ variable "integrations" {
   validation {
     condition = alltrue([
       for integration in var.integrations : length([
-        for destination in [integration.lambda, integration.http, integration.service] : true if destination != null
+        for destination in [integration.lambda, integration.load_balancer, integration.service_discovery, integration.http, integration.service] : true if destination != null
       ]) == 1
     ])
-    error_message = "integrations[*] must have exactly one destination: lambda, http or service."
+    error_message = "integrations[*] must have exactly one destination: lambda, load_balancer, service_discovery, http or service."
   }
 
   validation {
@@ -91,6 +108,46 @@ variable "integrations" {
       for integration in var.integrations : integration.lambda == null ? true : can(regex("^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[0-9A-Za-z_-]+(:(\\$LATEST|[0-9A-Za-z_-]+))?$", integration.lambda.arn))
     ])
     error_message = "integrations[*].lambda.arn must be the ARN of a function, of one of its versions or of one of its aliases, such as \"arn:aws:lambda:us-east-1:123456789012:function:orders\"."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.load_balancer == null ? true : can(regex("^arn:aws[a-z-]*:elasticloadbalancing:[a-z0-9-]+:[0-9]{12}:listener/(app|net)/.+$", integration.load_balancer.listener_arn))
+    ])
+    error_message = "integrations[*].load_balancer.listener_arn must be the ARN of a listener of an Application or Network Load Balancer, such as \"arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/main/50dc6c495c0c9188/f2f7dc8efc522ab2\". A null usually comes from a load balancer that does not have the listener, such as the output https_listener_arn of a load-balancer module without https."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.load_balancer == null ? true : integration.load_balancer.security_group == null ? true : integration.load_balancer.security_group.id != null
+    ])
+    error_message = "integrations[*].load_balancer.security_group.id must be the ID of the security group of the load balancer. To have no rule written, leave out the whole security_group."
+  }
+
+  # Checked once the IDs are known, which they are when the load balancer already exists.
+  validation {
+    condition = var.vpc_link == null ? true : length(distinct([
+      for integration in var.integrations : jsonencode([integration.load_balancer.security_group.id, integration.load_balancer.port])
+      if integration.load_balancer == null ? false : integration.load_balancer.security_group != null
+      ])) == length([
+      for integration in var.integrations : true
+      if integration.load_balancer == null ? false : integration.load_balancer.security_group != null
+    ])
+    error_message = "integrations[*].load_balancer.security_group must be declared in only one of the integrations on the same load balancer and port: the module writes one rule in each group, and AWS refuses a second one."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service_discovery == null ? true : can(regex("^arn:aws[a-z-]*:servicediscovery:[a-z0-9-]+:[0-9]{12}:service/srv-[a-z0-9]+(\\?.*)?$", integration.service_discovery.arn))
+    ])
+    error_message = "integrations[*].service_discovery.arn must be the ARN of a service of AWS Cloud Map, such as \"arn:aws:servicediscovery:us-east-1:123456789012:service/srv-utcrh6wavdkggqtk\". A null usually comes from a service that registers in none, such as the output service_discovery_arn of an ecs-service module without service_discovery."
+  }
+
+  validation {
+    condition = var.vpc_link != null || var.vpc_link_id != null ? true : alltrue([
+      for integration in var.integrations : integration.load_balancer == null && integration.service_discovery == null
+    ])
+    error_message = "integrations[*].load_balancer and integrations[*].service_discovery are in the private network: set vpc_link, to create a link to it, or vpc_link_id, to use one that exists."
   }
 
   # Over HTTP, the requests would cross the internet in clear.
@@ -156,6 +213,17 @@ variable "integrations" {
       for integration in var.integrations : integration.service == null ? true : length(integration.request_parameters) == 0 && length(integration.response_parameters) == 0
     ])
     error_message = "integrations[*].request_parameters and integrations[*].response_parameters are not of service: write what the service receives in service.parameters."
+  }
+
+  # Both write the Host header, and one would silently take the place of the other. Header names are not
+  # case sensitive.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.load_balancer == null ? true : integration.load_balancer.server_name == null ? true : !anytrue([
+        for name in keys(integration.request_parameters) : contains(["append:header.host", "overwrite:header.host", "remove:header.host"], lower(name))
+      ])
+    ])
+    error_message = "integrations[*].request_parameters must not write the Host header with load_balancer.server_name, which writes it: drop \"overwrite:header.Host\" and the like."
   }
 
   validation {
@@ -679,6 +747,41 @@ variable "access_logs" {
   }
 }
 
+variable "vpc_link" {
+  description = <<-EOT
+    Creates a VPC link to the private network, through which the `load_balancer` and `service_discovery` integrations go, with a security group of its own, named `<name>-vpc-link`, which lets no traffic in. Leave it out and set `vpc_link_id` to use a link that exists. AWS takes links only in some availability zones of a region, 10 per region, and turns one off after 60 days without traffic: the requests then fail for a few minutes, while it comes back. Changing the subnets creates a new link before the old one goes.
+
+    - `vpc_id`: ID of the VPC.
+    - `subnet_ids`: IDs of the subnets where the link has its addresses, private ones, in two or more zones to outlive the loss of one.
+  EOT
+  type = object({
+    vpc_id     = string
+    subnet_ids = list(string)
+  })
+  default = null
+
+  validation {
+    condition     = var.vpc_link == null ? true : can(regex("^vpc-[0-9a-z]+$", var.vpc_link.vpc_id))
+    error_message = "vpc_link.vpc_id must be the ID of a VPC, such as \"vpc-0123456789abcdef0\"."
+  }
+
+  validation {
+    condition     = var.vpc_link == null ? true : try(length(var.vpc_link.subnet_ids) > 0, false)
+    error_message = "vpc_link.subnet_ids must have at least one subnet of the VPC."
+  }
+}
+
+variable "vpc_link_id" {
+  description = "ID of a VPC link that exists, such as the output `vpc_link_id` of another API, in place of `vpc_link`, or null. The module then writes no rule in a security group, so that two APIs behind the same load balancer do not write the same one: whoever creates the link writes them, as an API of this module does for its integrations with `load_balancer.security_group`."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.vpc_link_id == null ? true : var.vpc_link == null
+    error_message = "vpc_link_id and vpc_link are alternatives: set vpc_link_id to use a link that exists, or vpc_link to create one."
+  }
+}
+
 variable "execute_api_endpoint" {
   description = "Whether the API answers at the address that AWS gives it, `https://<id>.execute-api.<region>.amazonaws.com`, the one of the `url` output. Null, the default, keeps it. Set to false for an API reached only through a custom domain."
   type        = bool
@@ -705,7 +808,7 @@ variable "detailed_metrics" {
 }
 
 variable "tags" {
-  description = "Tags of the API, of the stage and of the log group, which are all the module creates that takes tags."
+  description = "Tags of the API, of the stage, of the log group, of the VPC link and of its security group."
   type        = map(string)
   default     = {}
   nullable    = false

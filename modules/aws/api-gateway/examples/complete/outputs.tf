@@ -33,6 +33,16 @@ output "stage_name" {
   value       = module.api.stage_name
 }
 
+output "vpc_link_id" {
+  description = "ID of the VPC link of the private integrations: the one the module creates, or `vpc_link_id`, or null without one. Another API of this module takes it in `vpc_link_id`."
+  value       = module.api.vpc_link_id
+}
+
+output "vpc_link_security_group_id" {
+  description = "ID of the security group of the VPC link that the module creates, or null when it creates none. What is behind the link lets it in by this ID, and the group needs a rule that lets the link out to it, which the module writes only with `load_balancer.security_group`."
+  value       = module.api.vpc_link_security_group_id
+}
+
 output "authorizer_ids" {
   description = "ID of each authorizer of `authorizers`, by name, for routes written outside of the module. Stop asking one in them before it leaves `authorizers`: AWS refuses to delete an authorizer that a route still asks."
   value       = module.api.authorizer_ids

@@ -33,6 +33,16 @@ output "stage_name" {
   value       = aws_apigatewayv2_stage.this.name
 }
 
+output "vpc_link_id" {
+  description = "ID of the VPC link of the private integrations: the one the module creates, or `vpc_link_id`, or null without one. Another API of this module takes it in `vpc_link_id`."
+  value       = local.vpc_link_id
+}
+
+output "vpc_link_security_group_id" {
+  description = "ID of the security group of the VPC link that the module creates, or null when it creates none. What is behind the link lets it in by this ID, and the group needs a rule that lets the link out to it, which the module writes only with `load_balancer.security_group`."
+  value       = one(aws_security_group.vpc_link[*].id)
+}
+
 output "authorizer_ids" {
   description = "ID of each authorizer of `authorizers`, by name, for routes written outside of the module. Stop asking one in them before it leaves `authorizers`: AWS refuses to delete an authorizer that a route still asks."
   value       = { for key, authorizer in aws_apigatewayv2_authorizer.this : key => authorizer.id }

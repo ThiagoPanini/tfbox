@@ -1,11 +1,12 @@
 /**
- * Creates an HTTP API of API Gateway whose routes call Lambda functions, public URLs and
- * actions of AWS services, with a limit of requests and access logs. Every route says who
- * may call it, and the module has no default: `public` lets anyone in, `iam` only requests
- * signed by who is allowed `execute-api:Invoke` on the route, and the name of an authorizer
- * asks it. A route without `authorization` stops the `plan`.
+ * Creates an HTTP API of API Gateway whose routes call Lambda functions, services of a private
+ * network, public URLs and actions of AWS services, with a limit of requests and access
+ * logs. Every route says who may call it, and the module has no default: `public` lets
+ * anyone in, `iam` only requests signed by who is allowed `execute-api:Invoke` on the
+ * route, and the name of an authorizer asks it. A route without `authorization` stops the
+ * `plan`.
  *
- * The functions and their roles come from outside, as the role of an action does.
+ * The functions, the services and their roles come from outside, as the role of an action does.
  * `integrations` names each destination, and `routes`, or a `contract`, says which one each
  * route calls. The whole `lambda-function` module fits in the `lambda` of an integration,
  * and the module lets the API invoke the function. The `url` output depends on no route and
@@ -95,6 +96,45 @@
  *   routes = { "POST /jobs" = { integration = "jobs", authorization = "iam" } }
  * }
  * ```
+ *
+ * A service of a private network, such as one of the `ecs-service` module, is reached through
+ * a VPC link, which `vpc_link` creates, with a security group of its own. Behind a load balancer,
+ * `load_balancer` names a listener of it. Without one, the containers register in AWS Cloud Map,
+ * and `service_discovery` names its service. The `orders` service below is behind an internal
+ * `load-balancer`, and `portal` has none:
+ *
+ * ```hcl
+ * module "api" {
+ *   source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/api-gateway/vX.Y.Z"
+ *
+ *   name     = "shop"
+ *   vpc_link = { vpc_id = var.vpc_id, subnet_ids = var.subnet_ids }
+ *
+ *   integrations = {
+ *     orders = {
+ *       load_balancer = {
+ *         listener_arn   = module.load_balancer.https_listener_arn
+ *         server_name    = "orders.example.com" # the host of the rule of the service
+ *         security_group = { id = module.load_balancer.security_group_id }
+ *       }
+ *     }
+ *     portal = { service_discovery = { arn = module.portal.service_discovery_arn } }
+ *   }
+ *
+ *   routes = {
+ *     "ANY /orders/{proxy+}" = { integration = "orders", authorization = "iam" }
+ *     "ANY /portal/{proxy+}" = { integration = "portal", authorization = "iam" }
+ *   }
+ * }
+ * ```
+ *
+ * The `orders` service does not change because of the API. Its load balancer, which stays
+ * internal, takes `ingress_rules = {}`, because the module writes the rule that lets the link in,
+ * and its certificate must come from a public authority. The `portal` service takes
+ * `service_discovery = { namespace_id = module.cluster.namespace_id, security_group = { id =
+ * module.api.vpc_link_security_group_id } }`, and `ecs-service` writes the rules between the link
+ * and its tasks. The documentation of `ecs-service` shows both services whole. With `vpc_link`,
+ * whoever applies also needs permission in EC2, for the security group of the link and its rules.
  *
  * A token of a common login needs no function: a `jwt` authorizer takes the issuer and the
  * audience, and a route may require scopes of the token. For another kind of check, write a
@@ -222,6 +262,9 @@ locals {
 
   # The destination of each route, copied from the integration that the route names.
   destinations = { for key, route in local.routes : key => var.integrations[route.integration] }
+
+  # The name on the certificate of the load balancer of each route, or null.
+  server_names = { for key, destination in local.destinations : key => destination.load_balancer == null ? null : destination.load_balancer.server_name }
 }
 
 # Reads no variable that carries the ARN of a neighbour, so that a function may receive the URL of
@@ -300,13 +343,26 @@ resource "aws_apigatewayv2_integration" "this" {
   credentials_arn     = each.value.service != null ? each.value.service.role_arn : null
   # An action of a service has no method and no address of its own.
   integration_method = each.value.service != null ? null : each.value.lambda != null ? "POST" : "ANY"
-  integration_uri    = each.value.lambda != null ? each.value.lambda.arn : each.value.http != null ? each.value.http.url : null
-  connection_type    = "INTERNET"
+  integration_uri    = try(each.value.lambda.arn, each.value.load_balancer.listener_arn, each.value.service_discovery.arn, each.value.http.url, null)
+  connection_type    = each.value.load_balancer == null && each.value.service_discovery == null ? "INTERNET" : "VPC_LINK"
+  connection_id      = each.value.load_balancer == null && each.value.service_discovery == null ? null : local.vpc_link_id
   # HTTP destinations and actions of services have only the format 1.0.
   payload_format_version = each.value.lambda == null ? "1.0" : each.value.lambda.payload_format_version
   # Seconds times 1000 is not always a whole number for Terraform, and the provider takes nothing else.
   timeout_milliseconds = floor(each.value.timeout_in_seconds * 1000 + 0.5)
-  request_parameters   = each.value.service != null ? each.value.service.parameters : each.value.request_parameters
+  # With a name, the load balancer also receives it as the host, for a rule of its listener by host.
+  request_parameters = each.value.service != null ? each.value.service.parameters : merge(
+    each.value.request_parameters,
+    { for name in local.server_names[each.key][*] : "overwrite:header.Host" => name },
+  )
+
+  dynamic "tls_config" {
+    for_each = local.server_names[each.key][*]
+
+    content {
+      server_name_to_verify = tls_config.value
+    }
+  }
 
   dynamic "response_parameters" {
     for_each = each.value.response_parameters
@@ -317,8 +373,13 @@ resource "aws_apigatewayv2_integration" "this" {
     }
   }
 
-  # No route goes live before its function accepts the requests of the API.
-  depends_on = [aws_lambda_permission.integration]
+  # No route goes live before its function accepts the requests of the API, or before the link may
+  # reach its load balancer.
+  depends_on = [
+    aws_lambda_permission.integration,
+    aws_vpc_security_group_egress_rule.vpc_link,
+    aws_vpc_security_group_ingress_rule.load_balancer,
+  ]
 
   lifecycle {
     replace_triggered_by = [terraform_data.service[each.key]]
