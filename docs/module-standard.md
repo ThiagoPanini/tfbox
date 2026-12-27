@@ -77,7 +77,7 @@ Dois casos que ele não tem, e que o `s3-bucket` resolve:
 
 ## Testes
 
-Os testes unitários ficam em `tests/unit.tftest.hcl`. Quando ele passa de umas mil linhas, vira um arquivo por assunto, com o nome do assunto, como em `modules/aws/ecs-service/tests`: quem mexe num assunto lê só o arquivo dele. O Terraform não tem como dividir valores entre arquivos, então cada um repete no topo os que usa.
+Os testes unitários ficam em `tests/unit.tftest.hcl`. Quando ele passa de umas mil linhas, vira um arquivo por assunto, com o nome do assunto em snake_case, como em `modules/aws/ecs-service/tests`: quem mexe num assunto lê só o arquivo dele. O Terraform não tem como dividir valores entre arquivos, então cada um repete no topo os que usa.
 
 Cada arquivo leva `mock_provider "aws" {}` e `command = plan` em todo `run`. Roda sem credencial, cobre a lógica condicional e cada validação, e confere o comportamento pela interface do módulo. No `plan`, ARN e URL ainda são desconhecidos: para conferi-los, use `override_during = plan`. Um `run` que planeja um exemplo só é simulado se o `versions.tf` do exemplo declara o provider.
 

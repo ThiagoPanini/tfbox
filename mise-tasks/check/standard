@@ -20,6 +20,7 @@ SHELL_MODULES = {"modules/aws/ecs-service", "modules/aws/lambda-layer"}
 EXAMPLES = {"basic", "complete"}
 CONFIGURATION_FILES = ("main.tf", "variables.tf", "outputs.tf", "versions.tf")
 UNIT_TESTS = re.compile(r"tests/[^/]+\.tftest\.hcl")
+FILE_NAME = re.compile(r"[a-z0-9_]+(\.tf|\.tftest\.hcl)")
 REQUIRED_FILES = [
     *CONFIGURATION_FILES,
     *(f"examples/{example}/{name}" for example in sorted(EXAMPLES) for name in CONFIGURATION_FILES),
@@ -79,6 +80,8 @@ def check_layout():
     for name in files:
         if re.search(r"\.tftest\.(hcl|json)$", name) and not UNIT_TESTS.fullmatch(name):
             report(name, "the gate only runs tests/*.tftest.hcl (rule 1)")
+        if name.endswith((".tf", ".tftest.hcl")) and not FILE_NAME.fullmatch(Path(name).name):
+            report(name, "must have a name in snake_case, as the ones of the resources (rule 1)")
         if Path(name).name.lower().startswith("readme"):
             report(name, "the documentation is generated from the code (rule 1)")
     for example in sorted(EXAMPLES):
