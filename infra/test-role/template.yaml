@@ -1121,6 +1121,12 @@ Resources:
             Condition:
               StringEquals:
                 iam:AWSServiceName: vpcorigin.cloudfront.amazonaws.com
+          # A function of the tests could be linked to a real KeyValueStore, and this action
+          # returns what it reads. No test needs it: publishing a function does not run it.
+          - Sid: DenyFunctionTest
+            Effect: Deny
+            Action: cloudfront:TestFunction
+            Resource: "*"
 
   TestRole:
     Type: AWS::IAM::Role
