@@ -219,7 +219,7 @@ def routed(key, integration_state, route_state, authorization="iam", service=Non
         f'aws_apigatewayv2_integration.this["{key}"]': integration_state,
         f'aws_apigatewayv2_route.this["{key}"]': route_state,
         f'terraform_data.route_authorization["{key}"]': asks(authorization),
-        f'terraform_data.service["{key}"]': stored(service, SERVICE_TYPE),
+        f'terraform_data.service_action["{key}"]': stored(service, SERVICE_TYPE),
     }
 
 
@@ -539,7 +539,7 @@ CASES = {
         queue_call(role=f"{QUEUE_ROLE}-2"),
         queue_api(),
         {
-            'terraform_data.service["POST /jobs"]': "update",
+            'terraform_data.service_action["POST /jobs"]': "update",
             'aws_apigatewayv2_integration.this["POST /jobs"]': "replace",
             'aws_apigatewayv2_route.this["POST /jobs"]': "replace",
         },
@@ -548,7 +548,7 @@ CASES = {
         queue_call(body="$request.body.order"),
         queue_api(),
         {
-            'terraform_data.service["POST /jobs"]': "update",
+            'terraform_data.service_action["POST /jobs"]': "update",
             'aws_apigatewayv2_integration.this["POST /jobs"]': "replace",
             'aws_apigatewayv2_route.this["POST /jobs"]': "replace",
         },

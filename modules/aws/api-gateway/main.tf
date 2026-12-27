@@ -297,11 +297,16 @@ locals {
   )
 
   # The partition and the region come from the ARN of the API, and not from data sources, which
-  # Terraform would only read at the apply when the call of the module has depends_on.
-  api_arn_parts = split(":", aws_apigatewayv2_api.this.arn)
+  # Terraform would only read at the apply when the call of the module has depends_on. A simulated
+  # provider gives an ARN without them, and only the authorizers of a function use them.
+  partition = try(split(":", aws_apigatewayv2_api.this.arn)[1], null)
+  region    = try(split(":", aws_apigatewayv2_api.this.arn)[3], null)
 
   # The destination of each route, copied from the integration that the route names.
   destinations = { for key, route in local.routes : key => var.integrations[route.integration] }
+
+  # Whether the destination of each route is in the private network, which the VPC link reaches.
+  in_private_network = { for key, destination in local.destinations : key => destination.load_balancer != null || destination.service_discovery != null }
 
   # The name on the certificate of the load balancer of each route, or null.
   server_names = { for key, destination in local.destinations : key => destination.load_balancer == null ? null : destination.load_balancer.server_name }
@@ -349,7 +354,7 @@ resource "aws_apigatewayv2_authorizer" "this" {
 
   # The rest is only of a function. The time is always sent: without it, the provider asks AWS to
   # keep the answers for 300 seconds.
-  authorizer_uri                    = each.value.lambda == null ? null : "arn:${local.api_arn_parts[1]}:apigateway:${local.api_arn_parts[3]}:lambda:path/2015-03-31/functions/${each.value.lambda.arn}/invocations"
+  authorizer_uri                    = each.value.lambda == null ? null : "arn:${local.partition}:apigateway:${local.region}:lambda:path/2015-03-31/functions/${each.value.lambda.arn}/invocations"
   authorizer_payload_format_version = each.value.lambda == null ? null : each.value.lambda.payload_format_version
   enable_simple_responses           = each.value.lambda == null ? null : each.value.lambda.simple_responses
   authorizer_result_ttl_in_seconds  = each.value.lambda == null ? null : each.value.lambda.cache_ttl_in_seconds
@@ -368,7 +373,7 @@ resource "aws_apigatewayv2_authorizer" "this" {
 # sends what changed (https://github.com/hashicorp/terraform-provider-aws/issues/22647). So the
 # integration is replaced when its role or a parameter changes, and its route with it. Every route has
 # one of these, because what replace_triggered_by names must exist.
-resource "terraform_data" "service" {
+resource "terraform_data" "service_action" {
   for_each = local.destinations
 
   input = each.value.service
@@ -386,8 +391,8 @@ resource "aws_apigatewayv2_integration" "this" {
   # An action of a service has no method and no address of its own.
   integration_method = each.value.service != null ? null : each.value.lambda != null ? "POST" : "ANY"
   integration_uri    = try(each.value.lambda.arn, each.value.load_balancer.listener_arn, each.value.service_discovery.arn, each.value.http.url, null)
-  connection_type    = each.value.load_balancer == null && each.value.service_discovery == null ? "INTERNET" : "VPC_LINK"
-  connection_id      = each.value.load_balancer == null && each.value.service_discovery == null ? null : local.vpc_link_id
+  connection_type    = local.in_private_network[each.key] ? "VPC_LINK" : "INTERNET"
+  connection_id      = local.in_private_network[each.key] ? local.vpc_link_id : null
   # HTTP destinations and actions of services have only the format 1.0.
   payload_format_version = each.value.lambda == null ? "1.0" : each.value.lambda.payload_format_version
   # Seconds times 1000 is not always a whole number for Terraform, and the provider takes nothing else.
@@ -424,7 +429,7 @@ resource "aws_apigatewayv2_integration" "this" {
   ]
 
   lifecycle {
-    replace_triggered_by = [terraform_data.service[each.key]]
+    replace_triggered_by = [terraform_data.service_action[each.key]]
   }
 }
 
