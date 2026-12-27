@@ -39,6 +39,9 @@ expect passes "aws/alpha complete: 2 created, module.a.aws_x.this in 65s, second
 new_run "real apply that takes too long" "success 1 apply / pending" "success 1 apply / aws/alpha" "success 1 apply / cleanup"
 expect passes "real apply: 3min06s, OVER the 3min that ADR-0001 allows" ci/watch
 
+new_run "real apply of a hosted zone" "success 1 apply / pending" "success 1 apply / aws/route53-zone" "success 1 apply / cleanup"
+expect passes "real apply: 3min06s, of the 4min that ADR-0001 allows" ci/watch
+
 new_run "real apply of a load balancer" "success 1 apply / aws/load-balancer" "success 1 check / aws/beta" "success 1 apply / cleanup"
 expect passes "real apply: 3min06s, of the 6min that ADR-0001 allows" ci/watch
 
