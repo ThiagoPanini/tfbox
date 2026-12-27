@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Prove from where the test role may be applied, and what confines the exceptions of its lint"
+#MISE description="Prove from where the test role may be applied, what it reads of the account, and what confines the exceptions of its lint"
 #MISE quiet=true
 set -euo pipefail
 
@@ -54,14 +54,91 @@ in_repo switch --quiet main
 commit "brings the role of another spec" infra/test-role/template.yaml
 expect fails "feature/harness lacks commits of main" "$apply"
 
+# --- what the role reads of the account ---
+
+# The AWS CLI and the download of the template, for a whole application of the role. The
+# account has no stack and no OIDC provider, and its default VPC and the subnets of it
+# are $FAKE_VPC and $FAKE_SUBNETS, as the CLI prints them as text. Every call of the CLI
+# goes to $CALLS.
+mkdir "$work/account"
+cat >"$work/account/curl" <<'SH'
+#!/bin/sh
+for argument; do
+  [ "$previous" != -o ] || echo template >"$argument"
+  previous=$argument
+done
+SH
+cat >"$work/account/aws" <<'SH'
+#!/bin/sh
+echo "$*" >>"$CALLS"
+case "$1 $2 $*" in
+"sts get-caller-identity "*) echo 123456789012 ;;
+"cloudformation describe-stacks "*RoleArn*) echo arn:aws:iam::123456789012:role/tfbox-ci-test-role ;;
+"cloudformation describe-stacks "*)
+  echo "Stack with id tfbox-ci-test-role does not exist" >&2
+  exit 254
+  ;;
+"iam get-open-id-connect-provider "*)
+  echo "An error occurred (NoSuchEntity)" >&2
+  exit 254
+  ;;
+"ec2 describe-vpcs "*) echo "$FAKE_VPC" ;;
+"ec2 describe-subnets "*) echo "$FAKE_SUBNETS" ;;
+"cloudformation deploy "*) ;;
+*)
+  echo "the fake does not know: $*" >&2
+  exit 1
+  ;;
+esac
+SH
+chmod +x "$work/account/curl" "$work/account/aws"
+export CALLS=$work/calls FAKE_VPC FAKE_SUBNETS
+# The region of the tests, as the CI knows it.
+region=$(sed -n 's/^  AWS_REGION: //p' .github/workflows/apply.yml)
+
+# Starts a case with an account whose default VPC and subnets are the given ones.
+new_account() {
+  new_remote "$1"
+  FAKE_VPC=$2 FAKE_SUBNETS=$3
+  : >"$CALLS"
+}
+
+# Checks that the CLI was, or was not, called with a command that starts as given.
+expect_call() {
+  local expected=$1 wanted=${2:-called} found=absent
+  ! grep -qF -- "$expected" "$CALLS" || found=called
+  if [[ $found == "$wanted" ]]; then
+    echo "ok   calls: $name: $wanted $expected"
+  else
+    echo "FAIL calls: $name: expected $wanted: $expected" >&2
+    cat "$CALLS" >&2
+    status=1
+  fi
+}
+
+new_account "default network of the test region" vpc-0dd $'subnet-0d1\tsubnet-0d2'
+PATH=$work/account:$PATH expect passes "Test role: arn:aws:iam::123456789012:role/tfbox-ci-test-role" "$apply"
+expect_call "ec2 describe-vpcs --region $region --filters Name=is-default,Values=true"
+expect_call "ec2 describe-subnets --region $region --filters Name=vpc-id,Values=vpc-0dd"
+# The asterisk makes each one match the ID and also the ARN.
+expect_call "DefaultVpcId=vpc-0dd DefaultSubnets=*subnet-0d1,*subnet-0d2"
+
+new_account "account without a default VPC" None ""
+PATH=$work/account:$PATH expect fails "No default VPC in $region." "$apply"
+expect_call "cloudformation deploy" absent
+
+new_account "default VPC without a subnet" vpc-0dd ""
+PATH=$work/account:$PATH expect fails "No subnet in the default VPC of $region." "$apply"
+expect_call "cloudformation deploy" absent
+
 # --- what the exceptions of the lint ask for ---
 
-# Runs the lint on a copy of tests/test-role/api.yaml, edited by a sed script. It must
-# exit as expected, "passes" or "fails", and print the message.
+# Runs the lint on a copy of $fixture, edited by a sed script. It must exit as
+# expected, "passes" or "fails", and print the message.
 expect_lint() {
   local outcome=$1 case=$2 message=$3 script=$4 actual=passes output
   local copy=$work/${case// /-}.yaml
-  sed "$script" tests/test-role/api.yaml >"$copy"
+  sed "$script" "$fixture" >"$copy"
   output=$(mise run check:test-role "$copy" 2>&1) || actual=fails
   if [[ $actual == "$outcome" && $output == *"$message"* ]]; then
     echo "ok   check:test-role: $case"
@@ -85,6 +162,7 @@ api=arn:aws:apigateway:ca-central-1::
 certificates='arn:aws:acm:ca-central-1:123456789012:certificate/*'
 discovery=arn:aws:servicediscovery:ca-central-1:123456789012
 
+fixture=tests/test-role/api.yaml
 expect_lint passes "statements of the API" "TestRoleApiPolicy:" ""
 # The list of actions of cfn-lint lacks one that AWS asks for. Without the exception of
 # the policy, the lint refuses it.
@@ -132,5 +210,46 @@ expect_refused "discovery service created without the tag of the tests" CreateDi
   "servicediscovery:CreateService on $discovery:service/*"
 expect_refused "namespace of someone else deleted" ChangeTestDiscovery "$no_condition" \
   "servicediscovery:DeleteNamespace on $discovery:namespace/*"
+
+# --- the networks ---
+
+fixture=tests/test-role/network.yaml
+ec2=arn:aws:ec2:ca-central-1:123456789012
+
+expect_lint passes "statements of the networks" "TestRoleNetworkPolicy:" ""
+
+# What makes a network has only an id in its ARN: the Name tag confines it, in one region.
+expect_refused "network created without the tag of the tests" CreateNetworksWithTheName "$no_condition" \
+  "ec2:AllocateAddress on $ec2:*"
+expect_refused "network created in any region" CreateNetworksWithTheName 's|:ca-central-1:|:*:|' \
+  "ec2:AllocateAddress on arn:aws:ec2:*:123456789012:*"
+expect_refused "tag written on a network at any time" TagNetworksOnCreation "$no_condition" \
+  "ec2:CreateTags on $ec2:*"
+# One more value would let the role tag what another action makes.
+expect_refused "tag written along with another creation" TagNetworksOnCreation \
+  's/^\( *- \)CreateVpcEndpoint$/&\n\1RunInstances/' "ec2:CreateTags on $ec2:*"
+expect_refused "network built on one of someone else" ChangeAndBuildOnTestNetworks "$no_condition" \
+  "ec2:CreateFlowLogs on $ec2:*"
+
+# The group that is born with a VPC has no tag yet.
+expect_refused "group of the default VPC named" NameTheDefaultGroupOfTestVpcs '{/ArnNotEquals:/,/ec2:Vpc:/d}' \
+  "ec2:CreateTags on $ec2:security-group/*"
+expect_refused "group that has a name named again" NameTheDefaultGroupOfTestVpcs '{/"Null":/,/aws:ResourceTag/d}' \
+  "ec2:CreateTags on $ec2:security-group/*"
+expect_refused "anything without a name named" NameTheDefaultGroupOfTestVpcs 's|:security-group/\*$|:*|' \
+  "ec2:CreateTags on $ec2:*"
+
+expect_refused "interface of any VPC deleted" DeleteInterfacesLeftByFunctions "$no_condition" \
+  "ec2:DeleteNetworkInterface on $ec2:network-interface/*"
+expect_refused "interface of another VPC deleted" DeleteInterfacesLeftByFunctions 's|:vpc/[$]{DefaultVpcId}$|:vpc/*|' \
+  "ec2:DeleteNetworkInterface on $ec2:network-interface/*"
+
+# What Lambda asks of the role of a function in a VPC, which only takes "*".
+expect_refused "interface of any region in the boundary" AttachTestFunctionsToTheNetwork "$no_condition" \
+  "ec2:CreateNetworkInterface on *"
+expect_refused "action next to those of an interface" AttachTestFunctionsToTheNetwork \
+  's/ec2:UnassignPrivateIpAddresses$/ec2:ModifyNetworkInterfaceAttribute/' "ec2:ModifyNetworkInterfaceAttribute on *"
+expect_refused "another read of EC2 on every resource" ReadNetworkOfAFunction \
+  's/ec2:GetSecurityGroupsForVpc$/ec2:GetConsoleOutput/' "ec2:GetConsoleOutput on *"
 
 exit "$status"

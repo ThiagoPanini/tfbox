@@ -18,6 +18,8 @@ REPO="ThiagoPanini/tfbox"
 # the names this one holds.
 REGION="sa-east-1"
 STACK="tfbox-ci-test-role"
+# Where the tests run, and where the default VPC that the template asks for is.
+TEST_REGION="ca-central-1"
 OIDC_HOST="token.actions.githubusercontent.com"
 AUDIENCE="sts.amazonaws.com"
 
@@ -95,6 +97,31 @@ should_create_oidc_provider() {
   fi
 }
 
+# The default VPC of the test region, as the template takes it.
+default_vpc() {
+  local vpc
+  vpc=$(aws ec2 describe-vpcs --region "$TEST_REGION" --filters Name=is-default,Values=true \
+    --query 'Vpcs[0].VpcId' --output text)
+  if [[ $vpc != vpc-* ]]; then
+    echo "No default VPC in $TEST_REGION." >&2
+    return 1
+  fi
+  echo "$vpc"
+}
+
+# Its subnets, each one after an asterisk, which matches the ID and also the ARN: AWS does
+# not say which one the key of the condition brings.
+default_subnets() {
+  local subnets
+  subnets=$(aws ec2 describe-subnets --region "$TEST_REGION" --filters "Name=vpc-id,Values=$1" \
+    --query 'Subnets[].SubnetId' --output text)
+  if [[ $subnets != subnet-* ]]; then
+    echo "No subnet in the default VPC of $TEST_REGION." >&2
+    return 1
+  fi
+  echo "*${subnets//$'\t'/,*}"
+}
+
 # A provider created by someone else may not accept the audience the CI sends.
 ensure_audience() {
   local provider_arn="$1" audiences
@@ -107,7 +134,7 @@ ensure_audience() {
 }
 
 main() {
-  local account provider_arn status create_provider role_arn
+  local account provider_arn status create_provider vpc subnets role_arn
 
   # Global, not local: the EXIT trap runs after main has returned.
   WORKDIR=$(mktemp -d)
@@ -134,11 +161,13 @@ main() {
     ensure_audience "$provider_arn"
   fi
 
+  vpc=$(default_vpc)
+  subnets=$(default_subnets "$vpc")
   # shellcheck disable=SC2310 # cfn is a single command: without set -e it still returns its status
   if ! cfn deploy \
     --stack-name "$STACK" \
     --template-file "$WORKDIR/template.yaml" \
-    --parameter-overrides "CreateOidcProvider=$create_provider" \
+    --parameter-overrides "CreateOidcProvider=$create_provider" "DefaultVpcId=$vpc" "DefaultSubnets=$subnets" \
     --capabilities CAPABILITY_NAMED_IAM \
     --no-fail-on-empty-changeset; then
     echo "Deploy failed. Failed resources:" >&2

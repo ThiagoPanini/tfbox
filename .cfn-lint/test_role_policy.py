@@ -9,12 +9,29 @@ from cfnlint.rules import CloudFormationLintRule, RuleMatch
 # Of a managed policy, without counting whitespace.
 MAX_SIZE = 6144
 ACCOUNT = "123456789012"
+# Samples of the parameters that name the default VPC of the test region.
+DEFAULT_VPC = "vpc-00000000000000000"
+PARAMETERS = {"DefaultVpcId": DEFAULT_VPC, "DefaultSubnets": [f"*subnet-0000000000000000{n}" for n in range(4)]}
+DEFAULT_VPC_ARN = f"arn:aws:ec2:ca-central-1:{ACCOUNT}:vpc/{DEFAULT_VPC}"
+# What the role creates to make a network, besides a security group.
+NETWORK_CREATIONS = [
+    "AllocateAddress",
+    "CreateFlowLogs",
+    "CreateInternetGateway",
+    "CreateNatGateway",
+    "CreateRouteTable",
+    "CreateSubnet",
+    "CreateVpc",
+    "CreateVpcEndpoint",
+]
 # What an Allow may give, as pairs of action and resource. Each pair after the
 # first is an exception to the confinement by prefix: a new one is a change of the
 # security boundary of the project.
 ALLOWED = (
     (r".+", r"[^*?]*[:/]tfbox-test-\*"),
     (r"[a-z0-9-]+:(List|Describe)[A-Za-z]+", r".+"),
+    # A read, which Lambda makes with the permissions of whoever attaches a function.
+    (r"ec2:GetSecurityGroupsForVpc", r"\*"),
     (r"iam:GetPolicy(Version)?", r"arn:aws:iam::aws:policy/\*"),
     # AWS fixes what these two can do, and only its service assumes them.
     (
@@ -64,9 +81,9 @@ CHANGES_TEST_RECORDS = {
     "Null": {"route53:ChangeResourceRecordSetsNormalizedRecordNames": "false"},
     "ForAllValues:StringLike": {"route53:ChangeResourceRecordSetsNormalizedRecordNames": "*tfbox-test-*.test"},
 }
-# What an Allow may give only under a condition, by a tag, by the name of a record or
-# by the region, as triples of action, resource and the condition that the statement
-# must have.
+# What an Allow may give only under a condition, by a tag, by the name of a record, by
+# the region or by the VPC, as triples of action, resource and the condition that the
+# statement must have.
 ALLOWED_BY_CONDITION = (
     (r"ec2:CreateSecurityGroup", r".+:security-group/\*", GIVES_THE_NAME),
     # AWS also checks the creation against the VPC, without the tags of the request.
@@ -85,6 +102,28 @@ ALLOWED_BY_CONDITION = (
     # and without the tags of the request. To IAM, ${*} is that asterisk and not a
     # wildcard, so this gives no tag to a target that exists.
     (r"application-autoscaling:TagResource", r".+:scalable-target/\$\{\*\}", {}),
+    # What makes a network is confined by the Name tag as a security group is, and the
+    # creation carries the tag.
+    (rf"ec2:({'|'.join(NETWORK_CREATIONS)})", r".+:ec2:ca-central-1:\d+:\*", GIVES_THE_NAME),
+    (r"ec2:CreateTags", r".+:ec2:ca-central-1:\d+:\*", {"StringEquals": {"ec2:CreateAction": NETWORK_CREATIONS}}),
+    # A creation is also checked against what it is built on, by the tag of the parent.
+    (r"ec2:Create(FlowLogs|NatGateway|Route|RouteTable|Subnet|VpcEndpoint)", r".+:ec2:ca-central-1:\d+:\*", HAS_THE_NAME),
+    # A new VPC brings a security group with no tag, which gets the name of the tests,
+    # and never the one of the default VPC.
+    (
+        r"ec2:CreateTags",
+        r".+:security-group/\*",
+        GIVES_THE_NAME | {"Null": {"aws:ResourceTag/Name": "true"}, "ArnNotEquals": {"ec2:Vpc": DEFAULT_VPC_ARN}},
+    ),
+    # Lambda leaves interfaces without a tag. AWS refuses to delete one in use.
+    (r"ec2:DeleteNetworkInterface", r".+:network-interface/\*", {"ArnEquals": {"ec2:Vpc": DEFAULT_VPC_ARN}}),
+    # For the boundary: what Lambda asks of the role of a function in a VPC, on every
+    # resource. An interface by itself opens nothing.
+    (
+        r"ec2:((Create|Delete)NetworkInterface|(Assign|Unassign)PrivateIpAddresses)",
+        r"\*",
+        {"StringEquals": {"aws:RequestedRegion": "ca-central-1"}},
+    ),
     # No wildcard, which could include an action that writes tags.
     (r"(ec2|application-autoscaling):(?!Create|(?i:\w*tag))[A-Za-z]+", r".+", HAS_THE_NAME),
     (r"route53:ChangeResourceRecordSets", r"arn:aws:route53:::hostedzone/\*", CHANGES_TEST_RECORDS),
@@ -134,7 +173,7 @@ def as_list(value):
 def requires(condition, required):
     """Whether a condition has all that is required. More operators and keys only narrow it, and more values open it."""
     return all(
-        as_list(condition.get(operator, {}).get(key)) == [value]
+        as_list(condition.get(operator, {}).get(key)) == as_list(value)
         for operator, keys in required.items()
         for key, value in keys.items()
     )
@@ -181,8 +220,11 @@ class TestRolePolicies(CloudFormationLintRule):
             return node
         if "Fn::Sub" in node:
             text = node["Fn::Sub"].replace("${AWS::Partition}", "aws").replace("${AWS::AccountId}", ACCOUNT)
+            text = text.replace("${DefaultVpcId}", DEFAULT_VPC)
             # What CloudFormation leaves for IAM to read.
             return text.replace("${!", "${")
+        if node.get("Ref") in PARAMETERS:
+            return PARAMETERS[node["Ref"]]
         if "Ref" in node:
             policy = cfn.get_resources("AWS::IAM::ManagedPolicy")[node["Ref"]]
             return f"arn:aws:iam::{ACCOUNT}:policy/{policy['Properties']['ManagedPolicyName']}"

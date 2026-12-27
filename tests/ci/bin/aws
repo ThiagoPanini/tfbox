@@ -3,14 +3,18 @@
 
 It refuses what AWS refuses because something else depends on the resource, and
 what the policies of the role do not allow. They come from the template in
-infra/test-role/template.yaml, or from the one in $FAKE_AWS_TEMPLATE.
+infra/test-role/template.yaml, or from the one in $FAKE_AWS_TEMPLATE. The default
+VPC that the parameters of the template name is vpc-0dd, with the subnets
+subnet-0d1 and subnet-0d2.
 
 Of the conditions, it knows the region, the tags of the request and of the
 resource, the permissions boundary, which every role of the account has, the names
 of the records that a change writes, the VPC of a new zone, the origin of the key of
-a certificate of ACM, and whether a request is one that an AWS service makes for the
-role, as Cloud Map does with the zone of a namespace. One that it does not know never
-opens anything: an Allow with it is left out, and a Deny with it applies.
+a certificate of ACM, the VPC of a resource of EC2, the subnets and the public IP of
+a service, the VPC of a function, and whether a request is one that an AWS service
+makes for the role, as Cloud Map does with the zone of a namespace. One that it does
+not know never opens anything: an Allow with it is left out, and a Deny with it
+applies.
 
 The keys of the account are the kinds of resource below, where a security group
 and a scalable target go with their tags, a service with how many tasks it wants, a
@@ -31,6 +35,9 @@ SOA that every zone has, a query logging config with its zone, and:
   with its namespace;
 - certificates: the ones of ACM, each by its id, with its tags, its key_type, RSA_2048
   if not told, and its origin, CUSTOMER_PROVIDED if not told;
+- vpcs, subnets, route_tables and network_interfaces: each by its id, with its tags
+  and, but for a VPC, the vpc that it is in;
+- security_group_vpcs: the VPC of each security group that has one;
 - log_groups_us_east_1: the log groups of that region, and not of the test one;
 - off_limits: what no operation may name, because not even reading it is right;
 - security_group_rules: the group of each rule, its direction and the group or the range
@@ -71,6 +78,11 @@ import sys
 from pathlib import Path
 
 ARN = "arn:aws:{}:ca-central-1:123456789012:{}"
+# The default VPC of the region and its subnets, and the parameters of the template
+# that name them, as apply.sh writes them.
+DEFAULT_VPC = "vpc-0dd"
+DEFAULT_SUBNETS = ["subnet-0d1", "subnet-0d2"]
+PARAMETERS = {"DefaultVpcId": DEFAULT_VPC, "DefaultSubnets": [f"*{subnet}" for subnet in DEFAULT_SUBNETS]}
 # The options that name a resource, and what comes before the name in its ARN.
 TARGETS = {
     "rule": "rule/", "name": "rule/", "function-name": "function:", "layer-name": "layer:", "service": "service/",
@@ -80,7 +92,7 @@ TARGETS = {
     "table-name": "table/", "role-name": "role/", "policy-arn": "policy/", "group-id": "security-group/",
     "resources": "security-group/", "resource-id": "scalable-target/", "resource-arn": "", "alarm-names": "alarm:",
     "load-balancer-arn": "", "target-group-arn": "", "server-certificate-name": "server-certificate/",
-    "bucket": "",
+    "bucket": "", "route-table-id": "route-table/", "network-interface-id": "network-interface/",
     # Of Route 53 and of Cloud Map, whose ARNs are built apart.
     "hosted-zone-id": "", "id": "",
     # Of API Gateway, whose paths are built apart, and of ACM.
@@ -118,6 +130,10 @@ BOUNDARY = "arn:aws:iam::123456789012:policy/tfbox-ci-test-boundary"
 # the identifier in their ARN.
 TAGGED = {
     "ec2:security-group": "security_groups",
+    "ec2:vpc": "vpcs",
+    "ec2:subnet": "subnets",
+    "ec2:route-table": "route_tables",
+    "ec2:network-interface": "network_interfaces",
     "application-autoscaling:scalable-target": "scalable_targets",
     "apigateway:apis": "apis",
     "apigateway:vpclinks": "vpc_links",
@@ -125,23 +141,30 @@ TAGGED = {
     "servicediscovery:namespace": "namespaces",
     "servicediscovery:service": "discovery_services",
 }
+# The ones of EC2 that are in no VPC, and so never have the key of one.
+OUTSIDE_A_VPC = {"vpc", "elastic-ip", "internet-gateway", "vpc-flow-log"}
 # A security group and a scalable target are their tags. The others have more.
 TAGS_ALONE = {"security_groups", "scalable_targets"}
 # The operations that AWS only authorizes for all the resources, although they name one.
 UNSCOPED = {"list-services", "deregister-task-definition", "create-hosted-zone"}
 # The keys that may have many values in a request, and need an operator for them.
-MANY_VALUES = {"aws:TagKeys", "route53:ChangeResourceRecordSetsNormalizedRecordNames"}
+MANY_VALUES = {"aws:TagKeys", "route53:ChangeResourceRecordSetsNormalizedRecordNames", "ecs:subnet", "lambda:VpcIds"}
 # How each operator compares, whether any value of the request or all of them have to
-# match, and whether it asks for that or for the opposite.
+# match, and whether it asks for that or for the opposite. With ForAnyValue, one value
+# is enough, also to differ.
 OPERATORS = {
+    "Bool": (operator.eq, any, True),
     "BoolIfExists": (operator.eq, any, True),
     "StringEquals": (operator.eq, any, True),
     "StringEqualsIfExists": (operator.eq, any, True),
     "StringNotEquals": (operator.eq, any, False),
     "StringLike": (fnmatch.fnmatchcase, any, True),
     "StringNotLike": (fnmatch.fnmatchcase, any, False),
+    "ArnEquals": (fnmatch.fnmatchcase, any, True),
     "ArnNotEquals": (fnmatch.fnmatchcase, any, False),
     "ForAnyValue:StringEquals": (operator.eq, any, True),
+    "ForAnyValue:StringNotEquals": (operator.eq, any, False),
+    "ForAnyValue:StringNotLike": (fnmatch.fnmatchcase, any, False),
     "ForAllValues:StringLike": (fnmatch.fnmatchcase, all, True),
 }
 
@@ -159,9 +182,10 @@ for argument in arguments:
         values = options.setdefault(argument[2:], [])
     else:
         values.append(argument)
-if "service" in options:
-    # Its name goes with the one of its cluster.
-    options["service"] = [f"{options['cluster'][0]}/{options['service'][0]}"]
+for option in ("service", "service-name"):
+    if option in options:
+        # Its name goes with the one of its cluster.
+        options["service"] = [f"{options['cluster'][0]}/{options[option][0]}"]
 targets, before_name = next(((options[name], TARGETS[name]) for name in TARGETS if name in options), ([], ""))
 target = targets[0] if targets else None
 request_tags = dict(
@@ -246,8 +270,11 @@ def role_statements():
         match value:
             case {"!Sub": text}:
                 text = text.replace("${AWS::Partition}", "aws").replace("${AWS::AccountId}", "123456789012")
+                text = text.replace("${DefaultVpcId}", DEFAULT_VPC)
                 # What CloudFormation leaves for IAM to read.
                 return text.replace("${!", "${")
+            case {"!Ref": name} if name in PARAMETERS:
+                return PARAMETERS[name]
             case {"!Ref": name}:
                 return f"arn:aws:iam::123456789012:policy/{resources[name]['Properties']['ManagedPolicyName']}"
             case dict() if not any(key.startswith("!") for key in value):
@@ -268,6 +295,26 @@ def known(kind):
     if kind == "certificates":
         gone = gone | account.get("fading_certificates", {})
     return account.get(kind, {}) | gone
+
+
+def vpc_of_subnet(subnet):
+    """The ID of the VPC of a subnet, by its ID or its ARN. None if the account does not say."""
+    identifier = subnet.rpartition("/")[2]
+    return DEFAULT_VPC if identifier in DEFAULT_SUBNETS else account.get("subnets", {}).get(identifier, {}).get("vpc")
+
+
+def vpc_of(kind, identifier):
+    """The ARN of the VPC of a resource of EC2, none if it is in no VPC. None if the fake cannot tell."""
+    if kind in OUTSIDE_A_VPC:
+        return []
+    if identifier == "new":
+        # A creation names the VPC that it is made in.
+        found = options.get("vpc-id", [None])[0]
+    elif kind == "security-group":
+        found = account.get("security_group_vpcs", {}).get(identifier)
+    else:
+        found = known(TAGGED.get(f"ec2:{kind}", "")).get(identifier, {}).get("vpc")
+    return [ARN.format("ec2", f"vpc/{found}")] if found else None
 
 
 def values_of(key, action, resource, part_of):
@@ -291,6 +338,18 @@ def values_of(key, action, resource, part_of):
     if name == "acm:CertificateKeyPairOrigin":
         certificate = account.get("certificates", {}).get(identifier) if tagged == "certificates" else None
         return [] if certificate is None else [certificate.get("origin", "CUSTOMER_PROVIDED")]
+    if name == "ec2:Vpc":
+        return vpc_of(kind, identifier)
+    network = " ".join(options.get("network-configuration", []))
+    if name == "ecs:subnet":
+        found = re.search(r"subnets=\[([^\]]*)\]", network)
+        return found[1].split(",") if found else []
+    if name == "ecs:auto-assign-public-ip":
+        return ["true" if "assignPublicIp=ENABLED" in network else "false"] if network else []
+    if name == "lambda:VpcIds":
+        subnets = re.findall(r"subnet-\w+", " ".join(options.get("vpc-config", [])))
+        vpcs = {vpc_of_subnet(subnet) for subnet in subnets}
+        return None if None in vpcs else sorted(vpcs)
     if name == "iam:PermissionsBoundary" and target in account.get("roles", {}):
         return [BOUNDARY]
     if name == "ec2:CreateAction":
@@ -298,8 +357,11 @@ def values_of(key, action, resource, part_of):
     # AWS checks the tag of a new scalable target without telling the tags of the request.
     if identifier == "*" and name in ("aws:TagKeys", "aws:RequestTag"):
         return []
-    # EC2 does not tell them when it checks a VPC, which has none here. A creation that
-    # takes no resource tells them.
+    # EC2 does not tell them when it checks a creation against what it is built on.
+    creating = action.startswith("ec2:Create") and action != "ec2:CreateTags"
+    if creating and identifier != "new" and name in ("aws:TagKeys", "aws:RequestTag"):
+        return []
+    # A creation that takes no resource tells them.
     if (tagged or resource == "*") and name == "aws:TagKeys":
         return list(request_tags)
     if (tagged or resource == "*") and name == "aws:RequestTag" or tagged and name == "aws:ResourceTag":
@@ -328,8 +390,11 @@ def meets(condition, action, resource, part_of):
                 answers.add(True)
             else:
                 matches, over, wanted = OPERATORS[test]
-                matched = (any(matches(value, item) for item in as_list(expected)) for value in values)
-                answers.add(over(matched) == wanted)
+                matched = [any(matches(value, item) for item in as_list(expected)) for value in values]
+                if test.startswith("ForAnyValue:"):
+                    answers.add(any(one == wanted for one in matched))
+                else:
+                    answers.add(over(matched) == wanted)
     return False if False in answers else None if None in answers else True
 
 
@@ -352,6 +417,11 @@ def authorizations():
         group, vpc = ARN.format("ec2", "security-group/new"), ARN.format("ec2", f"vpc/{options['vpc-id'][0]}")
         tagging = [("CreateTags", group, operation)] if request_tags else []
         return [(operation, group, None), (operation, vpc, None), *tagging]
+    if command in ("create-vpc", "create-subnet"):
+        made = ARN.format("ec2", f"{command.removeprefix('create-')}/new")
+        parents = [ARN.format("ec2", f"vpc/{vpc}") for vpc in options.get("vpc-id", [])]
+        tagging = [("CreateTags", made, operation)] if request_tags else []
+        return [(operation, made, None), *((operation, parent, None) for parent in parents), *tagging]
     if command == "register-scalable-target" and request_tags:
         # AWS checks the tag as another action, on an asterisk in the place of the ID.
         return [(operation, arn_of(target), None), ("TagResource", ARN.format(service, "scalable-target/*"), None)]
@@ -748,6 +818,16 @@ def unsubscribe():
     account["topics"][subscription[-2]].remove(subscription[-1])
 
 
+def create_network_part(kind, **more):
+    identifier = f"{kind[:-1]}-{len(names(kind)) + 1}"
+    account.setdefault(kind, {})[identifier] = {"tags": request_tags} | more
+    return identifier
+
+
+def create_service():
+    account.setdefault("services", {})[target] = int(options.get("desired-count", [0])[0])
+
+
 def create_security_group():
     identifier = f"sg-{len(names('security_groups')) + 1}"
     account.setdefault("security_groups", {})[identifier] = request_tags
@@ -876,6 +956,8 @@ OPERATIONS = {
             {"FunctionName": name, "Environment": {"Variables": {"OWNER": "someone-else"}}} for name in names("functions")
         ]
     },
+    "lambda create-function": lambda: account.setdefault("functions", []).append(target),
+    "lambda update-function-configuration": lambda: None,
     "lambda delete-function": lambda: delete("functions", target),
     "lambda list-layers": lambda: {"Layers": [{"LayerName": name} for name in names("layers")]},
     "lambda list-layer-versions": lambda: {"LayerVersions": [{"Version": v} for v in account["layers"][target]]},
@@ -891,6 +973,9 @@ OPERATIONS = {
     "ecs describe-clusters": describe_clusters,
     "ecs delete-cluster": delete_cluster,
     "ecs list-services": list_services,
+    "ecs create-service": create_service,
+    "ecs update-service": lambda: None,
+    "ecs create-task-set": lambda: None,
     "ecs delete-service": delete_service,
     "ecs list-task-definitions": list_task_definitions,
     "ecs deregister-task-definition": deregister_task_definition,
@@ -934,6 +1019,11 @@ OPERATIONS = {
         ]
     },
     "ecr delete-repository": delete_repository,
+    "ec2 create-vpc": lambda: {"Vpc": {"VpcId": create_network_part("vpcs")}},
+    "ec2 create-subnet": lambda: {"Subnet": {"SubnetId": create_network_part("subnets", vpc=options["vpc-id"][0])}},
+    "ec2 create-route": lambda: {"Return": True},
+    "ec2 create-tags": lambda: account["security_groups"][target].update(request_tags),
+    "ec2 delete-network-interface": lambda: delete("network_interfaces", target),
     "ec2 create-security-group": create_security_group,
     "ec2 describe-security-groups": describe_security_groups,
     "ec2 describe-security-group-rules": describe_security_group_rules,

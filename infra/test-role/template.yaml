@@ -7,8 +7,12 @@ AWSTemplateFormatVersion: "2010-09-09"
 # `tfbox-ci-test-boundary` policy. They live in ca-central-1, except for Route 53,
 # which is global, and the log of its queries, which only exists in us-east-1.
 # IAM cannot limit how many tasks a service runs. The examples ask for none, and a
-# task would have no way out to pull an image: no public IP, and no permission to
-# create a gateway, a route or an endpoint.
+# task would have no way out to pull an image: it gets no public IP, and a service
+# only goes to the subnets of the default VPC, which has no NAT, no endpoint and no
+# IPv6. The role also makes networks of its own, with their ways out, where no ECS
+# service, no function and no Elastic IP on an interface goes. The default VPC and
+# its subnets are parameters, which apply.sh reads: their IDs stay out of the
+# repository.
 # A hosted zone has only an id in its ARN and takes no condition by tag. The role
 # only changes records of test names, but reads and tags every zone of the account
 # and can delete one that has no records of its own. It creates a public zone by
@@ -29,6 +33,14 @@ Parameters:
       "false" when the account already has a GitHub OIDC provider that this stack
       did not create. apply.sh decides it.
 
+  DefaultVpcId:
+    Type: String
+    AllowedPattern: vpc-[0-9a-f]+
+    Description: Default VPC of the test region, the only one where the tests create ECS services. apply.sh reads it.
+  DefaultSubnets:
+    Type: CommaDelimitedList
+    Description: Subnets of the default VPC, each one with an asterisk before its ID. apply.sh reads them.
+
 Conditions:
   ShouldCreateOidcProvider: !Equals [!Ref CreateOidcProvider, "true"]
 
@@ -46,7 +58,8 @@ Resources:
         - sts.amazonaws.com
 
   # Ceiling of every role created by the tests. Test functions and containers only
-  # write logs; nothing here may exceed what the test role itself can do.
+  # write logs. What a function in a network and the log of a network ask for besides
+  # stays in the region of the tests.
   TestRoleBoundary:
     Type: AWS::IAM::ManagedPolicy
     Properties:
@@ -62,6 +75,31 @@ Resources:
             Resource:
               - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/lambda/tfbox-test-*
               - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/ecs/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/vpc/tfbox-test-*
+          - Sid: FindTheLogOfTheNetwork
+            Effect: Allow
+            Action:
+              - logs:DescribeLogGroups
+              - logs:DescribeLogStreams
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: ca-central-1
+          # Lambda refuses a function in a VPC whose role lacks any of these, and asks for
+          # them on every resource. An interface by itself opens nothing.
+          - Sid: AttachTestFunctionsToTheNetwork
+            Effect: Allow
+            Action:
+              - ec2:AssignPrivateIpAddresses
+              - ec2:CreateNetworkInterface
+              - ec2:DeleteNetworkInterface
+              - ec2:DescribeNetworkInterfaces
+              - ec2:DescribeSubnets
+              - ec2:UnassignPrivateIpAddresses
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: ca-central-1
 
   TestRolePolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -95,6 +133,7 @@ Resources:
               - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/apigateway/tfbox-test-*
               - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/ecs/containerinsights/tfbox-test-*
               - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/ecs/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/vpc/tfbox-test-*
               - !Sub arn:${AWS::Partition}:events:ca-central-1:${AWS::AccountId}:rule/tfbox-test-*
               - !Sub arn:${AWS::Partition}:ecs:ca-central-1:${AWS::AccountId}:cluster/tfbox-test-*
               - !Sub arn:${AWS::Partition}:ecs:ca-central-1:${AWS::AccountId}:service/tfbox-test-*
@@ -133,7 +172,8 @@ Resources:
             Resource: !Sub arn:${AWS::Partition}:kms:ca-central-1:${AWS::AccountId}:key/*
           # Listing has no resource level permission. The cleanup by prefix needs
           # it, and therefore sees metadata of the whole account. The examples also
-          # look up the default VPC: of the network, the role only reads.
+          # look up the default VPC, where the role builds no network: what it does
+          # with networks of its own is in the last policy.
           - Sid: List
             Effect: Allow
             Action:
@@ -303,15 +343,14 @@ Resources:
                   - ecs-tasks.amazonaws.com
                   - apigateway.amazonaws.com
                   - s3.amazonaws.com
+                  - vpc-flow-logs.amazonaws.com
+          # The second line is every policy of the role, and its boundary.
           - Sid: DenyTouchingOwnIdentity
             Effect: Deny
             Action: iam:*
             Resource:
               - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/tfbox-ci-test-role
-              - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/tfbox-ci-test-policy
-              - !Ref TestRoleOptionalPolicy
-              - !Ref TestRoleApiPolicy
-              - !Ref TestRoleBoundary
+              - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/tfbox-ci-test-*
 
   # What only the optional parts of a module need, and load balancers, buckets and
   # zones: a managed policy holds 6144 characters. The denials above also apply to it.
@@ -742,6 +781,178 @@ Resources:
             Action: servicediscovery:ListInstances
             Resource: !Sub arn:${AWS::Partition}:servicediscovery:ca-central-1:${AWS::AccountId}:service/*
 
+  # The networks of the tests, and what keeps every test container without a way out.
+  TestRoleNetworkPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: tfbox-ci-test-network-policy
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # What makes a network has only an id in its ARN: confined by the Name tag.
+          - Sid: CreateNetworksWithTheName
+            Effect: Allow
+            Action:
+              - ec2:AllocateAddress
+              - ec2:CreateFlowLogs
+              - ec2:CreateInternetGateway
+              - ec2:CreateNatGateway
+              - ec2:CreateRouteTable
+              - ec2:CreateSubnet
+              - ec2:CreateVpc
+              - ec2:CreateVpcEndpoint
+            Resource: !Sub arn:${AWS::Partition}:ec2:ca-central-1:${AWS::AccountId}:*
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          - Sid: TagNetworksOnCreation
+            Effect: Allow
+            Action: ec2:CreateTags
+            Resource: !Sub arn:${AWS::Partition}:ec2:ca-central-1:${AWS::AccountId}:*
+            Condition:
+              StringEquals:
+                ec2:CreateAction:
+                  - AllocateAddress
+                  - CreateFlowLogs
+                  - CreateInternetGateway
+                  - CreateNatGateway
+                  - CreateRouteTable
+                  - CreateSubnet
+                  - CreateVpc
+                  - CreateVpcEndpoint
+          # Everything that exists is checked here, also the parent of a creation: nothing
+          # is added to a VPC that lacks the tag, such as the default one.
+          - Sid: ChangeAndBuildOnTestNetworks
+            Effect: Allow
+            Action:
+              - ec2:AssociateRouteTable
+              - ec2:AttachInternetGateway
+              - ec2:CreateFlowLogs
+              - ec2:CreateNatGateway
+              - ec2:CreateRoute
+              - ec2:CreateRouteTable
+              - ec2:CreateSubnet
+              - ec2:CreateVpcEndpoint
+              - ec2:DeleteFlowLogs
+              - ec2:DeleteInternetGateway
+              - ec2:DeleteNatGateway
+              - ec2:DeleteRoute
+              - ec2:DeleteRouteTable
+              - ec2:DeleteSubnet
+              - ec2:DeleteVpc
+              - ec2:DeleteVpcEndpoints
+              - ec2:DetachInternetGateway
+              - ec2:DisassociateRouteTable
+              - ec2:ModifySubnetAttribute
+              - ec2:ModifyVpcAttribute
+              - ec2:ModifyVpcEndpoint
+              - ec2:ReleaseAddress
+              - ec2:ReplaceRoute
+              - ec2:ReplaceRouteTableAssociation
+            Resource: !Sub arn:${AWS::Partition}:ec2:ca-central-1:${AWS::AccountId}:*
+            Condition:
+              StringLike:
+                aws:ResourceTag/Name: tfbox-test-*
+          # A new VPC brings a security group with no tag, and the provider names it to
+          # empty it. Never the one of the default VPC.
+          - Sid: NameTheDefaultGroupOfTestVpcs
+            Effect: Allow
+            Action: ec2:CreateTags
+            Resource: !Sub arn:${AWS::Partition}:ec2:ca-central-1:${AWS::AccountId}:security-group/*
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+              "Null":
+                aws:ResourceTag/Name: "true"
+              ArnNotEquals:
+                ec2:Vpc: !Sub arn:${AWS::Partition}:ec2:ca-central-1:${AWS::AccountId}:vpc/${DefaultVpcId}
+          # What Lambda leaves behind in the default VPC has no tag. AWS refuses to
+          # delete one that is in use.
+          - Sid: DeleteInterfacesLeftByFunctions
+            Effect: Allow
+            Action: ec2:DeleteNetworkInterface
+            Resource: !Sub arn:${AWS::Partition}:ec2:ca-central-1:${AWS::AccountId}:network-interface/*
+            Condition:
+              ArnEquals:
+                ec2:Vpc: !Sub arn:${AWS::Partition}:ec2:ca-central-1:${AWS::AccountId}:vpc/${DefaultVpcId}
+          - Sid: ReadNetworks
+            Effect: Allow
+            Action:
+              - ec2:DescribeAddresses
+              - ec2:DescribeAddressesAttribute
+              - ec2:DescribeAvailabilityZones
+              - ec2:DescribeFlowLogs
+              - ec2:DescribeInternetGateways
+              - ec2:DescribeNatGateways
+              - ec2:DescribeNetworkAcls
+              - ec2:DescribeNetworkInterfaces
+              - ec2:DescribeVpcEndpoints
+              - ec2:GetSecurityGroupsForVpc
+            Resource: "*"
+          # A test task must not reach the internet, where its image would come from. The
+          # default VPC has no NAT, no endpoint and no IPv6, and services stay in its
+          # subnets. The second statement refuses a service that names none.
+          - Sid: DenyServicesOutsideTheDefaultSubnets
+            Effect: Deny
+            Action:
+              - ecs:CreateService
+              - ecs:UpdateService
+            Resource: "*"
+            Condition:
+              ForAnyValue:StringNotLike:
+                ecs:subnet: !Ref DefaultSubnets
+          - Sid: DenyServicesWithoutSubnets
+            Effect: Deny
+            Action: ecs:CreateService
+            Resource: "*"
+            Condition:
+              "Null":
+                ecs:subnet: "true"
+          # A task set takes a network of its own, with no key for it. An Elastic IP on
+          # the interface of a task would be a public IP.
+          - Sid: DenyOtherWaysOut
+            Effect: Deny
+            Action:
+              - ec2:AssociateAddress
+              - ecs:CreateTaskSet
+            Resource: "*"
+          # A function holds its subnets for up to an hour after it is deleted, and the
+          # cleanup would fail. In the default VPC it holds nothing that is deleted.
+          - Sid: DenyFunctionsOutsideTheDefaultVpc
+            Effect: Deny
+            Action:
+              - lambda:CreateFunction
+              - lambda:UpdateFunctionConfiguration
+            Resource: "*"
+            Condition:
+              ForAnyValue:StringNotEquals:
+                lambda:VpcIds: !Ref DefaultVpcId
+          - Sid: DenyNewRoutesInTheDefaultVpc
+            Effect: Deny
+            Action:
+              - ec2:CreateNatGateway
+              - ec2:CreateRoute
+              - ec2:CreateVpcEndpoint
+              - ec2:ModifyVpcEndpoint
+              - ec2:ReplaceRoute
+            Resource: "*"
+            Condition:
+              ArnEquals:
+                ec2:Vpc: !Sub arn:${AWS::Partition}:ec2:ca-central-1:${AWS::AccountId}:vpc/${DefaultVpcId}
+          # The VPC itself has no ec2:Vpc key.
+          - Sid: DenyBuildingOnTheDefaultVpc
+            Effect: Deny
+            Action:
+              - ec2:CreateNatGateway
+              - ec2:CreateRouteTable
+              - ec2:CreateSubnet
+              - ec2:CreateVpcEndpoint
+            Resource: !Sub arn:${AWS::Partition}:ec2:ca-central-1:${AWS::AccountId}:vpc/${DefaultVpcId}
+
   TestRole:
     Type: AWS::IAM::Role
     Properties:
@@ -750,6 +961,7 @@ Resources:
         - !Ref TestRolePolicy
         - !Ref TestRoleOptionalPolicy
         - !Ref TestRoleApiPolicy
+        - !Ref TestRoleNetworkPolicy
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
