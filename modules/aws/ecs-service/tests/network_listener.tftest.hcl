@@ -552,6 +552,20 @@ run "rejects_a_tcp_health_check_that_expects_an_http_code" {
   expect_failures = [var.load_balancer]
 }
 
+run "changes_a_tcp_health_check" {
+  command = plan
+
+  variables {
+    port          = 6379
+    load_balancer = { listener = var.network_listener, vpc_id = "vpc-main", health_check = { interval = 60 } }
+  }
+
+  assert {
+    condition     = aws_lb_target_group.this[0].health_check[0].protocol == "TCP" && aws_lb_target_group.this[0].health_check[0].interval == 60
+    error_message = "A health check without a path must stay over TCP, with the given interval."
+  }
+}
+
 run "rejects_a_health_check_that_expects_code_600_behind_a_network_load_balancer" {
   command = plan
 
