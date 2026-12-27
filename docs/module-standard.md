@@ -35,7 +35,7 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
 4. **Uma instância por chamada.** Quem quer várias usa `for_each` no bloco `module`. O módulo não recebe lista de instâncias nem configura provider, o que impediria o `for_each`.
    O bloco `provider` é cobrado por `check:standard`; o resto, por revisão.
 
-5. **Seguro por padrão.** Criptografia ligada, retenção finita, acesso mínimo. Quem precisa do contrário desliga de forma explícita, por uma variável.
+5. **Seguro por padrão.** Criptografia ligada, retenção finita, acesso mínimo. Quem precisa do contrário desliga de forma explícita, por uma variável. Um segredo nunca vai para o state: ele passa por argumento write-only e valor `ephemeral`.
    Uma regra que apaga dados exige o escopo escrito, como em `lifecycle_rules` do `s3-bucket`: o Terraform descarta em silêncio um atributo desconhecido de um objeto, e um filtro com erro de digitação valeria para tudo.
    Severidade alta ou crítica é cobrada por `check:security`, no módulo e com os valores de cada exemplo; o resto, por revisão. Quando o argumento vale `null`, o comportamento do Trivy varia por check: uns acusam, outros não. E ele não examina um recurso ligado a outro que vem de fora do módulo, como um listener num load balancer recebido por ARN. Também não vê um recurso cujo `for_each` tem a chave vinda de um data source, como a zona num exemplo. Por isso o teste unitário confere cada default seguro, com ou sem um check do Trivy para ele. O Trivy também não lê política que vem de `file()` ou `templatefile()`, nem acusa `Action: "*"` em `Resource: "*"`: essas são conferidas por revisão. Exceções seguem a [forma abaixo](#exceções), e a que fica acima de um bloco `module` vale só para aquela chamada.
 
@@ -84,6 +84,8 @@ Cada arquivo leva `mock_provider "aws" {}` e `command = plan` em todo `run`. Rod
 O provider simulado planeja tudo como novo. O que o módulo faz com um recurso que já existe se prova em `tests/plans.py`, que `check:plans` planeja com o provider real, sem credencial, a partir de um state escrito à mão. Escreva um caso ali quando o módulo contorna o provider: uma mudança que ele não planeja, planeja errado ou que precisa ser recusada. É o único aviso quando uma versão nova do provider muda esse comportamento. O arquivo prova também uma mudança que o módulo promete fazer sem recriar. Quem responde ao que o provider pergunta à AWS durante o `plan` é a função `answer` do arquivo: com um dicionário ou, para o EC2, com o texto do XML. O exemplo é `modules/aws/dynamodb-table/tests/plans.py`.
 
 O código que um módulo gera ou executa se prova rodando, num caso em `mise-tasks/test/ci`, como o programa que constrói a imagem no `ecs-service` e a função em JavaScript do `cloudfront-distribution`. O arquivo entra na lista `PROVED_BY_TEST_CI` do `ci:changes`, para que mudar só ele rode essa prova.
+
+Um recurso efêmero não pode ser conferido num `assert`. O texto que vai para um argumento write-only passa por um valor local, e o teste confere esse valor.
 
 Um arquivo de teste fora de `tests/`, ou numa pasta dentro dela, é recusado, porque o gate não o executaria. O que só a AWS sabe responder é provado pelos exemplos, no [apply real](#apply-real). Por isso o `complete` usa toda opção que cria um recurso ou que a AWS pode recusar.
 
