@@ -4,7 +4,7 @@
 
 # tfbox
 
-Terraform modules for AWS, secure by default and versioned one by one. Every version goes through a real apply on AWS before it is released.
+Terraform modules for AWS, secure by default and versioned one by one. Every version goes through a real apply on AWS before it is released, except those of `acm-certificate`: AWS only issues a certificate for a registered domain, and the tests have none.
 
 ## Modules
 

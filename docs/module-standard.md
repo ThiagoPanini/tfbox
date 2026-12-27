@@ -90,6 +90,8 @@ Toda opção nessa condição tem teste unitário, com o motivo num comentário 
 
 Num push para uma branch `feature/`, a CI aplica na AWS cada módulo alterado cujo gate passou. Ela aplica os dois exemplos ao mesmo tempo e roda em cada um um segundo `plan`, que não pode propor mudança. Depois, a limpeza apaga tudo direto pela API da AWS, sem `terraform destroy`.
 
+O `acm-certificate` é o único módulo que a CI não aplica: a AWS só emite certificado para um domínio registrado, e os testes não têm um. O gate dele continua obrigatório, e só o mantenedor acrescenta outro módulo a essa exceção ([ADR-0001](adr/0001-real-apply-only-in-ci.md#módulo-que-a-ci-não-aplica)).
+
 **Um módulo só é aplicado de novo quando muda algo que participa do apply**: o conteúdo do diretório dele, a versão do Terraform ou dos providers, ou o próprio mecanismo, que `mise-tasks/ci/pending` lista. O apply que passa deixa uma prova, o artefato `apply-<módulo>-<hash>` da execução da CI, e as execuções seguintes, de qualquer spec, procuram por ela. O artefato expira em 90 dias. Para repetir um apply sem mudar nada, apague-o na página da execução.
 
 Ela entrega três variáveis pelo ambiente:
