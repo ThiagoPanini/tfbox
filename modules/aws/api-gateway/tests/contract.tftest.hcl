@@ -417,6 +417,29 @@ run "takes_a_document_that_only_mentions_an_annotation" {
   }
 }
 
+run "takes_a_reference_outside_the_operations" {
+  command = plan
+
+  variables {
+    contract = {
+      openapi     = <<-EOT
+        openapi: 3.1.0
+        security: [{ iam: [] }]
+        paths:
+          /orders:
+            x-owner: { $ref: ./owners.yaml }
+            get: {}
+      EOT
+      integration = "orders"
+    }
+  }
+
+  assert {
+    condition     = length(aws_apigatewayv2_route.this) == 1
+    error_message = "Only the paths and the operations have to be in the document itself."
+  }
+}
+
 run "refuses_an_operation_id_that_the_contract_does_not_have" {
   command = plan
 
@@ -425,6 +448,20 @@ run "refuses_an_operation_id_that_the_contract_does_not_have" {
       openapi     = "{ openapi: 3.1.0, security: [{ iam: [] }], paths: { /orders: { get: { operationId: listOrders } } } }"
       integration = "orders"
       operations  = { createOrder = {} }
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "refuses_the_name_of_what_is_not_an_operation" {
+  command = plan
+
+  variables {
+    contract = {
+      openapi     = "{ openapi: 3.1.0, security: [{ iam: [] }], paths: { /orders: { summary: Orders, get: { operationId: listOrders } } } }"
+      integration = "orders"
+      operations  = { "SUMMARY /orders" = {} }
     }
   }
 
@@ -507,6 +544,20 @@ run "refuses_a_limit_of_an_operation_of_zero" {
       openapi     = "{ openapi: 3.1.0, security: [{ iam: [] }], paths: { /orders: { get: { operationId: listOrders } } } }"
       integration = "orders"
       operations  = { listOrders = { throttling = { rate_limit = 0, burst_limit = 10 } } }
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "refuses_a_burst_of_an_operation_of_zero" {
+  command = plan
+
+  variables {
+    contract = {
+      openapi     = "{ openapi: 3.1.0, security: [{ iam: [] }], paths: { /orders: { get: { operationId: listOrders } } } }"
+      integration = "orders"
+      operations  = { listOrders = { throttling = { rate_limit = 10, burst_limit = 0 } } }
     }
   }
 

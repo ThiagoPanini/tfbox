@@ -121,6 +121,19 @@ run "refuses_a_protected_default_route_without_a_preflight_route" {
   expect_failures = [var.routes]
 }
 
+run "refuses_a_protected_default_route_with_another_public_route" {
+  command = plan
+
+  variables {
+    routes = {
+      "$default"    = { integration = "orders", authorization = "iam" }
+      "GET /health" = { integration = "orders", authorization = "public" }
+    }
+  }
+
+  expect_failures = [var.routes]
+}
+
 run "refuses_a_preflight_route_that_is_protected" {
   command = plan
 
