@@ -39,8 +39,8 @@ def zone(**changed):
     }
 
 
-def record():
-    """The record of www(), as the provider reads it, with the TTL that the module gives it."""
+def www_state():
+    """The state of the record that www() declares, as the provider reads it, with the module's TTL."""
     return {
         "schema_version": 2,
         "id": f"{ZONE_ID}_www.example.test_A",
@@ -87,10 +87,10 @@ UNKNOWN = (
 
 
 CASES = {
-    "unchanged": case(call(www()), {ZONE: zone(), WWW: record()}),
+    "unchanged": case(call(www()), {ZONE: zone(), WWW: www_state()}),
     # The provider ignores the case and the trailing dot, which ACM writes.
     "name_with_capitals_and_a_trailing_dot": case(
-        call(www(name="WWW.example.test.")), {ZONE: zone(), WWW: record()}
+        call(www(name="WWW.example.test.")), {ZONE: zone(), WWW: www_state()}
     ),
     # prevent_destroy: another name is another zone.
     "zone_renamed": case(
@@ -99,7 +99,7 @@ CASES = {
     # In place from the provider 6.53.0, so that the name does not leave the zone for a moment.
     "type_of_a_record_changed": case(
         call(www(kind="CNAME", values='["example.test"]')),
-        {ZONE: zone(), WWW: record()},
+        {ZONE: zone(), WWW: www_state()},
         {WWW: "update"},
     ),
     # The provider keeps it on when the argument is left out, so the module always sends it.
