@@ -30,9 +30,10 @@ expect_hook() {
 }
 
 # In two parts, or this file would be refused by what it proves. The second is the one of
-# the test in .betterleaks.toml.
+# the test in .betterleaks.toml, and the key is made up.
 account=2109876"54321"
 tested=4839201"75562"
+key=zQ9x2LmP7v"Kt4RbN8sWd"
 
 new_commit "account of the AWS documentation"
 echo "arn:aws:iam::123456789012:role/reader" >"$repo/policy.json"
@@ -44,6 +45,15 @@ echo "nothing here" >"$repo/clean.json"
 expect_hook fails "secret in políticas da fila.json"
 expect_absent "$account"
 expect_absent "secret in clean.json"
+
+new_commit "name of a key algorithm, which the default rules take for an API key"
+echo 'key_algorithm = "EC_secp384r1"' >"$repo/main.tf"
+expect_hook passes "1 passed"
+
+new_commit "API key"
+echo "api_key = \"$key\"" >"$repo/main.tf"
+expect_hook fails "secret in main.tf"
+expect_absent "$key"
 
 new_commit "secret that the commit removes"
 echo "arn:aws:iam::123456789012:role/new" >"$repo/old.json"
