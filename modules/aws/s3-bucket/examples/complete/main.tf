@@ -6,6 +6,9 @@ locals {
   # What ends a name that nobody outside this account can take.
   account_suffix = "${data.aws_caller_identity.current.account_id}-${data.aws_region.current.region}-an"
   bucket_name    = "${var.name_prefix}complete-${local.account_suffix}"
+
+  # What comes before the name in the ARN of a queue or a topic.
+  region_and_account = "${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}"
 }
 
 module "complete" {
@@ -149,13 +152,6 @@ module "complete" {
   tags = {
     example = "complete"
   }
-
-  # S3 sends a test message to each queue and topic when the notifications are written, and their
-  # policies are resources of their own here. With the modules of tfbox, passed whole, this is not needed.
-  depends_on = [
-    aws_sqs_queue_policy.this,
-    aws_sns_topic_policy.reports,
-  ]
 }
 
 # Takes the logs of any service of this account.
@@ -297,25 +293,23 @@ resource "aws_iam_role" "thumbnails" {
   })
 }
 
+# S3 sends a test message to each queue and topic when the notifications are written. With the policy in
+# the queue, only the notifications wait for it. A depends_on in the module block would hold the whole
+# bucket back, for more than a minute.
 resource "aws_sqs_queue" "this" {
   for_each = toset(["audit", "jobs"])
 
   name                    = "${var.name_prefix}complete-${each.key}"
   sqs_managed_sse_enabled = true
-}
 
-resource "aws_sqs_queue_policy" "this" {
-  for_each = aws_sqs_queue.this
-
-  queue_url = each.value.url
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
       Principal = { Service = "s3.amazonaws.com" }
       Action    = "sqs:SendMessage"
-      Resource  = each.value.arn
-      # From the name, and not from the module, which waits for this policy: it would be a cycle.
+      Resource  = "arn:aws:sqs:${local.region_and_account}:${var.name_prefix}complete-${each.key}"
+      # From the name, and not from the module, whose notifications wait for this queue: it would be a cycle.
       Condition = { ArnEquals = { "aws:SourceArn" = "arn:aws:s3:::${local.bucket_name}" } }
     }]
   })
@@ -324,17 +318,14 @@ resource "aws_sqs_queue_policy" "this" {
 # trivy:ignore:AWS-0095 -- S3 cannot use the key that AWS manages for SNS, and a key of ours would have to exist beforehand
 resource "aws_sns_topic" "reports" {
   name = "${var.name_prefix}complete-reports"
-}
 
-resource "aws_sns_topic_policy" "reports" {
-  arn = aws_sns_topic.reports.arn
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
       Effect    = "Allow"
       Principal = { Service = "s3.amazonaws.com" }
       Action    = "sns:Publish"
-      Resource  = aws_sns_topic.reports.arn
+      Resource  = "arn:aws:sns:${local.region_and_account}:${var.name_prefix}complete-reports"
       Condition = { ArnEquals = { "aws:SourceArn" = "arn:aws:s3:::${local.bucket_name}" } }
     }]
   })
