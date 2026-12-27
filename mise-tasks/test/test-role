@@ -255,6 +255,9 @@ expect_refused "interface of any region in the boundary" AttachTestFunctionsToTh
   "ec2:CreateNetworkInterface on *"
 expect_refused "action next to those of an interface" AttachTestFunctionsToTheNetwork \
   's/ec2:UnassignPrivateIpAddresses$/ec2:ModifyNetworkInterfaceAttribute/' "ec2:ModifyNetworkInterfaceAttribute on *"
+# The boundary only narrows. In a policy of the role, the same would reach any interface.
+expect_lint fails "interfaces of every resource in a policy of the role" \
+  "AttachTestFunctionsToTheNetwork allows ec2:CreateNetworkInterface on *" 's/^  TestRoleBoundary:$/  TestRoleOtherPolicy:/'
 expect_refused "another read of EC2 on every resource" ReadNetworkOfAFunction \
   's/ec2:GetSecurityGroupsForVpc$/ec2:GetConsoleOutput/' "ec2:GetConsoleOutput on *"
 

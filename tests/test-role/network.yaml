@@ -103,6 +103,19 @@ Resources:
             Condition:
               ArnEquals:
                 ec2:Vpc: !Sub arn:${AWS::Partition}:ec2:ca-central-1:${AWS::AccountId}:vpc/${DefaultVpcId}
+          - Sid: ReadNetworkOfAFunction
+            Effect: Allow
+            Action: ec2:GetSecurityGroupsForVpc
+            Resource: "*"
+
+  # What only the boundary of the roles of the tests may give.
+  TestRoleBoundary:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: tfbox-ci-test-boundary
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
           - Sid: AttachTestFunctionsToTheNetwork
             Effect: Allow
             Action:
@@ -114,7 +127,3 @@ Resources:
             Condition:
               StringEquals:
                 aws:RequestedRegion: ca-central-1
-          - Sid: ReadNetworkOfAFunction
-            Effect: Allow
-            Action: ec2:GetSecurityGroupsForVpc
-            Resource: "*"

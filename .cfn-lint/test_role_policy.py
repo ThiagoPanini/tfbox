@@ -9,6 +9,8 @@ from cfnlint.rules import CloudFormationLintRule, RuleMatch
 # Of a managed policy, without counting whitespace.
 MAX_SIZE = 6144
 ACCOUNT = "123456789012"
+# The logical name of the permissions boundary of the roles of the tests.
+BOUNDARY = "TestRoleBoundary"
 # Samples of the parameters that name the default VPC of the test region.
 DEFAULT_VPC = "vpc-00000000000000000"
 PARAMETERS = {"DefaultVpcId": DEFAULT_VPC, "DefaultSubnets": [f"*subnet-0000000000000000{n}" for n in range(4)]}
@@ -121,13 +123,6 @@ ALLOWED_BY_CONDITION = (
     (r"ec2:CreateTags", r".+:security-group-rule/\*", {"StringEquals": {"ec2:CreateAction": "AuthorizeSecurityGroupIngress"}}),
     # Lambda leaves interfaces without a tag. AWS refuses to delete one in use.
     (r"ec2:DeleteNetworkInterface", r".+:network-interface/\*", {"ArnEquals": {"ec2:Vpc": DEFAULT_VPC_ARN}}),
-    # For the boundary: what Lambda asks of the role of a function in a VPC, on every
-    # resource. An interface by itself opens nothing.
-    (
-        r"ec2:((Create|Delete)NetworkInterface|(Assign|Unassign)PrivateIpAddresses)",
-        r"\*",
-        {"StringEquals": {"aws:RequestedRegion": "ca-central-1"}},
-    ),
     # No wildcard, which could include an action that writes tags.
     (r"(ec2|application-autoscaling):(?!Create|(?i:\w*tag))[A-Za-z]+", r".+", HAS_THE_NAME),
     (r"route53:ChangeResourceRecordSets", r"arn:aws:route53:::hostedzone/\*", CHANGES_TEST_RECORDS),
@@ -170,6 +165,19 @@ ALLOWED_BY_CONDITION = (
 )
 
 
+# What only the boundary of the roles of the tests may give so: it only narrows what
+# their own policies allow. A policy of the role would give it by itself.
+ALLOWED_IN_THE_BOUNDARY = (
+    # What Lambda asks of the role of a function in a VPC, on every resource. An
+    # interface by itself opens nothing.
+    (
+        r"ec2:((Create|Delete)NetworkInterface|(Assign|Unassign)PrivateIpAddresses)",
+        r"\*",
+        {"StringEquals": {"aws:RequestedRegion": "ca-central-1"}},
+    ),
+)
+
+
 def as_list(value):
     return value if isinstance(value, list) else [value]
 
@@ -183,10 +191,10 @@ def requires(condition, required):
     )
 
 
-def is_confined(action, arn, condition):
+def is_confined(action, arn, condition, allowed_by_condition):
     return any(re.fullmatch(a, action) and re.fullmatch(r, arn) for a, r in ALLOWED) or any(
         re.fullmatch(a, action) and re.fullmatch(r, arn) and requires(condition, required)
-        for a, r, required in ALLOWED_BY_CONDITION
+        for a, r, required in allowed_by_condition
     )
 
 
@@ -205,13 +213,14 @@ class TestRolePolicies(CloudFormationLintRule):
             print(f"{name}: {size} characters, of {MAX_SIZE}")
             if size > MAX_SIZE:
                 matches.append(RuleMatch(path, f"{name} has {size} characters, more than the {MAX_SIZE} that IAM accepts"))
+            allowed = ALLOWED_BY_CONDITION + (ALLOWED_IN_THE_BOUNDARY if name == BOUNDARY else ())
             for index, statement in enumerate(policy["Statement"]):
                 if statement["Effect"] != "Allow":
                     continue
                 # NotAction and NotResource give everything but what they list.
                 pairs = product(as_list(statement.get("Action", "*")), as_list(statement.get("Resource", "*")))
                 for action, arn in pairs:
-                    if not is_confined(action, arn, statement.get("Condition", {})):
+                    if not is_confined(action, arn, statement.get("Condition", {}), allowed):
                         message = f"{statement['Sid']} allows {action} on {arn}, which is not only of the tests"
                         matches.append(RuleMatch([*path, "Statement", index], message))
         return matches
