@@ -54,6 +54,7 @@ def case(arguments, state=None, changes=None, refused=None):
     provider does not use 0 for that resource, and sensitive_attributes, the names of the ones
     that its schema marks as sensitive: without them, the plan updates what did not change.
     changes: {address: "create", "update", "replace" or "delete"}; none means no change.
+    "replace" takes either order, and "create_then_delete" or "delete_then_create" only that one.
     refused: a text of the error that must stop the plan.
     """
     return {"arguments": arguments, "state": state or {}, "changes": changes or {}, "refused": refused}
@@ -151,14 +152,26 @@ def plan(module, cases, answer):
         if started.returncode:
             sys.exit(started.stdout)
         # Without -refresh=false, the service would have to answer for every attribute.
-        output = terraform("plan", "-refresh=false", "-input=false", "-json").stdout
+        planned = terraform("plan", "-refresh=false", "-input=false", "-json", "-out=saved")
+        output, replaced = planned.stdout, {}
+        # The messages of a plan call both orders of a replacement "replace": only the saved plan,
+        # which a plan with an error does not have, tells them apart.
+        if not planned.returncode:
+            command = ["terraform", f"-chdir={directory}", "show", "-json", "saved"]
+            saved = subprocess.run(command, env=environment, check=True, stdout=subprocess.PIPE, text=True)
+            replaced = {
+                resource["address"]: "_then_".join(resource["change"]["actions"])
+                for resource in json.loads(saved.stdout).get("resource_changes", [])
+                if len(resource["change"]["actions"]) == 2
+            }
 
     changes, errors = {name: {} for name in cases}, {name: [] for name in cases}
     for line in output.splitlines():
         message = json.loads(line)
         if message["type"] == "planned_change" and message["change"]["action"] not in ("noop", "read"):
             resource = message["change"]["resource"]
-            changes[resource["module"].removeprefix("module.")][resource["resource"]] = message["change"]["action"]
+            action = replaced.get(resource["addr"], message["change"]["action"])
+            changes[resource["module"].removeprefix("module.")][resource["resource"]] = action
         if message["type"] == "diagnostic" and message["diagnostic"]["severity"] == "error":
             # An error names its case in one of these ways, depending on where it comes from.
             text = json.dumps(message["diagnostic"]).replace('\\"', '"')
@@ -168,6 +181,13 @@ def plan(module, cases, answer):
             for name in owners:
                 errors[name].append(f"{message['diagnostic']['summary']}: {message['diagnostic'].get('detail', '')}")
     return changes, errors
+
+
+def as_expected(expected, planned):
+    return expected.keys() == planned.keys() and all(
+        planned[address] == action or (action == "replace" and "_then_" in planned[address])
+        for address, action in expected.items()
+    )
 
 
 def told(changes):
@@ -188,7 +208,7 @@ if accepted:
     failures += broken or [
         f"{name}: expected {told(given['changes'])}, and the plan has {told(changes[name])}"
         for name, given in accepted.items()
-        if changes[name] != given["changes"]
+        if not as_expected(given["changes"], changes[name])
     ]
 if refused:
     _, errors = plan(module, refused, answer)

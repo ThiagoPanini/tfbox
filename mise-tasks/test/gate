@@ -337,6 +337,18 @@ sed -i 's/"name": "CASE",/&\n    "sensitive_attributes": ["name"],/' "$copy/test
 defect plan-without-the-change plans 'renamed: expected aws_sqs_queue.this replace, and the plan has no change'
 sed -i '0,/= var.name$/s//= "renamed"/' "$copy/main.tf"
 
+# The queue is deleted before the new one is created, unless the module says otherwise.
+expects_the_new_one_first() {
+  sed -i 's/{QUEUE: "replace"}/{QUEUE: "create_then_delete"}/' "$copy/tests/plans.py"
+}
+
+defect replacement-in-the-other-order plans 'renamed: expected aws_sqs_queue.this create_then_delete, and the plan has aws_sqs_queue.this delete_then_create'
+expects_the_new_one_first
+
+defect replacement-in-the-expected-order plans '] passed'
+expects_the_new_one_first
+sed -i '0,/= var.region$/s//&\n\n  lifecycle {\n    create_before_destroy = true\n  }/' "$copy/main.tf"
+
 defect refusal-that-does-not-come plans "long_name: must be refused with 'at most 76 characters', and got: no error"
 sed -i 's/<= 76/<= 80/' "$copy/variables.tf"
 
