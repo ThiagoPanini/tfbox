@@ -17,7 +17,7 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
    examples/basic/     main.tf  variables.tf  outputs.tf  versions.tf
    examples/complete/  main.tf  variables.tf  outputs.tf  versions.tf
    tests/unit.tftest.hcl, ou um arquivo por assunto
-   tests/plans.py, se o módulo contorna um defeito do provider
+   tests/plans.py, se o módulo contorna o provider ou promete mudar sem recriar
    ```
 
    Outros arquivos `.tf` agrupam recursos por assunto, como no guia de estilo da HashiCorp. Um valor local fica no topo do arquivo que o usa ou, se mais de um o usa, em `locals.tf`. Um data source segue a mesma regra, com `data.tf`. Assim cada um só pode estar em dois lugares, e nenhum outro arquivo tem só valores locais.
@@ -81,7 +81,7 @@ Os testes unitários ficam em `tests/unit.tftest.hcl`. Quando ele passa de umas 
 
 Cada arquivo leva `mock_provider "aws" {}` e `command = plan` em todo `run`. Roda sem credencial, cobre a lógica condicional e cada validação, e confere o comportamento pela interface do módulo. No `plan`, ARN e URL ainda são desconhecidos: para conferi-los, use `override_during = plan`. Um `run` que planeja um exemplo só é simulado se o `versions.tf` do exemplo declara o provider.
 
-O provider simulado planeja tudo como novo. O que o módulo faz com um recurso que já existe se prova em `tests/plans.py`, que `check:plans` planeja com o provider real, sem credencial, a partir de um state escrito à mão. Escreva um caso ali quando o módulo contorna o provider: uma mudança que ele não planeja, planeja errado ou que precisa ser recusada. É o único aviso quando uma versão nova do provider muda esse comportamento. O exemplo é `modules/aws/dynamodb-table/tests/plans.py`.
+O provider simulado planeja tudo como novo. O que o módulo faz com um recurso que já existe se prova em `tests/plans.py`, que `check:plans` planeja com o provider real, sem credencial, a partir de um state escrito à mão. Escreva um caso ali quando o módulo contorna o provider: uma mudança que ele não planeja, planeja errado ou que precisa ser recusada. É o único aviso quando uma versão nova do provider muda esse comportamento. O arquivo prova também uma mudança que o módulo promete fazer sem recriar. Quem responde ao que o provider pergunta à AWS durante o `plan` é a função `answer` do arquivo: com um dicionário ou, para o EC2, com o texto do XML. O exemplo é `modules/aws/dynamodb-table/tests/plans.py`.
 
 Um arquivo de teste fora de `tests/`, ou numa pasta dentro dela, é recusado, porque o gate não o executaria. O que só a AWS sabe responder é provado pelos exemplos, no [apply real](#apply-real). Por isso o `complete` usa toda opção que cria um recurso ou que a AWS pode recusar.
 

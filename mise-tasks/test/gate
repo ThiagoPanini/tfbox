@@ -312,6 +312,32 @@ sed -i 's/<= 76/<= 4/' "$copy/variables.tf"
 defect plans-without-cases plans 'tests/plans.py: has no case'
 echo 'CASES = {}' >"$copy/tests/plans.py"
 
+# EC2 takes a form and answers in XML, unlike the other services. The module reads
+# the zones on each plan and tags its queue with the first one.
+reads_ec2() {
+  sed -i '0,/tags  *= var.tags$/s//tags = merge(var.tags, { zone = data.aws_availability_zones.this.names[0] })/' "$copy/main.tf"
+  cat >>"$copy/main.tf" <<'TF'
+
+data "aws_availability_zones" "this" {}
+TF
+  sed -i 's/"tags\(_all\)\?": {},/"tags\1": {"zone": "ca-central-1a"},/' "$copy/tests/plans.py"
+}
+
+# The case without a change only passes if the provider understood the XML.
+defect plan-that-reads-ec2 plans '] passed'
+reads_ec2
+cat >>"$copy/tests/plans.py" <<'PY'
+
+
+def answer(operation, request, resources):
+    if operation == "DescribeAvailabilityZones":
+        return "<R><availabilityZoneInfo><item><zoneName>ca-central-1a</zoneName></item></availabilityZoneInfo></R>"
+    return None
+PY
+
+defect plan-that-reads-ec2-unanswered plans 'tests/plans.py does not answer DescribeAvailabilityZones'
+reads_ec2
+
 # --- validations ---
 
 defect untested-validation validations 'variables.tf:18: no run breaks this validation of dead_letter_queue alone'
