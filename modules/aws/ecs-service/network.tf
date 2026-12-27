@@ -7,6 +7,11 @@ locals {
   load_balancer_groups = var.load_balancer == null ? {} : var.load_balancer.security_group == null ? {} : {
     (var.port) = var.load_balancer.security_group.id
   }
+
+  # The same for what calls the service without a load balancer, such as the VPC link of an API.
+  service_discovery_groups = var.service_discovery == null ? {} : var.service_discovery.security_group == null ? {} : {
+    (var.port) = var.service_discovery.security_group.id
+  }
 }
 
 resource "aws_security_group" "this" {
@@ -85,6 +90,38 @@ resource "aws_vpc_security_group_ingress_rule" "load_balancer" {
 
 resource "aws_vpc_security_group_egress_rule" "load_balancer" {
   for_each = local.load_balancer_groups
+
+  security_group_id = each.value
+  description       = "To the ECS service ${var.name}"
+
+  ip_protocol                  = "tcp"
+  from_port                    = var.port
+  to_port                      = var.port
+  referenced_security_group_id = aws_security_group.this[0].id
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "service_discovery" {
+  for_each = local.service_discovery_groups
+
+  security_group_id = aws_security_group.this[0].id
+  description       = "From the callers of the service"
+
+  ip_protocol                  = "tcp"
+  from_port                    = var.port
+  to_port                      = var.port
+  referenced_security_group_id = each.value
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_vpc_security_group_egress_rule" "service_discovery" {
+  for_each = local.service_discovery_groups
 
   security_group_id = each.value
   description       = "To the ECS service ${var.name}"

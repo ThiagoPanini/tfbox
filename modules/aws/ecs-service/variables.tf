@@ -1,8 +1,8 @@
 variable "name" {
   description = <<-EOT
-    Name of the service, with up to 255 letters, digits, hyphens and underscores. With `build`, letters must be lowercase. With `load_balancer.rule` or `load_balancer.listener`, it has up to 27 characters and no underscore.
+    Name of the service, with up to 255 letters, digits, hyphens and underscores. With `build`, letters must be lowercase. With `load_balancer.rule` or `load_balancer.listener`, it has up to 27 characters and no underscore. With `service_discovery`, it has up to 63 characters, no underscore, and a letter or digit at both ends.
 
-    It must be unique in the account and region, because it also names what the module creates: the task definition family, the container, the image repository and the security group have this name, the log group is `/ecs/<name>`, and the target group, the scaling policies and the alarms start with `<name>-`.
+    It must be unique in the account and region, because it also names what the module creates: the task definition family, the container, the image repository, the security group and the Cloud Map service have this name, the log group is `/ecs/<name>`, and the target group, the scaling policies and the alarms start with `<name>-`.
   EOT
   type        = string
   nullable    = false
@@ -304,7 +304,7 @@ variable "secrets" {
 
 variable "health_check" {
   description = <<-EOT
-    Command ECS runs inside the container, again and again, to know whether it is healthy, or null to have none. ECS stops an unhealthy task and starts another in its place. It ignores the `HEALTHCHECK` of the image.
+    Command ECS runs inside the container, again and again, to know whether it is healthy, or null to have none. ECS stops an unhealthy task and starts another in its place. It ignores the `HEALTHCHECK` of the image. `service_discovery` requires one.
 
     - `command`: `["CMD", ...]` to run a program with its arguments, or `["CMD-SHELL", "..."]` to run a line in the shell of the image. The container is healthy when it exits with 0.
     - `interval`: time between two runs, from 5 to 300 seconds. Defaults to 30.
@@ -348,7 +348,7 @@ variable "health_check" {
 }
 
 variable "port" {
-  description = "TCP port the container listens on, published with a name, or null to publish none. It opens nothing in the network by itself: the security groups decide what reaches the tasks, and `load_balancer.security_group` opens it to a load balancer."
+  description = "TCP port the container listens on, published with a name, or null to publish none. It opens nothing in the network by itself: the security groups decide what reaches the tasks. `load_balancer.security_group` opens it to a load balancer, and `service_discovery.security_group` to what calls the service without one."
   type        = number
   default     = null
 
@@ -471,7 +471,7 @@ variable "security_group" {
 
     - `vpc_id`: ID of the VPC of the subnets.
     - `egress_rules`: where the tasks may connect to, which has to include where the image is. Set to `{}` to let nothing out.
-    - `ingress_rules`: who may connect to the tasks. Defaults to none. With `load_balancer.security_group`, the load balancer needs no rule here.
+    - `ingress_rules`: who may connect to the tasks. Defaults to none. The group of `load_balancer.security_group` and the one of `service_discovery.security_group` need no rule here.
 
     A rule is identified in the state by its key. To rename a key, use `terraform state mv` first: AWS refuses a rule equal to one that the group already has. Each rule has exactly one of the last four attributes:
 
@@ -882,15 +882,67 @@ variable "load_balancer" {
   }
 }
 
+variable "service_discovery" {
+  description = <<-EOT
+    Registers each task in AWS Cloud Map, where what calls the service finds it without a load balancer, such as an HTTP API of the `api-gateway` module, or null to register none. It requires `port` and `health_check`, and a `name` that is a DNS label.
+
+    The module creates a Cloud Map service with the name of the service and an SRV record, which has the address and the port of each task. ECS adds the tasks that start, and takes out the ones that stop or fail the `health_check`. Turning it on in a service that already exists starts a deployment.
+
+    During a deployment, requests can get a 503 for a few seconds: ECS stops an old task right after it takes it out of Cloud Map, while what calls the service, such as the API, still has its address. To lose fewer requests, have the application answer for a while after the `SIGTERM`, with a `stop_timeout` long enough for that. A service that cannot lose any goes behind a load balancer, with `load_balancer`.
+
+    - `namespace_id`: ID of a private DNS namespace of Cloud Map, such as the output `namespace_id` of the `ecs-cluster` module. An HTTP namespace does not work.
+    - `security_group`: security group of what calls the service, such as the output `vpc_link_security_group_id` of the `api-gateway` module. With it, the module writes the two rules that let the traffic through on `port`: into the group of the service, and out of the one of the caller. AWS refuses a rule equal to one that the group already has, so do not write these two yourself. Defaults to null, which writes none. It needs the `security_group` variable: with the groups of `security_group_ids`, the rules are yours.
+      - `id`: ID of the security group. The group can be created in the same apply.
+  EOT
+  type = object({
+    namespace_id   = string
+    security_group = optional(object({ id = string }))
+  })
+  default = null
+
+  validation {
+    condition     = var.service_discovery == null ? true : var.port != null
+    error_message = "service_discovery requires port, with which each task is registered."
+  }
+
+  validation {
+    condition     = var.service_discovery == null ? true : var.health_check != null
+    error_message = "service_discovery requires health_check: without it, a task gets requests before it is ready, and keeps getting them after it hangs."
+  }
+
+  # This rule about name is not in the variable name, because what reads a variable waits for all that
+  # its conditions cite. Almost every resource reads name, and would wait for the group of the caller:
+  # two services that call each other would make a cycle.
+  validation {
+    condition     = var.service_discovery == null ? true : can(regex("^[0-9A-Za-z]([0-9A-Za-z-]{0,61}[0-9A-Za-z])?$", var.name))
+    error_message = "service_discovery requires a name that is a DNS label, because it names the record of the tasks: up to 63 letters, digits and hyphens, with a letter or digit at both ends and no underscore."
+  }
+
+  validation {
+    condition     = var.service_discovery == null ? true : can(regex("^ns-[a-z0-9]+$", var.service_discovery.namespace_id))
+    error_message = "service_discovery.namespace_id must be the ID of a private DNS namespace, such as \"ns-e4anhexample0004\". A null usually comes from a cluster without service_discovery, whose output namespace_id is null."
+  }
+
+  validation {
+    condition     = var.service_discovery == null ? true : var.service_discovery.security_group == null || var.security_group != null
+    error_message = "service_discovery.security_group requires security_group. The module only writes the rules when it creates the group of the service: with the groups of security_group_ids, the rules between them and the callers are yours."
+  }
+
+  validation {
+    condition     = var.service_discovery == null ? true : var.service_discovery.security_group == null ? true : var.service_discovery.security_group.id != null
+    error_message = "service_discovery.security_group.id must be the ID of the security group of what calls the service. To have no rule written, leave out the whole service_discovery.security_group."
+  }
+}
+
 variable "wait_for_steady_state" {
-  description = "Whether the apply waits, for up to 20 minutes, until the deployment ends, and fails if the new tasks do not stay up. With false, it ends as soon as ECS accepts the change, and a deployment that fails later goes unnoticed. With `load_balancer.security_group`, false also makes a change of `port` close the old port before the old tasks leave: the load balancer stops reaching them, and does not reach the ones that a rollback starts either."
+  description = "Whether the apply waits, for up to 20 minutes, until the deployment ends, and fails if the new tasks do not stay up. With false, it ends as soon as ECS accepts the change, and a deployment that fails later goes unnoticed. With `load_balancer.security_group`, false also makes a change of `port` close the old port before the old tasks leave: the load balancer stops reaching them, and does not reach the ones that a rollback starts either. The same goes for what calls the service with `service_discovery.security_group`."
   type        = bool
   default     = true
   nullable    = false
 }
 
 variable "tags" {
-  description = "Tags of the service, of its task definition, of its log group, of its image repository, of its security group, of its target group, of its listener rule, of its listener, of its scaling target and of its alarms, but not of the rules of the security groups. ECS copies them to the tasks."
+  description = "Tags of the service, of its task definition, of its log group, of its image repository, of its security group, of its Cloud Map service, of its target group, of its listener rule, of its listener, of its scaling target and of its alarms, but not of the rules of the security groups. ECS copies them to the tasks."
   type        = map(string)
   default     = {}
   nullable    = false

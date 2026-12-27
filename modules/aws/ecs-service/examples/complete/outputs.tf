@@ -43,6 +43,11 @@ output "image" {
   value       = module.service.image
 }
 
+output "service_discovery_arn" {
+  description = "ARN of the Cloud Map service where ECS registers the tasks of the service."
+  value       = module.service.service_discovery_arn
+}
+
 output "web_name" {
   description = "Name of the service behind the Application Load Balancer."
   value       = module.web.name

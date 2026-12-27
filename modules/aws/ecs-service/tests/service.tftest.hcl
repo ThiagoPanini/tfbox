@@ -56,6 +56,13 @@ variables {
 
     health_check_grace_period_seconds = 120
 
+    service_registries = [{
+      registry_arn   = "arn:aws:servicediscovery:ca-central-1:123456789012:service/srv-orders"
+      container_name = "orders"
+      container_port = 8080
+      port           = null
+    }]
+
     platform_version              = "LATEST"
     availability_zone_rebalancing = "ENABLED"
 
@@ -331,6 +338,9 @@ run "sends_every_argument_to_a_service_with_a_fixed_number_of_tasks" {
     tags                       = { team = "orders" }
 
     load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main", health_check_grace_period_seconds = 120 }
+
+    health_check      = { command = ["CMD", "/server", "health"] }
+    service_discovery = { namespace_id = "ns-e4anhexample0004" }
   }
 
   override_resource {
@@ -349,6 +359,12 @@ run "sends_every_argument_to_a_service_with_a_fixed_number_of_tasks" {
     target          = aws_lb_target_group.this
     override_during = plan
     values          = { arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders/73e2d6bc24d8a067" }
+  }
+
+  override_resource {
+    target          = aws_service_discovery_service.this
+    override_during = plan
+    values          = { arn = "arn:aws:servicediscovery:ca-central-1:123456789012:service/srv-orders" }
   }
 
   assert {
@@ -376,6 +392,9 @@ run "sends_the_same_arguments_to_a_service_with_scaling" {
 
     load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main", health_check_grace_period_seconds = 120 }
 
+    health_check      = { command = ["CMD", "/server", "health"] }
+    service_discovery = { namespace_id = "ns-e4anhexample0004" }
+
     autoscaling = { min_capacity = 1, max_capacity = 2, cpu_target = 60 }
   }
 
@@ -395,6 +414,12 @@ run "sends_the_same_arguments_to_a_service_with_scaling" {
     target          = aws_lb_target_group.this
     override_during = plan
     values          = { arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:targetgroup/orders/73e2d6bc24d8a067" }
+  }
+
+  override_resource {
+    target          = aws_service_discovery_service.this
+    override_during = plan
+    values          = { arn = "arn:aws:servicediscovery:ca-central-1:123456789012:service/srv-orders" }
   }
 
   assert {
