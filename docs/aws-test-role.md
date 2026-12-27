@@ -81,7 +81,7 @@ O que foge disto recebe `AccessDenied`:
 - Um load balancer e um target group levam `name`, nunca `name_prefix`: no provider ele tem no máximo 6 caracteres, e o prefixo de teste não cabe.
 - Roles, políticas e certificados de servidor não usam `path`.
 - Toda role leva o permissions boundary `tfbox-ci-test-boundary`, cujo ARN a CI entrega em `TF_VAR_permissions_boundary_arn`.
-- Só o EventBridge, o SNS, o API Gateway e o S3 recebem permissão para invocar uma função, e o EventBridge só tem como alvo recursos de teste.
+- Só o EventBridge, o SNS, o API Gateway, o S3 e o Secrets Manager recebem permissão para invocar uma função, e o EventBridge só tem como alvo recursos de teste.
 - Nenhum exemplo grava objeto num bucket. A trava de objetos só aparece no modo `GOVERNANCE`, por 1 dia e num bucket sem objetos. O modo `COMPLIANCE`, que ninguém desfaz, é recusado por `check:standard`.
 - Um serviço ECS não tem IP público.
 - Um load balancer é interno.
@@ -90,10 +90,11 @@ O que foge disto recebe `AccessDenied`:
 - Nenhum exemplo põe serviço ECS, load balancer ou função numa rede nova. O serviço e a função, o IAM recusa.
 - Todo recurso de rede leva a tag `Name`, já na criação, com um valor que começa com `tfbox-test-`: a VPC, as subnets, as tabelas de rota, o internet gateway, o Elastic IP, o NAT, os endpoints, o registro de conexões e o security group padrão de uma rede nova.
 
-Duas regras o IAM não cobra:
+Três regras o IAM não cobra:
 
 - **Nenhum exemplo inicia uma tarefa ECS.** O serviço pede zero tarefas, e a escala dele tem mínimo zero, porque com mínimo 1 o Application Auto Scaling iniciaria uma em segundos. A opção que exige uma tarefa fica fora do apply real, pelo motivo de fronteira de segurança do [padrão de módulo](module-standard.md#testes).
 - **Nenhuma política de exemplo nega exclusão.** Uma política de bucket que nega `s3:DeleteBucket` ou `s3:DeleteObject*` a todos vale também para a limpeza, e o bucket fica na conta.
+- **Nenhum exemplo guarda num segredo um valor que sirva para alguma coisa.** O papel lê o valor de todo segredo de teste, e o exemplo está num repositório público: o valor é inventado.
 
 ## Pedir uma permissão nova
 
@@ -112,7 +113,7 @@ Antes de escrever a permissão, confira as fontes:
 
 Para um serviço novo:
 
-- acrescente `<serviço>:*` e o ARN com o prefixo `tfbox-test-` à declaração `TestResources`. O que só uma parte opcional de um módulo usa, ou não cabe mais na primeira política, vai na segunda, `TestRoleOptionalPolicy`, e o que é do API Gateway, do ACM ou do Cloud Map, na terceira, `TestRoleApiPolicy`. O que é das redes fica em `TestRoleNetworkPolicy`, e o que é do CloudFront e do log dele, em `TestRoleCloudFrontPolicy`;
+- acrescente `<serviço>:*` e o ARN com o prefixo `tfbox-test-` à declaração `TestResources`. O que só uma parte opcional de um módulo usa, ou não cabe mais na primeira política, vai na segunda, `TestRoleOptionalPolicy`, e o que é do API Gateway, do ACM ou do Cloud Map, na terceira, `TestRoleApiPolicy`. O que é das redes fica em `TestRoleNetworkPolicy`, o que é do CloudFront e do log dele, em `TestRoleCloudFrontPolicy`, e o que é do Secrets Manager, em `TestRoleSecretsPolicy`;
 - se o ARN só leva um identificador, confine pela tag `Name`, como nas declarações de security group: criar só com a tag no pedido, escrever tag só como parte da criação, e agir só sobre o que já a leva. Use uma declaração por tipo de recurso, porque a política permite todo par de ação e recurso de uma declaração;
 - se o ARN só leva um identificador e o recurso não aceita condição por tag, como uma zona do Route 53, procure na referência de autorização uma condição sobre aquilo em que a ação mexe, como o nome do registro em `route53:ChangeResourceRecordSets`. Com `ForAllValues`, exija também `Null`, porque esse operador passa quando a chave não vem no pedido. O que nenhuma condição confina alcança a conta toda: libere só o que o módulo precisar e registre em ["Limites conhecidos"](#limites-conhecidos) o que fica ao alcance;
 - acrescente à declaração `List` a ação de listagem de que a limpeza precisa;
@@ -125,12 +126,13 @@ O `apply.sh` envia o template sem as linhas que são só comentário: com elas, 
 
 ## O que o papel pode e não pode
 
-- Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch, EventBridge, ECS, ECR, EC2, Application Auto Scaling, Elastic Load Balancing, S3, IAM, API Gateway, ACM, Cloud Map e CloudFront. As exceções ao prefixo e à região são o Route 53, o CloudFront e o log dos dois, nos três itens seguintes.
+- Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch, EventBridge, ECS, ECR, EC2, Application Auto Scaling, Elastic Load Balancing, S3, IAM, API Gateway, ACM, Cloud Map, CloudFront e Secrets Manager. As exceções ao prefixo e à região são o Route 53, o CloudFront e o log dos dois, nos três itens seguintes.
 - No Route 53, que é global e que o IAM avalia como `us-east-1`, cria, lê, marca com tag e apaga zonas públicas, liga o log de consultas delas e só muda registro cujo nome casa com `*tfbox-test-*.test`. Só cria zona privada por meio de um serviço da AWS (`aws:ViaAWSService`), como o Cloud Map faz com a de um namespace. Não muda o comentário, a recuperação acelerada nem o DNSSEC de uma zona, e não registra nem transfere domínio. O que ele alcança numa zona de verdade está em ["Limites conhecidos"](#zonas-do-route-53).
 - No CloudWatch Logs em `us-east-1`, cria, altera e apaga os log groups `/aws/route53/tfbox-test-*` e `/aws/cloudfront/tfbox-test-*`, e as fontes e os destinos de entrega de log com o prefixo. Cria entregas de log entre uma fonte e um destino de teste, e só lê e apaga as que levam a tag de teste. Nessa região e em `ca-central-1`, cria, troca e apaga as políticas de recurso de log da conta. Em outra região, não age sobre logs.
 - No CloudFront, que é global e que o IAM avalia como `us-east-1`, cria distribuições, origens em VPC, funções e KeyValueStores com a tag de teste. Numa função com o prefixo no nome, faz tudo menos rodá-la com `TestFunction`, que a política nega. Lê, muda e apaga as distribuições com a tag e liga o log delas. Das origens em VPC e dos KeyValueStores que a levam, lê e apaga. O ARN de um KeyValueStore leva um identificador, e não o nome: quem o confina é essa tag, e não o prefixo. Numa distribuição e numa origem em VPC, a tag só é escrita na criação. Cria controles de acesso e políticas de cabeçalhos com qualquer nome, e lê e apaga qualquer um, sem mudar nenhum. Não cria política de cache nem de pedido à origem, e não invalida o cache de uma distribuição. **Não lista distribuições**: a listagem mostra os cabeçalhos que cada uma manda às origens, onde costuma haver um segredo. O que ele alcança fora dos testes está em ["Limites conhecidos"](#cloudfront).
 - O que não tem nome no ARN e aceita condição por tag é confinado pela tag `Name`: ele só cria com ela e só age sobre o que a leva. Não remove tags. Num security group, numa regra dele, num alvo de escala e num certificado, também não as altera depois da criação. No API Gateway e no Cloud Map, a AWS não distingue a tag da criação da posterior, e o que isso abre está nos [limites conhecidos](#limites-conhecidos).
-- Não chama as APIs que leem mensagens, itens de tabela, eventos de log ou objetos de bucket, nem as que invocam função Lambda. Não cria chave KMS.
+- Não chama as APIs que leem mensagens, itens de tabela, eventos de log ou objetos de bucket, nem as que invocam função Lambda. A exceção, entre as que leem dados, é a que lê o valor de um segredo de teste, no item seguinte. Não cria chave KMS.
+- No Secrets Manager, faz tudo com os segredos `tfbox-test-*` de `ca-central-1`, inclusive ler o valor deles, para um exemplo reler cada chave na versão dela, o mesmo pedido que o ECS faz, sem iniciar contêiner. Ler o valor de qualquer outro segredo é negado, mesmo que a política daquele segredo libere. Lista os segredos de toda a região, sem o valor. A réplica de um segredo de teste nasce em outra região por um pedido feito a `ca-central-1`, e o papel não ganha nada lá.
 - No ECS, cria, altera e apaga clusters, serviços e task definitions. Não roda task avulsa, não inicia task, não abre sessão num contêiner e não cria serviço com IP público nem pelo Express Mode, que escolhe a rede sozinho. Um serviço só nasce, ou muda de rede, nas subnets da VPC padrão, e nunca sem dizer a subnet. Não cria task set.
 - No Lambda, uma função em rede só entra na VPC padrão. Pelo boundary, a role de um teste cria e apaga interfaces de rede em `ca-central-1`, que a AWS exige da role de uma função em rede.
 - No ECR, cria e apaga repositórios e envia imagens. Não altera a política de um repositório, que o abriria a outra conta.
@@ -243,3 +245,13 @@ A distribuição, a origem em VPC, o KeyValueStore e a entrega de log são confi
 - As listagens de log só aceitam `*`: o papel vê toda entrega de log, fonte e destino de `ca-central-1` e de `us-east-1`, com o ARN da distribuição de onde o log sai.
 - Uma distribuição de teste tem endereço público, e o papel não confere as origens dela. Por uma origem em VPC, quem controla a branch abriria um load balancer interno de fora dos testes, se a região tivesse um.
 - A referência de autorização não mostra conferência no KeyValueStore quando uma função é ligada a ele. Se a AWS age assim, uma função de teste, ligada a uma distribuição de teste, lê de qualquer KeyValueStore da conta a chave cujo nome se saiba. `TestFunction`, que devolveria essa leitura sem distribuição nenhuma, é negada.
+
+### Secrets Manager
+
+Um segredo é confinado pelo prefixo. O que o IAM não fecha:
+
+- A listagem só aceita `*`: o papel vê o nome, a descrição, as tags e a função de troca de todo segredo de `ca-central-1`, sem o valor.
+- Uma política num segredo de teste libera a leitura dele a outro principal.
+- O IAM não exige `source_arn` em `lambda:AddPermission`: um exemplo que o omitisse deixaria um segredo de outra conta chamar uma função de teste.
+- A política não confere qual função troca um segredo de teste. Apontado para uma função de fora dos testes que já aceite o Secrets Manager, ele poderia chamá-la, se a região tivesse uma.
+- A réplica vive numa região em que o papel não age e que ele não lista. Ela só sai por um pedido sobre o segredo original, que a AWS não apaga enquanto ela existir.

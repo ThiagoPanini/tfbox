@@ -45,14 +45,16 @@ gateway that it holds, a subnet before its route table, and the VPC last. An int
 gateway is detached first. The group named default and the main route table of a VPC go
 away with it, and AWS refuses to delete them: they are left alone.
 
-For a queue, a load balancer, a target group, a server certificate, a bucket, the
-records of a zone, a distribution, a VPC origin and a key value store, it is enough that
-AWS accepts the deletion, which cannot be undone. The listings may be behind: SQS may go
-on listing a queue for a minute. The role only reads the last three by their tag, which
-goes with them: once one is deleted, reading it is denied, and not "not found".
+For a queue, a load balancer, a target group, a server certificate, a bucket, a secret,
+the records of a zone, a distribution, a VPC origin and a key value store, it is enough
+that AWS accepts the deletion, which cannot be undone. The listings may be behind: SQS may
+go on listing a queue for a minute, and Secrets Manager a secret for 5. It may also take
+that long to list a new secret, which is then left for the next run. The role only reads
+the last three by their tag, which goes with them: once one is deleted, reading it is
+denied, and not "not found".
 
-A scaling policy or target, a load balancer, a server certificate, a bucket or a zone
-that AWS no longer finds counts as deleted, even if it is still listed. So does what
+A scaling policy or target, a load balancer, a server certificate, a bucket, a secret or
+a zone that AWS no longer finds counts as deleted, even if it is still listed. So does what
 API Gateway, Cloud Map, ACM, CloudFront and the log deliveries no longer find. A
 policy goes away with its target. Both go before the service, because AWS does not say
 whether it removes the target of a deleted one.
@@ -112,6 +114,11 @@ next round empties it again. Only the buckets of the test region are listed.
 EC2 goes on listing a deleted NAT gateway or endpoint for about an hour, as deleted:
 those count as deleted, and one that is still leaving does not. So does a part of a
 network that EC2 no longer finds.
+
+A secret goes before the function that rotates it. One whose deletion was only scheduled
+still has its name, and AWS changes nothing in it: it is restored first, and then deleted
+for good, with no recovery window. Its replicas, which live in other regions, leave it
+before that, because AWS refuses to delete a secret that has any.
 
 A cluster that is inactive counts as deleted: ECS may go on returning it, and AWS
 does not say for how long. So does a revision of a task definition that is not
@@ -420,6 +427,22 @@ def delete_rule(name):
 
 def all_functions():
     return [function["FunctionName"] for function in aws("lambda", "list-functions").get("Functions", [])]
+
+
+def secrets():
+    """By name: what comes before the name in an ARN of a secret is not a slash."""
+    found = aws("secretsmanager", "list-secrets", include_planned_deletion=[], filters=f"Key=name,Values={PREFIX}")
+    return of_tests(secret["Name"] for secret in found.get("SecretList", []))
+
+
+def delete_secret(name):
+    secret = aws("secretsmanager", "describe-secret", secret_id=name)
+    if "DeletedDate" in secret:
+        aws("secretsmanager", "restore-secret", secret_id=name)
+    regions = [replica["Region"] for replica in secret.get("ReplicationStatus", [])]
+    if regions:
+        aws("secretsmanager", "remove-regions-from-replication", secret_id=name, remove_replica_regions=regions)
+    aws("secretsmanager", "delete-secret", secret_id=name, force_delete_without_recovery=[])
 
 
 def layers():
@@ -770,6 +793,8 @@ KINDS = {
     "API": (apis, lambda identifier: aws("apigatewayv2", "delete-api", api_id=id_of(identifier))),
     # Its network interfaces use security groups.
     "VPC link": (vpc_links, lambda identifier: aws("apigatewayv2", "delete-vpc-link", vpc_link_id=id_of(identifier))),
+    # A function rotates it.
+    "secret": (secrets, delete_secret),
     "function": (None, lambda name: aws("lambda", "delete-function", function_name=name)),
     "layer": (layers, delete_layer),
     "scaling policy": (scaling_policies, delete_scaling_policy),
@@ -921,8 +946,8 @@ KINDS = {
 # The role only reads a distribution, a VPC origin or a key value store by its tag, which
 # goes with it: once one is deleted, reading it is denied, and not "not found".
 GONE_ONCE_ACCEPTED = {
-    "queue", "load balancer", "target group", "server certificate", "bucket", "records of zone", "distribution",
-    "VPC origin", "key value store",
+    "queue", "load balancer", "target group", "server certificate", "bucket", "secret", "records of zone",
+    "distribution", "VPC origin", "key value store",
 }
 
 # What AWS answers about one that it still lists and no longer finds.
@@ -932,6 +957,7 @@ NOT_FOUND = {
     "load balancer": "LoadBalancerNotFound",
     "server certificate": "NoSuchEntity",
     "bucket": "NoSuchBucket",
+    "secret": "ResourceNotFoundException",
     "records of zone": "NoSuchHostedZone",
     "zone": "NoSuchHostedZone",
     "domain name": "NotFoundException",
@@ -1049,6 +1075,7 @@ still_listed = {
     "load balancers, target groups, server certificates and buckets that are gone and AWS still lists": listed(
         "load balancer", "target group", "server certificate", "bucket"
     ),
+    "secrets that are gone and AWS still lists": listed("secret"),
     "zones that are gone and AWS still lists": listed("zone"),
     "domain names, APIs, VPC links, discovery services, namespaces and certificates that are gone and AWS still lists": (
         listed("domain name", "API", "VPC link", "discovery service", "namespace", "certificate")

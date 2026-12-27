@@ -126,7 +126,7 @@ proved_here=$(sed -n '/^PROVED_BY_TEST_CI/,/^}/s/^    "\(.*\)",$/\1/p' mise-task
 
 # The first never waits for the time to be up. The second does not insist: it lists,
 # deletes and lists again.
-sweep=(ci/sweep --interval 0 --timeout 30)
+sweep=(ci/sweep --interval 0 --timeout 120)
 sweep_once=(ci/sweep --interval 0 --timeout 0)
 broken="An error occurred (InternalError) when calling the"
 busy="An error occurred (ResourceInUseException) when calling the"

@@ -292,6 +292,7 @@ Resources:
                   - sns.amazonaws.com
                   - apigateway.amazonaws.com
                   - s3.amazonaws.com
+                  - secretsmanager.amazonaws.com
           - Sid: DenyEventsToOtherResources
             Effect: Deny
             Action: events:PutTargets
@@ -1135,6 +1136,29 @@ Resources:
             Action: cloudfront:TestFunction
             Resource: "*"
 
+  # Secrets of Secrets Manager. The denials of the other policies also apply to it.
+  TestRoleSecretsPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: tfbox-ci-test-secrets-policy
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TestSecrets
+            Effect: Allow
+            Action: secretsmanager:*
+            Resource: !Sub arn:${AWS::Partition}:secretsmanager:ca-central-1:${AWS::AccountId}:secret:tfbox-test-*
+          - Sid: ListSecrets
+            Effect: Allow
+            Action: secretsmanager:ListSecrets
+            Resource: "*"
+          # The example reads back what the module writes, so the role reads the values of the
+          # secrets of the tests, and of no other one, even if the policy of that one lets it.
+          - Sid: DenyReadingOtherSecrets
+            Effect: Deny
+            Action: secretsmanager:GetSecretValue
+            NotResource: !Sub arn:${AWS::Partition}:secretsmanager:ca-central-1:${AWS::AccountId}:secret:tfbox-test-*
+
   TestRole:
     Type: AWS::IAM::Role
     Properties:
@@ -1145,6 +1169,7 @@ Resources:
         - !Ref TestRoleApiPolicy
         - !Ref TestRoleNetworkPolicy
         - !Ref TestRoleCloudFrontPolicy
+        - !Ref TestRoleSecretsPolicy
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
