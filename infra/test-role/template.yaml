@@ -245,6 +245,7 @@ Resources:
                   - events.amazonaws.com
                   - sns.amazonaws.com
                   - apigateway.amazonaws.com
+                  - s3.amazonaws.com
           - Sid: DenyEventsToOtherResources
             Effect: Deny
             Action: events:PutTargets
@@ -301,6 +302,7 @@ Resources:
                   - lambda.amazonaws.com
                   - ecs-tasks.amazonaws.com
                   - apigateway.amazonaws.com
+                  - s3.amazonaws.com
           - Sid: DenyTouchingOwnIdentity
             Effect: Deny
             Action: iam:*
@@ -428,6 +430,16 @@ Resources:
             Effect: Allow
             Action: s3:*
             Resource: !Sub arn:${AWS::Partition}:s3:::tfbox-test-*
+          # A locked object would hold its bucket in the account, and the cleanup of every
+          # module would fail. IAM cannot refuse the lock that a bucket gives by default,
+          # so nothing is written. The services that deliver logs write as themselves.
+          - Sid: DenyObjectsThatOutliveTheRun
+            Effect: Deny
+            Action:
+              - s3:PutObject
+              - s3:PutObjectRetention
+              - s3:PutObjectLegalHold
+            Resource: "*"
           # Reading load balancers and listing buckets and zones have no resource
           # level permission.
           - Sid: ReadLoadBalancersAndListBuckets
