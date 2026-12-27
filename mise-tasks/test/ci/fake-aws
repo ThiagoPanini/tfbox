@@ -223,13 +223,14 @@ new_api_case "domain name that is not from the tests" '{"domain_names": {"shop.e
 expect fails "not authorized to perform: apigateway:GET on arn:aws:apigateway:ca-central-1::/domainnames/shop.example.com/apimappings" \
   ci/session aws apigatewayv2 get-api-mappings --domain-name shop.example.com
 
-# ACM only lets the role tag a certificate that was imported and has no name yet.
+# AWS checks the tags of an import on an asterisk in the place of the id, so the role
+# tags no certificate that exists.
 tag_certificate=(ci/session aws acm add-tags-to-certificate --tags 'Key=Name,Value=tfbox-test-7-a'
   --certificate-arn arn:aws:acm:ca-central-1:123456789012:certificate/c1)
 
 new_api_case "tag written on an imported certificate without a name" '{"certificates": {"c1": {}}}'
-expect passes "" "${tag_certificate[@]}"
-expect_account '{"certificates": {"c1": {"tags": {"Name": "tfbox-test-7-a"}}}}'
+expect fails "$denied AddTagsToCertificate" "${tag_certificate[@]}"
+expect_account '{"certificates": {"c1": {}}}'
 
 new_api_case "tag written on a certificate that ACM issued" '{"certificates": {"c1": {"origin": "AWS_MANAGED"}}}'
 expect fails "$denied AddTagsToCertificate" "${tag_certificate[@]}"

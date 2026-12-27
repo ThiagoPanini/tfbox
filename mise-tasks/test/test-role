@@ -86,6 +86,10 @@ certificates='arn:aws:acm:ca-central-1:123456789012:certificate/*'
 discovery=arn:aws:servicediscovery:ca-central-1:123456789012
 
 expect_lint passes "statements of the API" "TestRoleApiPolicy:" ""
+# The list of actions of cfn-lint lacks one that AWS asks for. Without the exception of
+# the policy, the lint refuses it.
+expect_lint fails "action that cfn-lint does not know, without the exception" "'tagresource' is not one of" \
+  '/^    Metadata:$/,/- W3037$/d'
 
 expect_refused "API created without the tag of the tests" CreateTestApis "$no_condition" \
   "apigateway:POST on $api/apis"
@@ -96,6 +100,10 @@ expect_refused "removal of a tag in API Gateway" TagTestApisOnCreation 's/apigat
   "apigateway:DELETE on $api/tags/*"
 expect_refused "certificate added to any domain" AttachCertificates 's|::/domainnames$|::/domainnames/*|' \
   "apigateway:AddCertificateToDomain on $api/domainnames/*"
+expect_refused "tag written on all that is in an API" TagApiGatewayOnCreation 's|::/apis/\*/stages$|::/apis/*|' \
+  "apigateway:TagResource on $api/apis/*"
+expect_refused "tag written on a VPC link that exists" TagApiGatewayOnCreation 's|::/vpclinks$|::/vpclinks/*|' \
+  "apigateway:TagResource on $api/vpclinks/*"
 expect_refused "change of an API of someone else" ChangeTestApis "$no_condition" \
   "apigateway:GET on $api/apis/*"
 expect_refused "read inside any API" ReadApiCollections 's|::/apis$|::/apis/*|' \
@@ -103,14 +111,9 @@ expect_refused "read inside any API" ReadApiCollections 's|::/apis$|::/apis/*|' 
 
 expect_refused "certificate imported without the tag of the tests" ImportTestCertificates "$no_condition" \
   "acm:ImportCertificate on $certificates"
-# ACM does not tell the tag of an import from one added later.
-expect_refused "tag written on a certificate that has a name" TagCertificatesOnImport \
-  '{/"Null":/,/aws:ResourceTag/d}' "acm:AddTagsToCertificate on $certificates"
-expect_refused "any tag written on a certificate" TagCertificatesOnImport \
-  '{/StringLike:/,/aws:TagKeys/d}' "acm:AddTagsToCertificate on $certificates"
-# The role only ever tags a certificate that it brought, and not one of ACM.
-expect_refused "tag written on a certificate that ACM issued" TagCertificatesOnImport \
-  '{/StringEqualsIfExists:/,/CertificateKeyPairOrigin/d}' "acm:AddTagsToCertificate on $certificates"
+# AWS checks the tags of an import on the asterisk of ${*}, and no other.
+expect_refused "tag written on a certificate that exists" TagCertificatesOnImport \
+  's|certificate/[$]{![*]}$|certificate/*|' "acm:AddTagsToCertificate on $certificates"
 expect_refused "certificate of someone else deleted" ChangeTestCertificates "$no_condition" \
   "acm:DeleteCertificate on $certificates"
 

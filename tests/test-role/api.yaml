@@ -10,6 +10,13 @@ Description: Throwaway policy that uses each exception of the lint for API Gatew
 Resources:
   TestRoleApiPolicy:
     Type: AWS::IAM::ManagedPolicy
+    # cfn-lint does not know apigateway:TagResource, which API Gateway asks for when it
+    # creates what has tags.
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+            - W3037
     Properties:
       ManagedPolicyName: tfbox-ci-test-api-policy
       PolicyDocument:
@@ -42,6 +49,13 @@ Resources:
             Effect: Allow
             Action: apigateway:AddCertificateToDomain
             Resource: !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnames
+          - Sid: TagApiGatewayOnCreation
+            Effect: Allow
+            Action: apigateway:TagResource
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/apis/*/stages
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/vpclinks
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnames
           - Sid: ChangeTestApis
             Effect: Allow
             Action:
@@ -76,16 +90,7 @@ Resources:
           - Sid: TagCertificatesOnImport
             Effect: Allow
             Action: acm:AddTagsToCertificate
-            Resource: !Sub arn:${AWS::Partition}:acm:ca-central-1:${AWS::AccountId}:certificate/*
-            Condition:
-              StringLike:
-                aws:RequestTag/Name: tfbox-test-*
-              ForAnyValue:StringEquals:
-                aws:TagKeys: Name
-              StringEqualsIfExists:
-                acm:CertificateKeyPairOrigin: CUSTOMER_PROVIDED
-              "Null":
-                aws:ResourceTag/Name: "true"
+            Resource: !Sub arn:${AWS::Partition}:acm:ca-central-1:${AWS::AccountId}:certificate/${!*}
           - Sid: ChangeTestCertificates
             Effect: Allow
             Action:
