@@ -1,0 +1,164 @@
+"""What the module does to a bucket that already exists, planned with the real provider by check:plans.
+
+The simulated provider of the unit tests plans everything as new. When one of these cases turns red
+after a new version of the provider, see whether the module still needs what it guards. The last ones
+are about documents that are only known at the apply, which a unit test cannot pass to the module.
+
+The name of a case is the name of its bucket, so it has hyphens and no underscores.
+"""
+
+import json
+
+ACCOUNT = "123456789012"
+REGION = "ca-central-1"
+KEY = f"arn:aws:kms:{REGION}:{ACCOUNT}:key/11111111-2222-3333-4444-555555555555"
+ARN = "arn:aws:s3:::CASE"
+
+BUCKET = "aws_s3_bucket.this"
+PUBLIC_ACCESS = "aws_s3_bucket_public_access_block.this"
+OWNERSHIP = "aws_s3_bucket_ownership_controls.this"
+ENCRYPTION = "aws_s3_bucket_server_side_encryption_configuration.this"
+VERSIONING = "aws_s3_bucket_versioning.this[0]"
+LIFECYCLE = "aws_s3_bucket_lifecycle_configuration.this[0]"
+POLICY = "aws_s3_bucket_policy.this[0]"
+# What a call with only the name creates.
+ALL = (BUCKET, PUBLIC_ACCESS, OWNERSHIP, ENCRYPTION, VERSIONING, LIFECYCLE, POLICY)
+
+NAME = 'name = "CASE"\n'
+REQUIRE_TLS = {
+    "Sid": "RequireTls",
+    "Effect": "Deny",
+    "Principal": "*",
+    "Action": "s3:*",
+    "Resource": [ARN, f"{ARN}/*"],
+    "Condition": {"Bool": {"aws:SecureTransport": "false"}},
+}
+
+
+def rule(name, days=0, marker=False, noncurrent=0, abort=0):
+    """A lifecycle rule for the whole bucket, as the provider reads it."""
+    return {
+        "id": name,
+        "status": "Enabled",
+        "prefix": "",
+        "filter": [
+            {"and": [], "object_size_greater_than": None, "object_size_less_than": None, "prefix": "", "tag": []}
+        ],
+        "expiration": [{"date": None, "days": days, "expired_object_delete_marker": marker}] if days or marker else [],
+        "noncurrent_version_expiration": (
+            [{"newer_noncurrent_versions": None, "noncurrent_days": noncurrent}] if noncurrent else []
+        ),
+        "noncurrent_version_transition": [],
+        "abort_incomplete_multipart_upload": [{"days_after_initiation": abort}] if abort else [],
+        "transition": [],
+    }
+
+
+DEFAULTS = rule("defaults", marker=True, noncurrent=35, abort=7)
+
+
+def bucket(key="", rules=(DEFAULTS,)):
+    """The state of a bucket with the defaults of the module, as a refresh leaves it."""
+    here = {"id": "CASE", "bucket": "CASE", "region": REGION}
+    policy = json.dumps({"Version": "2012-10-17", "Statement": [REQUIRE_TLS]})
+    encryption = {
+        "apply_server_side_encryption_by_default": [
+            {"kms_master_key_id": key, "sse_algorithm": "aws:kms" if key else "AES256"}
+        ],
+        "bucket_key_enabled": bool(key),
+    }
+    return {
+        BUCKET: here
+        | {
+            "acceleration_status": "",
+            "acl": None,
+            "arn": ARN,
+            "bucket_domain_name": "CASE.s3.amazonaws.com",
+            "bucket_namespace": "global",
+            "bucket_prefix": "",
+            "bucket_region": REGION,
+            "bucket_regional_domain_name": f"CASE.s3.{REGION}.amazonaws.com",
+            "cors_rule": [],
+            "force_destroy": False,
+            "grant": [],
+            "hosted_zone_id": "Z1QDHH18159H29",
+            "lifecycle_rule": [],
+            "logging": [],
+            "object_lock_configuration": [],
+            "object_lock_enabled": False,
+            "policy": policy,
+            "replication_configuration": [],
+            "request_payer": "BucketOwner",
+            "server_side_encryption_configuration": [{"rule": [encryption]}],
+            "tags": {},
+            "tags_all": {},
+            "timeouts": None,
+            "versioning": [{"enabled": True, "mfa_delete": False}],
+            "website": [],
+            "website_domain": None,
+            "website_endpoint": None,
+        },
+        PUBLIC_ACCESS: here
+        | {
+            "block_public_acls": True,
+            "block_public_policy": True,
+            "ignore_public_acls": True,
+            "restrict_public_buckets": True,
+            "skip_destroy": True,
+        },
+        OWNERSHIP: here | {"rule": [{"object_ownership": "BucketOwnerEnforced"}]},
+        ENCRYPTION: here
+        | {"expected_bucket_owner": "", "rule": [encryption | {"blocked_encryption_types": ["SSE-C"]}]},
+        VERSIONING: here
+        | {
+            "expected_bucket_owner": "",
+            "mfa": None,
+            "versioning_configuration": [{"mfa_delete": "Disabled", "status": "Enabled"}],
+        },
+        LIFECYCLE: here
+        | {
+            "schema_version": 1,
+            "expected_bucket_owner": "",
+            "rule": list(rules),
+            "timeouts": None,
+            "transition_default_minimum_object_size": "all_storage_classes_128K",
+        },
+        POLICY: here | {"policy": policy},
+    }
+
+
+def documents(**given):
+    """The argument access_policies, with a document that cites the domain of the bucket, which nothing
+    tells before the apply, beside the ones given in HCL."""
+    unknown = 'jsonencode({ Statement = [{ Sid = "Unknown", Resource = module.CASE.bucket_regional_domain_name }] })'
+    body = "\n".join(f"{key} = {value}" for key, value in ({"a_unknown": f"{{ json = {unknown} }}"} | given).items())
+    return f"access_policies = {{\n{body}\n}}"
+
+
+CASES = {
+    "unchanged": case(NAME, bucket()),
+    "own-key-unchanged": case(NAME + f'encryption = {{ kms_key_arn = "{KEY}" }}', bucket(key=KEY)),
+    "own-key-to-sse-s3": case(NAME, bucket(key=KEY), {ENCRYPTION: "update"}),
+    # The provider plans nothing when the argument is left out, so the module always writes it.
+    "bucket-key-turned-off": case(
+        NAME + f'encryption = {{ kms_key_arn = "{KEY}", bucket_key = false }}', bucket(key=KEY), {ENCRYPTION: "update"}
+    ),
+    # The rule that deletes the old versions stays: turning versioning off deletes none of them.
+    "versioning-turned-off": case(NAME + "versioning = { enabled = false }", bucket(), {VERSIONING: "delete"}),
+    "document-known-only-at-the-apply": case(NAME + documents(), changes=dict.fromkeys(ALL, "create")),
+    # The document that is not known yet does not hide the mistakes of the others. Their mistakes come
+    # from the name of the bucket, which validate does not know: one that it already sees would stop it
+    # before the plan of the other refused cases.
+    "repeated-sid-beside-a-document-known-only-at-the-apply": case(
+        NAME
+        + documents(
+            one='{ json = jsonencode({ Statement = [{ Sid = module.CASE.name }] }) }',
+            two='{ json = jsonencode({ Statement = [{ Sid = module.CASE.name }] }) }',
+        ),
+        refused="must not repeat a Sid",
+    ),
+    "wrong-document-beside-one-known-only-at-the-apply": case(
+        NAME + documents(other="{ json = jsonencode({ Statements = module.CASE.name }) }"),
+        refused="must be a policy document in JSON",
+    ),
+}
