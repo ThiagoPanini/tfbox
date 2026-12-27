@@ -25,6 +25,13 @@ module "function" {
     expression = "cron(0 12 1 1 ? 2099)"
   }
 
+  # The default VPC, so that the example needs no network of its own. A function in a network loses its
+  # access to the internet, and this one calls nothing.
+  vpc = {
+    subnet_ids         = [for subnet in data.aws_subnet.default : subnet.id]
+    security_group_ids = [data.aws_security_group.default.id]
+  }
+
   tags = {
     example = "complete"
   }
@@ -60,4 +67,39 @@ resource "aws_iam_role" "function" {
 resource "aws_iam_role_policy_attachment" "logs" {
   role       = aws_iam_role.function.name
   policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+}
+
+# What Lambda needs to manage the network interfaces of a function in a VPC.
+resource "aws_iam_role_policy_attachment" "network" {
+  role       = aws_iam_role.function.name
+  policy_arn = "arn:aws:iam::aws:policy/service-role/AWSLambdaVPCAccessExecutionRole"
+}
+
+data "aws_availability_zones" "available" {
+  state = "available"
+  # Without the zones that some AWS services cannot use.
+  exclude_zone_ids = ["use1-az3", "cac1-az3", "cac1-az4"]
+
+  # Local Zones and Wavelength Zones are the ones an account has to opt in to.
+  filter {
+    name   = "opt-in-status"
+    values = ["opt-in-not-required"]
+  }
+}
+
+data "aws_vpc" "default" {
+  default = true
+}
+
+data "aws_subnet" "default" {
+  for_each = toset(slice(data.aws_availability_zones.available.names, 0, 2))
+
+  vpc_id            = data.aws_vpc.default.id
+  availability_zone = each.value
+  default_for_az    = true
+}
+
+data "aws_security_group" "default" {
+  vpc_id = data.aws_vpc.default.id
+  name   = "default"
 }
