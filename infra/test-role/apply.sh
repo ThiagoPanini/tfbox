@@ -5,14 +5,14 @@
 #
 #   sha=<sha>; curl -fsSL https://raw.githubusercontent.com/ThiagoPanini/tfbox/$sha/infra/test-role/apply.sh | REF=$sha bash
 #
-# REF names the revision the template is read from; without it, the work branch.
+# REF names the revision the template is read from; without it, the only one that is accepted:
+# see check_revision.
 set -euo pipefail
 # Without this, a failed lookup inside $(...) would be ignored and the script
 # would go on to deploy with a wrong answer.
 shopt -s inherit_errexit
 
 REPO="ThiagoPanini/tfbox"
-REF="${REF:-feature/improving-modules}"
 # Where the stack is registered, not where the tests run: IAM is global and the
 # test region is set in template.yaml. A second stack elsewhere would collide with
 # the names this one holds.
@@ -25,6 +25,29 @@ export AWS_PAGER=""
 
 cfn() {
   aws cloudformation "$@" --region "$REGION"
+}
+
+# The account has a single role, for the work of every branch. It changes along one line,
+# feature/harness while that branch exists and main otherwise: a role read from anywhere
+# else would take from the account what another branch needs.
+check_revision() {
+  local commits="$WORKDIR/commits" line=main tip
+  git init --quiet --bare "$commits"
+  # Only the commits, without any file.
+  git -C "$commits" fetch --quiet --filter=tree:0 "https://github.com/$REPO" "+refs/heads/*:refs/heads/*"
+  if git -C "$commits" show-ref --verify --quiet refs/heads/feature/harness; then
+    line=feature/harness
+  fi
+  tip=$(git -C "$commits" rev-parse "refs/heads/$line")
+  REF="${REF:-$tip}"
+  if [[ $REF != "$tip" ]]; then
+    echo "The role is only read from the tip of $line, $tip, and not from $REF. See docs/delivery.md." >&2
+    exit 1
+  fi
+  if ! git -C "$commits" merge-base --is-ancestor refs/heads/main "$tip"; then
+    echo "$line lacks commits of main, and the role would lose what they added. Merge main into it first." >&2
+    exit 1
+  fi
 }
 
 # Runs an AWS lookup. Prints its output, or nothing when the error says the thing
@@ -89,6 +112,7 @@ main() {
   # Global, not local: the EXIT trap runs after main has returned.
   WORKDIR=$(mktemp -d)
   trap 'rm -rf "$WORKDIR"' EXIT
+  check_revision
   curl -fsSL "https://raw.githubusercontent.com/$REPO/$REF/infra/test-role/template.yaml" \
     -o "$WORKDIR/template.yaml"
 
