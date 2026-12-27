@@ -22,9 +22,10 @@ commit "chore: changes the harness" mise-tasks/check/unit
 expect passes $'harness=true\nmodules=["aws/alpha", "aws/beta"]' ci/changes
 
 for file in $proved_here; do
+  module=$(cut -d / -f 2,3 <<<"$file")
   new_case "only $file"
-  commit "fix(ecs-service): changes the build" "$file"
-  expect passes $'harness=true\nmodules=["aws/ecs-service"]' ci/changes
+  commit "fix(${module#aws/}): changes what only test:ci proves" "$file"
+  expect passes "harness=true"$'\n'"modules=[\"$module\"]" ci/changes
 done
 
 new_case "path that no rule knows"

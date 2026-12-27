@@ -74,10 +74,11 @@ runs_here=$(
     sed -n 's|.*"${path.module}/\([^"]*\)".*|\1|p' modules/aws/ecs-service/build.tf
   } | sed 's|^|modules/aws/ecs-service/|' | sort -u | paste -sd ' '
 )
-if [[ $runs_here == "$proved_here" ]]; then
+listed=$(tr ' ' '\n' <<<"$proved_here" | sed -n '\|^modules/aws/ecs-service/|p' | paste -sd ' ')
+if [[ $runs_here == "$listed" ]]; then
   echo "ok   ci/changes: names what these cases run"
 else
-  echo "FAIL ci/changes: PROVED_BY_TEST_CI has [$proved_here], and these cases run [$runs_here]" >&2
+  echo "FAIL ci/changes: PROVED_BY_TEST_CI has [$listed], and these cases run [$runs_here]" >&2
   status=1
 fi
 
