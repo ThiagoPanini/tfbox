@@ -9,8 +9,8 @@
  * A service behind an Application Load Balancer only needs the listener and the
  * host. The module creates the target group and the listener rule, lets the traffic
  * through the two security groups, and creates the service after all of it. With the
- * modules of this library, this is the whole declaration of a cluster, an Application
- * Load Balancer and a service:
+ * modules of this library, and a certificate from the `acm-certificate` one, this is the
+ * whole declaration of a cluster, an Application Load Balancer and a service:
  *
  * ```hcl
  * module "cluster" {
@@ -25,7 +25,7 @@
  *   name       = "main"
  *   type       = "application"
  *   subnet_ids = var.subnet_ids
- *   https      = { certificate_arn = var.certificate_arn }
+ *   https      = { certificate_arn = module.certificate.arn }
  *
  *   # Who may connect to the load balancer.
  *   security_group = {
@@ -72,17 +72,17 @@
  *     load_balancer_arn = module.load_balancer.arn
  *     port              = 6380
  *     protocol          = "TLS"
- *     certificate_arn   = var.certificate_arn
+ *     certificate_arn   = module.certificate.arn
  *   }
  * }
  * ```
  *
  * The service only takes ARNs and IDs, so the load balancer can be in another state
- * and serve many services. One with a domain of its own adds its certificate, created
- * outside the module, to the listener of an Application Load Balancer. Whoever applies
- * the service needs permission in Elastic Load Balancing, for the target group and the
- * rule, with that certificate, or the listener, and in the security group of the load
- * balancer, which receives a rule.
+ * and serve many services. One with a domain that the certificate of the listener does
+ * not cover adds its own, such as another one from `acm-certificate`, to the listener
+ * of an Application Load Balancer. Whoever applies the service needs permission in
+ * Elastic Load Balancing, for the target group and the rule, with that certificate, or
+ * the listener, and in the security group of the load balancer, which receives a rule.
  *
  * An HTTP API of the `api-gateway` module can be in front of a service, with a load
  * balancer or without one. Behind a load balancer, the `orders` service above does not
