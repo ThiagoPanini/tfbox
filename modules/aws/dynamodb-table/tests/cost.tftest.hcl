@@ -425,6 +425,30 @@ run "rejects_a_read_limit_of_0_in_an_index" {
   expect_failures = [var.global_secondary_indexes]
 }
 
+run "rejects_a_write_limit_of_0_in_an_index" {
+  command = plan
+
+  variables {
+    global_secondary_indexes = {
+      by_email = { partition_keys = [{ name = "email" }], on_demand_limits = { write_units = 0 } }
+    }
+  }
+
+  expect_failures = [var.global_secondary_indexes]
+}
+
+run "rejects_a_read_limit_with_a_fraction_in_an_index" {
+  command = plan
+
+  variables {
+    global_secondary_indexes = {
+      by_email = { partition_keys = [{ name = "email" }], on_demand_limits = { read_units = 1.5 } }
+    }
+  }
+
+  expect_failures = [var.global_secondary_indexes]
+}
+
 run "rejects_a_write_limit_with_a_fraction_in_an_index" {
   command = plan
 
