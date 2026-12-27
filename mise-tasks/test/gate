@@ -413,6 +413,26 @@ run "rejects_an_empty_name" {
 }
 TF
 
+# The run of the long name goes on breaking the validation without the condition that was added.
+defect untested-condition validations 'variables.tf:5: no run of name needs this condition: length(var.name) >= 3 (rule 9)'
+sed -i 's/length(var.name) <= 76/length(var.name) >= 3 \&\& &/' "$copy/variables.tf"
+
+# Without the guard, the validation breaks, but no run gives the null that needs it.
+defect untested-guard validations 'variables.tf:29: no run of tags needs this condition: owner == null (rule 9)'
+sed -i '/^variable "tags"/,/^}/ s/^  default .*/&\n\n  validation {\n    condition     = alltrue([for owner in values(var.tags) : owner == null || length(owner) <= 9])\n    error_message = "The tags must be short."\n  }/' "$copy/variables.tf"
+cat >>"$copy/tests/unit.tftest.hcl" <<'TF'
+
+run "rejects_a_long_tag" {
+  command = plan
+
+  variables {
+    tags = { owner = "the whole company" }
+  }
+
+  expect_failures = [var.tags]
+}
+TF
+
 defect two-validations-at-once validations 'run "rejects_a_long_name" must break one validation, and breaks: variables.tf:18; variables.tf:5 (rule 9)'
 sed -i -e 's/^    name = join.*/&\n    dead_letter_queue = { message_retention_seconds = 59 }/' \
   -e 's/\[var.name\]/[var.name, var.dead_letter_queue]/' "$copy/tests/unit.tftest.hcl"
