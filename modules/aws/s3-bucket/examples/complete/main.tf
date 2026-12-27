@@ -58,6 +58,16 @@ module "complete" {
     prefix = "s3/complete/"
   }
 
+  # Everything goes to the other bucket within 15 minutes. The reports go in a cheaper class, by the
+  # second rule, whose name comes last.
+  replication = {
+    role_arn = aws_iam_role.replication.arn
+    rules = {
+      all     = { bucket_arn = module.replica.ready.arn, time_control = true, delete_markers = true }
+      reports = { bucket_arn = module.replica.ready.arn, prefix = "reports/", storage_class = "STANDARD_IA" }
+    }
+  }
+
   transfer_acceleration = true
   request_metrics = {
     EntireBucket = {}
@@ -105,19 +115,8 @@ module "locked" {
   # configuration of them.
   versioning                       = { noncurrent_retention_days = 0 }
   incomplete_upload_retention_days = 0
-}
 
-# The lock of the objects.
-
-resource "aws_s3_bucket_object_lock_configuration" "locked" {
-  bucket = module.locked.ready.name
-
-  rule {
-    default_retention {
-      mode = "GOVERNANCE"
-      days = 1
-    }
-  }
+  object_lock = { days = 1 }
 }
 
 # The lifecycle rules, one for each form of the filter.
@@ -243,48 +242,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "locked" {
   }
 }
 
-# The copy in another bucket.
-
-resource "aws_s3_bucket_replication_configuration" "complete" {
-  bucket = module.complete.ready.name
-  role   = aws_iam_role.replication.arn
-
-  rule {
-    id       = "replica"
-    status   = "Enabled"
-    priority = 0
-
-    filter {
-      prefix = ""
-    }
-
-    delete_marker_replication {
-      status = "Disabled"
-    }
-
-    destination {
-      bucket = module.replica.ready.arn
-
-      replication_time {
-        status = "Enabled"
-
-        time {
-          minutes = 15
-        }
-      }
-
-      metrics {
-        status = "Enabled"
-
-        event_threshold {
-          minutes = 15
-        }
-      }
-    }
-  }
-
-  depends_on = [aws_iam_role_policy.replication]
-}
+# What S3 needs to copy the objects.
 
 resource "aws_iam_role" "replication" {
   name                 = "${var.name_prefix}complete-replication"

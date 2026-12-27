@@ -19,6 +19,7 @@ PUBLIC_ACCESS = "aws_s3_bucket_public_access_block.this"
 OWNERSHIP = "aws_s3_bucket_ownership_controls.this"
 ENCRYPTION = "aws_s3_bucket_server_side_encryption_configuration.this"
 VERSIONING = "aws_s3_bucket_versioning.this[0]"
+LOCK = "aws_s3_bucket_object_lock_configuration.this[0]"
 LIFECYCLE = "aws_s3_bucket_lifecycle_configuration.this[0]"
 POLICY = "aws_s3_bucket_policy.this[0]"
 # What a call with only the name creates.
@@ -57,7 +58,7 @@ def rule(name, days=0, marker=False, noncurrent=0, abort=0):
 DEFAULTS = rule("defaults", marker=True, noncurrent=35, abort=7)
 
 
-def bucket(key="", rules=(DEFAULTS,)):
+def bucket(key="", rules=(DEFAULTS,), locked=False):
     """The state of a bucket with the defaults of the module, as a refresh leaves it."""
     here = {"id": "CASE", "bucket": "CASE", "region": REGION}
     policy = json.dumps({"Version": "2012-10-17", "Statement": [REQUIRE_TLS]})
@@ -67,7 +68,7 @@ def bucket(key="", rules=(DEFAULTS,)):
         ],
         "bucket_key_enabled": bool(key),
     }
-    return {
+    state = {
         BUCKET: here
         | {
             "acceleration_status": "",
@@ -85,7 +86,7 @@ def bucket(key="", rules=(DEFAULTS,)):
             "lifecycle_rule": [],
             "logging": [],
             "object_lock_configuration": [],
-            "object_lock_enabled": False,
+            "object_lock_enabled": locked,
             "policy": policy,
             "replication_configuration": [],
             "request_payer": "BucketOwner",
@@ -125,6 +126,15 @@ def bucket(key="", rules=(DEFAULTS,)):
         },
         POLICY: here | {"policy": policy},
     }
+    if locked:
+        state[LOCK] = here | {
+            "expected_bucket_owner": "",
+            "object_lock_enabled": "Enabled",
+            "rule": [{"default_retention": [{"mode": "GOVERNANCE", "days": 30, "years": 0}]}],
+            "token": "",
+            "sensitive_attributes": ["token"],
+        }
+    return state
 
 
 def documents(**given):
@@ -145,6 +155,10 @@ CASES = {
     ),
     # The rule that deletes the old versions stays: turning versioning off deletes none of them.
     "versioning-turned-off": case(NAME + "versioning = { enabled = false }", bucket(), {VERSIONING: "delete"}),
+    # AWS does not turn a lock off. Without object_lock only the default period goes, and the bucket stays.
+    "lock-unchanged": case(NAME + "object_lock = { days = 30 }", bucket(locked=True)),
+    "lock-no-longer-asked-for": case(NAME, bucket(locked=True), {LOCK: "delete"}),
+    "lock-turned-on-later": case(NAME + "object_lock = { days = 30 }", bucket(), {LOCK: "create"}),
     "document-known-only-at-the-apply": case(NAME + documents(), changes=dict.fromkeys(ALL, "create")),
     # The document that is not known yet does not hide the mistakes of the others. Their mistakes come
     # from the name of the bucket, which validate does not know: one that it already sees would stop it
@@ -169,5 +183,17 @@ CASES = {
           wrong = { allowed_origins = ["https://${module.CASE.name}/"], allowed_methods = ["GET"] }
         }""",
         refused="without a slash at the end",
+    ),
+    # Nor does the ARN of a new bucket.
+    "wrong-copy-beside-one-known-only-at-the-apply": case(
+        NAME
+        + """replication = {
+          role_arn = "arn:aws:iam::123456789012:role/replication"
+          rules = {
+            a_new = { bucket_arn = module.CASE.arn }
+            wrong = { bucket_arn = module.CASE.name }
+          }
+        }""",
+        refused="must be the ARN of a bucket",
     ),
 }

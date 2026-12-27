@@ -87,6 +87,51 @@ variable "incomplete_upload_retention_days" {
   }
 }
 
+variable "object_lock" {
+  description = <<-EOT
+    Lock that keeps every version of an object from being deleted or overwritten for a period, or null for none. It requires versioning. **A lock cannot be turned off**: AWS keeps it in the bucket for good, and setting this back to null only removes the default period, for the new objects. Versioning can no longer be turned off either.
+
+    - `mode`: `GOVERNANCE`, the default, which anyone with the permission `s3:BypassGovernanceRetention` can undo, or `COMPLIANCE`, which nobody undoes before the date, not even the root user of the account. The bucket and what it costs then stay until the last object is free.
+    - `days` or `years`: default period of each new object, up to 36500 days or 100 years. With neither, as in `{}`, the lock is on and only holds the objects written with a period of their own.
+
+    The lock is for the versions: a deletion still hides the object behind a delete marker. A bucket with a lock does not take the access log of S3.
+  EOT
+  type = object({
+    mode  = optional(string, "GOVERNANCE")
+    days  = optional(number)
+    years = optional(number)
+  })
+  default = null
+
+  validation {
+    condition     = var.object_lock == null ? true : var.versioning.enabled
+    error_message = "object_lock requires versioning. Leave versioning.enabled out."
+  }
+
+  validation {
+    condition     = var.object_lock == null ? true : contains(["GOVERNANCE", "COMPLIANCE"], var.object_lock.mode)
+    error_message = "object_lock.mode must be \"GOVERNANCE\" or \"COMPLIANCE\"."
+  }
+
+  validation {
+    condition     = var.object_lock == null ? true : var.object_lock.days == null || var.object_lock.years == null
+    error_message = "object_lock must have at most one of days and years."
+  }
+
+  validation {
+    condition     = var.object_lock == null ? true : var.object_lock.mode != "COMPLIANCE" || var.object_lock.days != null || var.object_lock.years != null
+    error_message = "object_lock.mode = \"COMPLIANCE\" requires days or years: the mode is the one of the default period, and without it would lock nothing."
+  }
+
+  validation {
+    condition = var.object_lock == null ? true : (
+      try(var.object_lock.days >= 1 && var.object_lock.days <= 36500 && floor(var.object_lock.days) == var.object_lock.days, true) &&
+      try(var.object_lock.years >= 1 && var.object_lock.years <= 100 && floor(var.object_lock.years) == var.object_lock.years, true)
+    )
+    error_message = "object_lock.days must be a whole number from 1 to 36500, and object_lock.years from 1 to 100."
+  }
+}
+
 variable "require_tls" {
   description = "Whether the bucket refuses requests without HTTPS."
   type        = bool
@@ -140,7 +185,7 @@ variable "log_delivery" {
       - `s3_server_access`: the access log of other buckets in the same region, which they turn on with `logs`.
     - `account_ids`: IDs of the accounts whose logs are accepted, by default only the account that applies. A given list replaces the default, so it must include that account if its logs also come here.
 
-    `application_load_balancer` and `s3_server_access` do not write to a bucket with `encryption.kms_key_arn`. For the others, the key policy must let the service use the key.
+    `application_load_balancer` and `s3_server_access` do not write to a bucket with `encryption.kms_key_arn`, and `s3_server_access` does not write to one with `object_lock`. For the others, the key policy must let the service use the key.
   EOT
   type = object({
     sources     = set(string)
@@ -167,6 +212,11 @@ variable "log_delivery" {
       length(setintersection(var.log_delivery.sources, ["application_load_balancer", "s3_server_access"])) == 0, false
     )
     error_message = "log_delivery.sources must not have \"application_load_balancer\" or \"s3_server_access\" with encryption.kms_key_arn: they only write to a bucket encrypted with SSE-S3."
+  }
+
+  validation {
+    condition     = var.log_delivery == null || var.object_lock == null ? true : try(!contains(var.log_delivery.sources, "s3_server_access"), false)
+    error_message = "log_delivery.sources must not have \"s3_server_access\" with object_lock: S3 does not write access logs to a bucket with a lock."
   }
 }
 
@@ -224,6 +274,63 @@ variable "logs" {
   validation {
     condition     = var.logs == null ? true : try(var.logs.bucket != var.name, false)
     error_message = "logs.bucket must be another bucket: writing the logs to this one would create more logs, without end."
+  }
+}
+
+variable "replication" {
+  description = <<-EOT
+    Continuous copy of the objects in other buckets, or null for none. It requires versioning, here and in the other buckets, and only copies what is written after it is turned on. AWS charges for the space of the copies, for their requests and for the transfer to another region.
+
+    - `role_arn`: ARN of the role that S3 (`s3.amazonaws.com`) assumes to copy. It needs:
+      - in this bucket, `s3:GetReplicationConfiguration` and `s3:ListBucket`;
+      - in its objects, `s3:GetObjectVersionForReplication`, `s3:GetObjectVersionAcl` and `s3:GetObjectVersionTagging`, and with `object_lock` also `s3:GetObjectRetention` and `s3:GetObjectLegalHold`;
+      - in the objects of the other buckets, `s3:ReplicateObject`, `s3:ReplicateDelete` and `s3:ReplicateTags`, and with `account_id` also `s3:ObjectOwnerOverrideToBucketOwner` if ACLs are on there;
+      - with KMS keys, `kms:Decrypt` in the one of this bucket, and `kms:Encrypt`, `kms:GenerateDataKey` and `kms:Decrypt` in the ones of the copies.
+    - `rules`: one or more copies. When two rules take the same object to the same bucket, the one whose name comes last in alphabetical order counts.
+      - `bucket_arn`: ARN of the other bucket. If a call of this module creates it, use `ready.arn`, which waits for its versioning. For another region, that call takes a provider of the region. With `object_lock` here, the other bucket needs a lock too.
+      - `prefix`: only the objects whose name starts with it, all of them by default.
+      - `storage_class`: class of the copies, by default the one of each object.
+      - `kms_key_arn`: ARN of the KMS key for the copies of the objects that are encrypted with KMS here, in the region of the other bucket. S3 skips those objects without a word when the rule has no key, so every rule needs one when this bucket has `encryption.kms_key_arn`.
+      - `account_id`: ID of the account of the other bucket, when it is not this one, which then owns the copies. The policy of that bucket must let the role write.
+      - `delete_markers`: whether a deletion here also hides the copy. False by default, and the deletion of a version is never copied.
+      - `time_control`: whether AWS commits to copy within 15 minutes, with metrics in CloudWatch of what is late. False by default. It costs US$ 0.015 more per GB.
+
+    The first apply may fail with `MissingRequestBodyError: Request Body is empty`, an [intermittent defect of the provider](https://github.com/hashicorp/terraform-provider-aws/issues/48880). Apply again.
+  EOT
+  type = object({
+    role_arn = string
+    rules = map(object({
+      bucket_arn     = string
+      prefix         = optional(string, "")
+      storage_class  = optional(string)
+      kms_key_arn    = optional(string)
+      account_id     = optional(string)
+      delete_markers = optional(bool, false)
+      time_control   = optional(bool, false)
+    }))
+  })
+  default = null
+
+  validation {
+    condition     = var.replication == null ? true : var.versioning.enabled
+    error_message = "replication requires versioning. Leave versioning.enabled out."
+  }
+
+  validation {
+    condition     = var.replication == null ? true : try(length(var.replication.rules) > 0, false)
+    error_message = "replication.rules must have at least one rule."
+  }
+
+  # With anytrue, as in access_policies: the ARN of a new bucket or key is only known at the apply.
+  validation {
+    condition     = var.replication == null ? true : try(!anytrue([for rule in var.replication.rules : !can(regex("^arn:[^:]+:s3:::[^/]+$", rule.bucket_arn))]), false)
+    error_message = "replication.rules[*].bucket_arn must be the ARN of a bucket, without a path."
+  }
+
+  # Without the key, S3 skips the objects encrypted with KMS and says nothing.
+  validation {
+    condition     = var.replication == null || var.encryption.kms_key_arn == null ? true : try(!anytrue([for rule in var.replication.rules : rule.kms_key_arn == null]), false)
+    error_message = "replication.rules[*].kms_key_arn is required with encryption.kms_key_arn: it is the key of the copies, in the region of their bucket."
   }
 }
 

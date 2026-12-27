@@ -17,7 +17,7 @@ output "bucket_regional_domain_name" {
 }
 
 output "ready" {
-  description = "The `name` and the `arn` of the bucket, only known when it can be written in: with its public access blocked, its policy, its encryption and its versioning in place. For what writes in the bucket, or tests that it can, in the same apply, such as the log of a load balancer. It must not be used in `access_policies`, which it waits for."
+  description = "The `name` and the `arn` of the bucket, only known when it can be written in: with its public access blocked, its policy, its encryption, its versioning and its lock in place. For what writes in the bucket, or tests that it can, in the same apply, such as the log of a load balancer or the replication of another bucket. It must not be used in `access_policies`, which it waits for."
   value = {
     name = aws_s3_bucket.this.bucket
     arn  = aws_s3_bucket.this.arn
@@ -29,5 +29,6 @@ output "ready" {
     aws_s3_bucket_policy.this,
     aws_s3_bucket_server_side_encryption_configuration.this,
     aws_s3_bucket_versioning.this,
+    aws_s3_bucket_object_lock_configuration.this,
   ]
 }

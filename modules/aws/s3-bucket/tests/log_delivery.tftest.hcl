@@ -286,3 +286,14 @@ run "accepts_the_other_logs_in_a_bucket_with_a_kms_key" {
     error_message = "The services that write with a KMS key must be accepted."
   }
 }
+
+run "refuses_the_access_logs_of_s3_in_a_bucket_with_object_lock" {
+  command = plan
+
+  variables {
+    object_lock  = {}
+    log_delivery = { sources = ["s3_server_access", "cloudtrail"] }
+  }
+
+  expect_failures = [var.log_delivery]
+}

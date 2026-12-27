@@ -56,6 +56,10 @@
  * the lifecycle rules and the versioning of the bucket. Undo the change and apply again to bring them
  * back. To delete the bucket with everything in it, first apply `force_destroy = true`.
  *
+ * `object_lock` protects the objects even from who can delete them, and `replication` keeps a copy in
+ * another bucket, which may be in another region or account. A lock cannot be turned off, and AWS keeps
+ * a bucket until its last locked object is free, so try it first in a bucket that you can leave behind.
+ *
  * To manage a bucket that already exists, import it, and only it, as `aws_s3_bucket.this`. The next
  * apply writes over its tags, its policy, its lifecycle rules and its encryption, so bring what you
  * need of them to the call first. The rule `defaults` is also for what is already there: it deletes
@@ -129,6 +133,28 @@ resource "aws_s3_bucket_versioning" "this" {
   versioning_configuration {
     status = "Enabled"
   }
+}
+
+# This alone turns the lock on. The argument object_lock_enabled of the bucket is never written, not
+# even as false: AWS does not turn a lock off, so Terraform would replace the bucket.
+resource "aws_s3_bucket_object_lock_configuration" "this" {
+  count = var.object_lock == null ? 0 : 1
+
+  bucket = aws_s3_bucket.this.bucket
+
+  dynamic "rule" {
+    for_each = var.object_lock.days == null && var.object_lock.years == null ? [] : [var.object_lock]
+
+    content {
+      default_retention {
+        mode  = rule.value.mode
+        days  = rule.value.days
+        years = rule.value.years
+      }
+    }
+  }
+
+  depends_on = [aws_s3_bucket_versioning.this]
 }
 
 resource "aws_s3_bucket_cors_configuration" "this" {
