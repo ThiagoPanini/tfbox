@@ -26,3 +26,9 @@ variable "tags" {
   type        = map(string)
   default     = {}
 }
+
+variable "region" {
+  description = "Region of the queue, or null for the one of the provider."
+  type        = string
+  default     = null
+}

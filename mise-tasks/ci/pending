@@ -4,7 +4,7 @@
 """Reads the changed modules, as JSON, from MODULES and prints, in the format of GITHUB_OUTPUT:
 
 pending=<the modules to apply, as JSON, each with the name of the proof to leave>
-modules=<those and the ones already proven, as JSON>
+modules=<those, the ones already proven and the ones never applied, as JSON>
 
 A module whose gate failed in this run is in neither.
 
@@ -20,6 +20,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from functools import cache
@@ -36,6 +37,12 @@ MECHANISM = (
     "mise-tasks/providers",
     "tests/providers",
 )
+
+# The modules that the maintainer decided to publish without a real apply, each with the
+# reason, which ADR-0001 explains. Only the maintainer adds one. Their gate still has to pass.
+NEVER_APPLIED = {
+    "aws/acm-certificate": "AWS only issues a certificate for a registered domain, and the tests have none",
+}
 
 
 def output_of(*command):
@@ -87,10 +94,16 @@ def proven(module, proof):
 # one is looked up by its name.
 gate = conclusions(os.environ["GITHUB_RUN_ID"])
 modules = [module for module in json.loads(os.environ["MODULES"]) if gate.get(f"check / {module}") == "success"]
-proofs = [proof_of(module) for module in modules]
+applied = [module for module in modules if module not in NEVER_APPLIED]
+proofs = [proof_of(module) for module in applied]
 with ThreadPoolExecutor() as pool:
-    done = list(pool.map(proven, modules, proofs))
-pending = [{"module": module, "proof": proof} for module, proof, skip in zip(modules, proofs, done) if not skip]
+    done = list(pool.map(proven, applied, proofs))
+pending = [{"module": module, "proof": proof} for module, proof, skip in zip(applied, proofs, done) if not skip]
+
+# In the log, and not in the output, which the workflow reads.
+for module in modules:
+    if module in NEVER_APPLIED:
+        print(f"{module} is not applied: {NEVER_APPLIED[module]} (ADR-0001)", file=sys.stderr)
 
 print(f"pending={json.dumps(pending)}")
 print(f"modules={json.dumps(modules)}")

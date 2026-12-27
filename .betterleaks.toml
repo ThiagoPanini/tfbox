@@ -1,3 +1,9 @@
+# On top of the filter of the default rules, not instead of it. EC_secp384r1 is the name of a key
+# algorithm of ACM: in "key_algorithm = ..." the default rules take it for an API key.
+filter = '''
+finding["secret"] == "EC_secp384r1"
+'''
+
 [extend]
 useDefault = true
 

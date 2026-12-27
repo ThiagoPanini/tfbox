@@ -130,4 +130,118 @@ expect fails "$denied TagResource" ci/session aws application-autoscaling tag-re
   --resource-arn arn:aws:application-autoscaling:ca-central-1:123456789012:scalable-target/0a1b --tags Name=tfbox-test-7-a
 expect_account "$other_target"
 
+# The conditions of Route 53 are the ones of the real template.
+zone_of_the_tests='{"zones": {"Z1": {"name": "tfbox-test-7-a.test."}}}'
+records_of_the_tests='{"zones": {"Z1": {"name": "tfbox-test-7-a.test.", "records": {"www.tfbox-test-7-a.test. A": ["192.0.2.1"]}}}}'
+new_zone_case() {
+  new_case "$1"
+  unset FAKE_AWS_TEMPLATE
+  echo "$records_of_the_tests" >"$FAKE_AWS"
+}
+change_records=(ci/session aws route53 change-resource-record-sets --hosted-zone-id Z1 --change-batch file:///dev/stdin)
+deletion='{"Action": "DELETE", "ResourceRecordSet": {"Name": "NAME", "Type": "A", "TTL": 300, "ResourceRecords": [{"Value": "192.0.2.1"}]}}'
+of_the_tests=${deletion/NAME/www.tfbox-test-7-a.test.}
+of_a_real_domain=${deletion/NAME/www.example.com.}
+
+new_zone_case "record of a test name"
+expect passes '"Status": "PENDING"' "${change_records[@]}" <<<"{\"Changes\": [$of_the_tests]}"
+expect_account "$zone_of_the_tests"
+
+new_zone_case "record of a real domain, alone or with a test one, and no record at all"
+for changes in "$of_a_real_domain" "$of_the_tests, $of_a_real_domain" ""; do
+  expect fails "$denied ChangeResourceRecordSets operation: not authorized" "${change_records[@]}" <<<"{\"Changes\": [$changes]}"
+done
+expect_account "$records_of_the_tests"
+
+new_zone_case "request to Route 53 counted as one of us-east-1"
+export FAKE_AWS_TEMPLATE=$repo/test-role.yaml
+sed '/^ *- route53:\*$/d' "$root/infra/test-role/template.yaml" >"$FAKE_AWS_TEMPLATE"
+expect fails "$denied ListHostedZones" ci/session aws route53 list-hosted-zones
+
+create_zone=(ci/session aws route53 create-hosted-zone --name tfbox-test-7-a.test --caller-reference 1)
+
+new_zone_case "public zone"
+echo '{}' >"$FAKE_AWS"
+expect passes '"Id": "/hostedzone/Z1"' "${create_zone[@]}"
+expect_account "$zone_of_the_tests"
+
+new_zone_case "private zone"
+echo '{}' >"$FAKE_AWS"
+expect fails "$denied CreateHostedZone" "${create_zone[@]}" --vpc VPCRegion=ca-central-1,VPCId=vpc-1
+expect_account '{}'
+
+# The denial of private zones spares what an AWS service asks for the role, as Cloud
+# Map does, and the role asks for this one by itself. Turned around, the denial lets
+# this same request in.
+new_zone_case "private zone, with the denial turned to the requests of a service"
+export FAKE_AWS_TEMPLATE=$repo/test-role.yaml
+sed 's/aws:ViaAWSService: "false"$/aws:ViaAWSService: "true"/' "$root/infra/test-role/template.yaml" >"$FAKE_AWS_TEMPLATE"
+echo '{}' >"$FAKE_AWS"
+expect passes '"Id": "/hostedzone/Z1"' "${create_zone[@]}" --vpc VPCRegion=ca-central-1,VPCId=vpc-1
+
+# Cloud Map creates and deletes the zone of a namespace for the role.
+create_namespace=(ci/session aws servicediscovery create-private-dns-namespace --name tfbox-test-7-a.internal
+  --vpc vpc-1 --tags 'Key=Name,Value=tfbox-test-7-a')
+namespace_of_the_tests='{"namespaces": {"ns-1": {"name": "tfbox-test-7-a.internal", "tags": {"Name": "tfbox-test-7-a"}, "zone": "Z1"}}, "zones": {"Z1": {"name": "tfbox-test-7-a.internal."}}}'
+
+new_zone_case "private zone that Cloud Map creates for the role"
+echo '{}' >"$FAKE_AWS"
+expect passes "" "${create_namespace[@]}"
+expect_account "$namespace_of_the_tests"
+
+new_zone_case "private zone that Cloud Map creates, with the denial on every request"
+export FAKE_AWS_TEMPLATE=$repo/test-role.yaml
+sed '/BoolIfExists:$/,/aws:ViaAWSService:/d' "$root/infra/test-role/template.yaml" >"$FAKE_AWS_TEMPLATE"
+echo '{}' >"$FAKE_AWS"
+expect fails "not authorized to perform: route53:CreateHostedZone" "${create_namespace[@]}"
+expect_account '{}'
+
+new_zone_case "namespace whose zone the role may not delete"
+export FAKE_AWS_TEMPLATE=$repo/test-role.yaml
+sed '/- route53:DeleteHostedZone$/d' "$root/infra/test-role/template.yaml" >"$FAKE_AWS_TEMPLATE"
+echo "$namespace_of_the_tests" >"$FAKE_AWS"
+expect fails "not authorized to perform: route53:DeleteHostedZone" ci/session aws servicediscovery delete-namespace --id ns-1
+expect_account "$namespace_of_the_tests"
+
+# An ARN of API Gateway has no account, and only the one of a domain name has its
+# name: the tag confines an API, and the name a domain name.
+new_api_case() {
+  new_case "$1"
+  unset FAKE_AWS_TEMPLATE
+  echo "$2" >"$FAKE_AWS"
+}
+delete_api=(ci/session aws apigatewayv2 delete-api --api-id a1)
+
+new_api_case "API with the tag of the tests" '{"apis": {"a1": {"name": "orders", "tags": {"Name": "tfbox-test-7-a"}}}}'
+expect passes "" "${delete_api[@]}"
+expect_account '{}'
+
+new_api_case "API without the tag of the tests" '{"apis": {"a1": {"name": "tfbox-test-7-a"}}}'
+expect fails "$denied DeleteApi operation: not authorized to perform: apigateway:DELETE on arn:aws:apigateway:ca-central-1::/apis/a1" "${delete_api[@]}"
+
+new_api_case "domain name that is not from the tests" '{"domain_names": {"shop.example.com": {}}}'
+expect fails "not authorized to perform: apigateway:GET on arn:aws:apigateway:ca-central-1::/domainnames/shop.example.com/apimappings" \
+  ci/session aws apigatewayv2 get-api-mappings --domain-name shop.example.com
+
+# ACM only lets the role tag a certificate that was imported and has no name yet.
+tag_certificate=(ci/session aws acm add-tags-to-certificate --tags 'Key=Name,Value=tfbox-test-7-a'
+  --certificate-arn arn:aws:acm:ca-central-1:123456789012:certificate/c1)
+
+new_api_case "tag written on an imported certificate without a name" '{"certificates": {"c1": {}}}'
+expect passes "" "${tag_certificate[@]}"
+expect_account '{"certificates": {"c1": {"tags": {"Name": "tfbox-test-7-a"}}}}'
+
+new_api_case "tag written on a certificate that ACM issued" '{"certificates": {"c1": {"origin": "AWS_MANAGED"}}}'
+expect fails "$denied AddTagsToCertificate" "${tag_certificate[@]}"
+
+new_api_case "tag written on a certificate that has a name" '{"certificates": {"c1": {"tags": {"Name": "shop"}}}}'
+expect fails "$denied AddTagsToCertificate" "${tag_certificate[@]}"
+
+# A condition that IfExists holds for a request without its key, which a security
+# group does not have.
+new_policy_case "Allow that holds without the key of its condition"
+change_only_if StringEqualsIfExists 'acm:CertificateKeyPairOrigin: CUSTOMER_PROVIDED'
+expect passes "" "${delete_group[@]}"
+expect_account '{}'
+
 exit "$status"

@@ -25,6 +25,7 @@ A divisão segue a dos produtos da própria AWS. No ECS Express Mode, load balan
 
 - **Dois módulos, um por tipo.** O recurso principal é o mesmo e, com os listeners do Network no serviço, os tipos diferem pouco dentro do módulo. Com um só, quem precisa de um load balancer não escolhe entre módulos.
 - **O `load-balancer` criando os target groups.** Cada serviço novo mexeria no bloco do load balancer, e a AWS só aceita um load balancer por target group.
+- **O `ecs-service` criando o próprio certificado.** Ele repetiria a escolha da zona, a espera pela emissão e o contorno do registro de validação do `acm-certificate`, e dois serviços no mesmo domínio dividiriam um registro só. O certificado sai de uma chamada do `acm-certificate`, e o serviço recebe o ARN em `load_balancer.rule.certificate`. Reabre com várias aplicações, cada uma com domínio próprio fora do curinga.
 
 ## Consequências
 

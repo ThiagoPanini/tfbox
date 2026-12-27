@@ -28,19 +28,46 @@ ALLOWED = (
     # Without the token there is no login in the registry. It opens nothing that the
     # rest of the policy does not allow.
     (r"ecr:GetAuthorizationToken", r"\*"),
+    # A zone, a change and a query logging config of Route 53 have only an id in
+    # their ARN, and a zone takes no condition by tag, so these reach every zone of
+    # the account. AWS only deletes one that has nothing but its NS and SOA records.
+    # A change of records is not here: see ALLOWED_BY_CONDITION.
+    (r"route53:(GetHostedZone|DeleteHostedZone|ChangeTagsForResource)", r"arn:aws:route53:::hostedzone/\*"),
+    (r"route53:CreateHostedZone", r"\*"),
+    (r"route53:GetChange", r"arn:aws:route53:::change/\*"),
+    (r"route53:(Create|Get|Delete)QueryLoggingConfig", r"\*"),
+    # A resource policy of CloudWatch Logs takes no resource and no condition. Route 53
+    # needs one to write the log of the queries of a zone, and AWS may need one to
+    # deliver the log of an API.
+    (r"logs:(Put|Delete)ResourcePolicy", r"\*"),
+    # An operation of Cloud Map is known only by its id, and takes no condition. It
+    # only reads how a creation, a change or a deletion went.
+    (r"servicediscovery:GetOperation", r"\*"),
 )
-# A security group and a scalable target have no name in their ARN, and are
-# confined by the Name tag, as AWS documents it: asked for in the creation, looked
-# at in every later action, and never written again. The key of a condition is not
-# case-sensitive, so aws:TagKeys refuses a tag called "name".
+# Some resources have no name in their ARN: a security group, a scalable target, an
+# API, a VPC link, a certificate, and a namespace or a service of Cloud Map. They are
+# confined by the Name tag, as AWS documents it: asked for in the creation, looked at
+# in every later action, and never written again. Where AWS cannot tell a creation
+# from a later tag, the role can tag what is not of the tests, and the known limits
+# in docs/aws-test-role.md say so. The key of a condition is not case-sensitive, so
+# aws:TagKeys refuses a tag called "name".
 GIVES_THE_NAME = {
     "StringLike": {"aws:RequestTag/Name": "tfbox-test-*"},
     "ForAnyValue:StringEquals": {"aws:TagKeys": "Name"},
 }
 HAS_THE_NAME = {"StringLike": {"aws:ResourceTag/Name": "tfbox-test-*"}}
-# What an Allow may give by tag, as triples of action, resource and the condition
-# that the statement must have.
-ALLOWED_BY_TAG = (
+# A zone has only an id in its ARN too, and takes no condition by tag. What confines a
+# change of records is their names: every test zone ends in .test, a domain reserved
+# for tests, which no real public zone uses. ForAllValues also holds for a request
+# without the names, so Null refuses that one.
+CHANGES_TEST_RECORDS = {
+    "Null": {"route53:ChangeResourceRecordSetsNormalizedRecordNames": "false"},
+    "ForAllValues:StringLike": {"route53:ChangeResourceRecordSetsNormalizedRecordNames": "*tfbox-test-*.test"},
+}
+# What an Allow may give only under a condition, by a tag, by the name of a record or
+# by the region, as triples of action, resource and the condition that the statement
+# must have.
+ALLOWED_BY_CONDITION = (
     (r"ec2:CreateSecurityGroup", r".+:security-group/\*", GIVES_THE_NAME),
     # AWS also checks the creation against the VPC, without the tags of the request.
     # This gives nothing by itself: the check against the group is still there.
@@ -60,6 +87,47 @@ ALLOWED_BY_TAG = (
     (r"application-autoscaling:TagResource", r".+:scalable-target/\$\{\*\}", {}),
     # No wildcard, which could include an action that writes tags.
     (r"(ec2|application-autoscaling):(?!Create|(?i:\w*tag))[A-Za-z]+", r".+", HAS_THE_NAME),
+    (r"route53:ChangeResourceRecordSets", r"arn:aws:route53:::hostedzone/\*", CHANGES_TEST_RECORDS),
+    # A log delivery takes no resource. The log of a service is turned on by one, with
+    # the permissions of the caller, in the region of the service. The logs also reach
+    # us-east-1, where the deliveries are not of the tests.
+    (
+        r"logs:(Create|Get|Update|Delete)LogDelivery",
+        r"\*",
+        {"StringEquals": {"aws:RequestedRegion": "ca-central-1"}},
+    ),
+    # The ARNs of API Gateway have no account. A creation is a POST on the collection,
+    # so a domain name is created with the tag too, and confined by its name later.
+    (r"apigateway:POST", r".+::/(apis|vpclinks|domainnames)", GIVES_THE_NAME),
+    # The tags of everything are under /tags/*, and no key of the resource narrows it:
+    # the role can write the tag of the tests on what is not of the tests, and can
+    # remove no tag.
+    (r"apigateway:(POST|PUT)", r".+::/tags/\*", GIVES_THE_NAME),
+    # A permission and not a request, without a condition key: AWS asks for it when a
+    # domain name is created with a certificate.
+    (r"apigateway:AddCertificateToDomain", r".+::/domainnames", {}),
+    (r"apigateway:(GET|POST|PUT|PATCH|DELETE)", r".+::/(apis|vpclinks)/\*", HAS_THE_NAME),
+    (r"apigateway:GET", r".+::/(apis|vpclinks|domainnames|tags/\*)", {}),
+    # A certificate has only a random id in its ARN. ACM authorizes the tags of an
+    # import as a tag added to a certificate, and no key tells it from a later one:
+    # one that has a name already is refused, and so is one that ACM issued.
+    (r"acm:ImportCertificate", r".+:certificate/\*", GIVES_THE_NAME),
+    (
+        r"acm:AddTagsToCertificate",
+        r".+:certificate/\*",
+        GIVES_THE_NAME
+        | {
+            "StringEqualsIfExists": {"acm:CertificateKeyPairOrigin": "CUSTOMER_PROVIDED"},
+            "Null": {"aws:ResourceTag/Name": "true"},
+        },
+    ),
+    (r"acm:(DeleteCertificate|GetCertificate)", r".+:certificate/\*", HAS_THE_NAME),
+    # Cloud Map takes no resource to create a namespace or to write a tag, so the role
+    # can write the tag of the tests on one that is not of the tests. A service is
+    # created by its own tag, in a namespace that is looked at by the one it has.
+    (r"servicediscovery:(CreatePrivateDnsNamespace|TagResource)", r"\*", GIVES_THE_NAME),
+    (r"servicediscovery:CreateService", r".+:service/\*", GIVES_THE_NAME),
+    (r"servicediscovery:(CreateService|(Delete|Get|Update)[A-Za-z]+)", r".+:(namespace|service)/\*", HAS_THE_NAME),
 )
 
 
@@ -79,7 +147,7 @@ def requires(condition, required):
 def is_confined(action, arn, condition):
     return any(re.fullmatch(a, action) and re.fullmatch(r, arn) for a, r in ALLOWED) or any(
         re.fullmatch(a, action) and re.fullmatch(r, arn) and requires(condition, required)
-        for a, r, required in ALLOWED_BY_TAG
+        for a, r, required in ALLOWED_BY_CONDITION
     )
 
 

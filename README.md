@@ -4,12 +4,13 @@
 
 # tfbox
 
-Terraform modules for AWS, secure by default and versioned one by one. Every version goes through a real apply on AWS before it is released.
+Terraform modules for AWS, secure by default and versioned one by one. Every version goes through a real apply on AWS before it is released, except those of `acm-certificate`: AWS only issues a certificate for a registered domain, and the tests have none.
 
 ## Modules
 
 | Module | What it creates |
 | --- | --- |
+| [`acm-certificate`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95acm%E2%80%92certificate) | Public ACM certificate, already issued when its ARN comes out, with the Route 53 records that prove its domains |
 | [`dynamodb-table`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95dynamodb%E2%80%92table) | DynamoDB table protected against deletion and with continuous backup and, optionally, global indexes, a stream, TTL, a consumption limit, a KMS key, an access policy and the diagnosis of its throttling |
 | [`ecs-cluster`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95ecs%E2%80%92cluster) | ECS cluster, with its capacity providers and default capacity provider strategy |
 | [`ecs-service`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95ecs%E2%80%92service) | ECS service on Fargate from an image or from the directory of the code, with its log group and, optionally, a security group, autoscaling and traffic from a load balancer |
@@ -17,6 +18,7 @@ Terraform modules for AWS, secure by default and versioned one by one. Every ver
 | [`lambda-function`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95lambda%E2%80%92function) | Lambda function from a directory of code, with its log group and an optional schedule |
 | [`lambda-layer`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95lambda%E2%80%92layer) | Lambda layer from a list of Python requirements |
 | [`load-balancer`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95load%E2%80%92balancer) | Application or Network Load Balancer for several services to share, with HTTPS, the redirect from HTTP and, optionally, a security group, logs and fixed addresses |
+| [`route53-zone`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95route53%E2%80%92zone) | Public Route 53 zone of a domain or of a subdomain, with its records and, optionally, the log of its DNS queries |
 | [`sns-topic`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95sns%E2%80%92topic) | SNS topic, standard or FIFO, with its subscriptions |
 | [`sqs-queue`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95sqs%E2%80%92queue) | SQS queue, standard or FIFO, with an optional dead-letter queue |
 
