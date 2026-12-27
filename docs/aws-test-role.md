@@ -220,5 +220,6 @@ Uma rede nova é confinada pela tag `Name`. Com as redes, o papel também alcan�
 | Ver toda a rede da região | Nada disso vai para o log da CI, que é público |
 | Dar nome de teste a um security group sem `Name`, o padrão de uma VPC ou outro, e então mudá-lo ou apagá-lo | A VPC padrão está fora. Numa rede de verdade nesta região, todo security group leva a tag `Name` |
 | Apagar uma interface solta na VPC padrão | A região só tem testes |
+| A role de um teste, pelo boundary, listar os nomes dos log groups e dos streams da região (`FindTheLogOfTheNetwork`) | A região só tem testes, e o boundary não dá a leitura dos eventos |
 | Criar um endpoint, numa rede de teste, para um serviço de outra conta | Nada roda nessa rede |
 | Deixar NAT, endereço e endpoint cobrando, se a limpeza falhar | A limpeza reprova até apagá-los |
