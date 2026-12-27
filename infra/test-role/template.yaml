@@ -714,6 +714,12 @@ Resources:
               - route53:ListHostedZonesByName
               - ec2:DescribeRegions
             Resource: "*"
+          # With force_destroy, the provider lists the instances of a service before it
+          # deletes it. No test registers one, and the role deregisters none.
+          - Sid: ListTestInstances
+            Effect: Allow
+            Action: servicediscovery:ListInstances
+            Resource: !Sub arn:${AWS::Partition}:servicediscovery:ca-central-1:${AWS::AccountId}:service/*
 
   TestRole:
     Type: AWS::IAM::Role
