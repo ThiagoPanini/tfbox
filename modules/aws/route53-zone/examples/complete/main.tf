@@ -57,7 +57,8 @@ module "subdomain" {
   name = local.subdomain
 }
 
-# Only so that the alias of the root has an AWS resource to point at.
+# Only so that the alias of the root has an AWS resource to point at: no site answers there. S3
+# picks the bucket by the host name of a request, and this one is not named as the record.
 # trivy:ignore:AWS-0132 -- the bucket never holds an object, and a key of ours would have to exist beforehand
 resource "aws_s3_bucket" "website" {
   bucket = "${var.name_prefix}complete"
