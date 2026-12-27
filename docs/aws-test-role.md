@@ -153,6 +153,10 @@ Antes de mudar a limpeza, ou se ela reprovar, leia o comentário de abertura de 
 
 A limpeza não apaga o backup de sistema do DynamoDB. A AWS cria um quando uma tabela com backup contínuo é apagada, guarda-o por 35 dias, sem custo, e o apaga sozinha. Não é sobra.
 
+Também não é sobra a interface de rede de uma função enquanto ela está em uso. A AWS a segura por vários minutos depois de apagar a função, e a limpeza não espera. Solta, a interface de uma função `tfbox-test-` é apagada, por esta execução ou por uma seguinte. Em uso, não reprova: não tem custo e não prende nada que a limpeza apague, porque as funções dos exemplos usam o security group padrão da VPC padrão.
+
+A limpeza também confere a VPC padrão e reprova se ela ganhou NAT, endpoint ou IPv6: é a saída que o papel supõe que não existe. Ela não apaga nada dali, porque não é dos testes. Tire a saída à mão, com a autorização do mantenedor, e rode o job de novo.
+
 Uma execução que não aplica nada não toca a AWS, nem para limpar. Para limpar à mão, use qualquer branch `feature/` que esteja no remoto, porque só elas recebem credenciais. A limpeza espera a vez, atrás dos applies em andamento:
 
 ```bash
@@ -164,7 +168,7 @@ gh workflow run apply.yml --ref <branch>
 O IAM não fecha estes pontos. Quem controla o código que roda numa branch `feature/` controla o que o papel faz.
 
 - `ca-central-1` é reservada aos testes: **não crie nada nela**. Listagens não aceitam restrição por prefixo, e a limpeza depende delas, então o papel enxerga o que existir na região, inclusive as variáveis de ambiente das funções Lambda (`lambda:ListFunctions`) e das task definitions (`ecs:DescribeTaskDefinition`), e o nome de todo cluster, serviço, repositório, alarme, load balancer e target group. Vê também, com as tags, as APIs, os domínios, as pontes, os certificados, os namespaces e os serviços do Cloud Map, com as instâncias deles.
-- **A VPC padrão não pode ganhar NAT, endpoint nem IPv6.** O internet gateway que ela já tem só atende quem tem IP público. Qualquer outra saída deixaria uma tarefa de teste puxar a imagem e rodar. Uma rede de teste pode ter saída, porque nenhum serviço vai para ela.
+- **A VPC padrão não pode ganhar NAT, endpoint nem IPv6.** O internet gateway que ela já tem só atende quem tem IP público. Qualquer outra saída deixaria uma tarefa de teste puxar a imagem e rodar. Uma rede de teste pode ter saída, porque nenhum serviço vai para ela. A [limpeza](#limpar-sobras) reprova se a VPC padrão ganhar uma das três.
 - Quem controla a branch pode pedir uma tarefa, no serviço ou no mínimo da escala. Ela ficaria sem rota e falharia ao puxar a imagem.
 - Duas permissões só aceitam `*`. Desregistrar task definition (`ecs:DeregisterTaskDefinition`) alcançaria uma de fora dos testes. O token de login do ECR (`ecr:GetAuthorizationToken`) vale por 12 horas, mais que a sessão da CI, mas só abre o que a política já permite: os repositórios de teste.
 - No Application Auto Scaling, a mesma ação cria e muda um alvo de escala, e a política não distingue os dois casos. O papel não registra sobre um alvo que tenha outro `Name`, mas poderia mudar os limites de um de fora que não tivesse essa tag. Adotá-lo, não: pela documentação, a tag do registro é só para a criação, e a ação que marca um alvo que já existe é negada. A política também não confere para qual serviço um alvo aponta, nem o que um alarme de teste aciona.

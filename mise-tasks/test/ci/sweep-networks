@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+#MISE description="Prove how ci:sweep deletes networks, and what it asks of the default VPC"
+#MISE hide=true
+#MISE quiet=true
+set -euo pipefail
+
+. tests/ci/lib.sh
+use_fakes
+
+of_the_tests='"tags": {"Name": "tfbox-test-7-a"}'
+of_the_shop='"tags": {"Name": "shop"}'
+
+# A whole network of the tests, with all that a module puts in one. The group and the
+# table that are born with the VPC have the name too, and the cleanup may not reach
+# them: off_limits says so.
+network="{
+  \"flow_logs\": {\"fl-1\": {$of_the_tests}},
+  \"buckets\": {\"tfbox-test-7-a\": {}},
+  \"vpc_endpoints\": {\"vpce-1\": {$of_the_tests, \"vpc\": \"vpc-1\", \"subnets\": [\"subnet-1\"], \"security_groups\": [\"sg-1\"]}},
+  \"nat_gateways\": {\"nat-1\": {$of_the_tests, \"vpc\": \"vpc-1\", \"subnet\": \"subnet-1\", \"address\": \"eipalloc-1\"}},
+  \"addresses\": {\"eipalloc-1\": {$of_the_tests}},
+  \"security_groups\": {\"sg-1\": {\"Name\": \"tfbox-test-7-a-endpoints\"}, \"sg-2\": {\"Name\": \"tfbox-test-7-a-default\"}},
+  \"default_security_groups\": [\"sg-2\"],
+  \"security_group_vpcs\": {\"sg-1\": \"vpc-1\", \"sg-2\": \"vpc-1\"},
+  \"subnets\": {\"subnet-1\": {$of_the_tests, \"vpc\": \"vpc-1\"}},
+  \"route_tables\": {
+    \"rtb-1\": {$of_the_tests, \"vpc\": \"vpc-1\", \"subnets\": [\"subnet-1\"]},
+    \"rtb-2\": {$of_the_tests, \"vpc\": \"vpc-1\", \"main\": true}
+  },
+  \"internet_gateways\": {\"igw-1\": {$of_the_tests, \"vpc\": \"vpc-1\"}},
+  \"vpcs\": {\"vpc-1\": {$of_the_tests}},
+  \"log_groups\": [\"/aws/vpc/tfbox-test-7-a\", \"/aws/vpc/shop\"],
+  \"off_limits\": [\"sg-2\", \"rtb-2\"]
+}"
+
+new_case "whole network of the tests"
+echo "$network" >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+# What depends on something goes before it, and the flow log before its bucket.
+expect_absent "deleting bucket*deleting flow log"
+expect_absent "deleting VPC endpoint*deleting flow log"
+expect_absent "deleting NAT gateway*deleting VPC endpoint"
+expect_absent "deleting Elastic IP*deleting NAT gateway"
+expect_absent "deleting security group*deleting Elastic IP"
+expect_absent "deleting subnet*deleting security group"
+expect_absent "deleting route table*deleting subnet"
+expect_absent "deleting internet gateway*deleting route table"
+expect_absent "deleting VPC tfbox*deleting internet gateway"
+# What is born with the VPC is never tried: AWS refuses, and it goes away with the VPC.
+expect_absent "sg-2"
+expect_absent "rtb-2"
+expect_account '{"log_groups": ["/aws/vpc/shop"], "nat_gateways": {"nat-1": {"address": "eipalloc-1", "state": "deleted", "subnet": "subnet-1", "tags": {"Name": "tfbox-test-7-a"}, "vpc": "vpc-1"}}, "off_limits": ["sg-2", "rtb-2"], "security_group_vpcs": {"sg-1": "vpc-1", "sg-2": "vpc-1"}, "vpc_endpoints": {"vpce-1": {"security_groups": ["sg-1"], "state": "deleted", "subnets": ["subnet-1"], "tags": {"Name": "tfbox-test-7-a"}, "vpc": "vpc-1"}}}'
+
+new_case "network of someone else, and what has no tag"
+others="{
+  \"flow_logs\": {\"fl-9\": {$of_the_shop}, \"fl-8\": {}},
+  \"vpc_endpoints\": {\"vpce-9\": {$of_the_shop, \"vpc\": \"vpc-9\"}, \"vpce-8\": {\"vpc\": \"vpc-8\"}},
+  \"nat_gateways\": {\"nat-9\": {$of_the_shop, \"vpc\": \"vpc-9\"}, \"nat-8\": {\"vpc\": \"vpc-8\"}},
+  \"addresses\": {\"eipalloc-9\": {$of_the_shop}, \"eipalloc-8\": {}},
+  \"security_groups\": {\"sg-9\": {\"Name\": \"shop\"}, \"sg-8\": {}},
+  \"subnets\": {\"subnet-9\": {$of_the_shop, \"vpc\": \"vpc-9\"}, \"subnet-8\": {\"vpc\": \"vpc-8\"}},
+  \"route_tables\": {\"rtb-9\": {$of_the_shop, \"vpc\": \"vpc-9\"}, \"rtb-8\": {\"vpc\": \"vpc-8\", \"main\": true}},
+  \"internet_gateways\": {\"igw-9\": {$of_the_shop, \"vpc\": \"vpc-9\"}, \"igw-8\": {\"vpc\": \"vpc-8\"}},
+  \"vpcs\": {\"vpc-9\": {$of_the_shop}, \"vpc-8\": {}},
+  \"off_limits\": [\"fl-9\", \"fl-8\", \"vpce-9\", \"vpce-8\", \"nat-9\", \"nat-8\", \"eipalloc-9\", \"eipalloc-8\",
+    \"sg-9\", \"sg-8\", \"subnet-9\", \"subnet-8\", \"rtb-9\", \"rtb-8\", \"igw-9\", \"igw-8\", \"vpc-9\", \"vpc-8\"]
+}"
+echo "$others" >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_account "$others"
+for hidden in shop fl- vpce- nat- eipalloc- sg- subnet- rtb- igw- vpc-; do
+  expect_absent "$hidden"
+done
+
+new_case "NAT gateway and endpoint that EC2 lists as deleted"
+echo "{\"nat_gateways\": {\"nat-1\": {$of_the_tests, \"state\": \"deleted\", \"vpc\": \"vpc-1\"}}, \"vpc_endpoints\": {\"vpce-1\": {$of_the_tests, \"state\": \"deleted\", \"vpc\": \"vpc-1\"}}}" >"$FAKE_AWS"
+expect passes "nothing left with the prefix tfbox-test-" "${sweep_once[@]}"
+expect_absent "deleting"
+
+new_case "NAT gateway that takes a while, and holds its address, subnet and internet gateway"
+slow_nat="{
+  \"nat_gateways\": {\"nat-1\": {$of_the_tests, \"vpc\": \"vpc-1\", \"subnet\": \"subnet-1\", \"address\": \"eipalloc-1\"}},
+  \"addresses\": {\"eipalloc-1\": {$of_the_tests}},
+  \"subnets\": {\"subnet-1\": {$of_the_tests, \"vpc\": \"vpc-1\"}},
+  \"route_tables\": {\"rtb-1\": {$of_the_tests, \"vpc\": \"vpc-1\", \"subnets\": [\"subnet-1\"]}},
+  \"internet_gateways\": {\"igw-1\": {$of_the_tests, \"vpc\": \"vpc-1\"}},
+  \"vpcs\": {\"vpc-1\": {$of_the_tests}},
+  \"slow\": [\"nat-1\"]
+}"
+refused="An error occurred (DependencyViolation) when calling the"
+echo "$slow_nat" >"$FAKE_AWS"
+expect fails "\
+cannot delete NAT gateway tfbox-test-7-a/nat-1: AWS still lists it
+cannot delete Elastic IP tfbox-test-7-a/eipalloc-1: An error occurred (InvalidIPAddress.InUse) when calling the ReleaseAddress operation: eipalloc-1 is in use
+cannot delete subnet tfbox-test-7-a/subnet-1: $refused DeleteSubnet operation: resource subnet-1 has a dependent object
+cannot delete route table tfbox-test-7-a/rtb-1: $refused DeleteRouteTable operation: resource rtb-1 has a dependent object
+cannot delete internet gateway tfbox-test-7-a/igw-1: $refused DetachInternetGateway operation: resource igw-1 has a dependent object
+cannot delete VPC tfbox-test-7-a/vpc-1: $refused DeleteVpc operation: resource vpc-1 has a dependent object" "${sweep_once[@]}"
+echo "$slow_nat" >"$FAKE_AWS"
+expect passes "AWS only let go of Elastic IP tfbox-test-7-a/eipalloc-1 after " "${sweep[@]}"
+
+# Right after a NAT gateway, EC2 may answer about its address with an interface that does
+# not exist. It is the address that is still there.
+new_case "address that EC2 answers about with a missing network interface"
+busy_address="{\"addresses\": {\"eipalloc-1\": {$of_the_tests}}, \"busy\": [\"eipalloc-1\"]}"
+echo "$busy_address" >"$FAKE_AWS"
+expect fails "cannot delete Elastic IP tfbox-test-7-a/eipalloc-1: An error occurred (InvalidNetworkInterfaceID.NotFound)" "${sweep_once[@]}"
+echo "$busy_address" >"$FAKE_AWS"
+expect passes "AWS only let go of Elastic IP tfbox-test-7-a/eipalloc-1 after " "${sweep[@]}"
+expect_account '{}'
+
+# EC2 answers these two deletions with success, whatever it refuses.
+new_case "flow log and endpoint that EC2 refuses to delete in an answer that succeeds"
+kept="{\"flow_logs\": {\"fl-1\": {$of_the_tests}}, \"vpc_endpoints\": {\"vpce-1\": {$of_the_tests, \"vpc\": \"vpc-1\"}}, \"protected\": [\"fl-1\", \"vpce-1\"]}"
+failed="An error occurred (InternalError) when calling the"
+echo "$kept" >"$FAKE_AWS"
+expect fails "\
+cannot delete flow log tfbox-test-7-a/fl-1: $failed DeleteFlowLogs operation: the service failed in the account <account>
+cannot delete VPC endpoint tfbox-test-7-a/vpce-1: $failed DeleteVpcEndpoints operation: the service failed in the account <account>" "${sweep_once[@]}"
+expect_absent 123456789012
+expect_account "$kept"
+echo "${kept/protected/busy}" >"$FAKE_AWS"
+expect passes "AWS only let go of VPC endpoint tfbox-test-7-a/vpce-1 after " "${sweep[@]}"
+
+new_case "parts of a network that are gone and EC2 still lists"
+cat >"$FAKE_AWS" <<JSON
+{
+  "vanished_flow_logs": {"fl-1": {$of_the_tests}},
+  "vanished_vpc_endpoints": {"vpce-1": {$of_the_tests, "vpc": "vpc-1"}},
+  "vanished_nat_gateways": {"nat-1": {$of_the_tests, "vpc": "vpc-1"}},
+  "vanished_addresses": {"eipalloc-1": {$of_the_tests}},
+  "vanished_security_groups": {"sg-1": {"Name": "tfbox-test-7-a"}},
+  "vanished_subnets": {"subnet-1": {$of_the_tests, "vpc": "vpc-1"}},
+  "vanished_route_tables": {"rtb-1": {$of_the_tests, "vpc": "vpc-1"}},
+  "vanished_internet_gateways": {"igw-1": {$of_the_tests, "vpc": "vpc-1"}},
+  "vanished_vpcs": {"vpc-1": {$of_the_tests}},
+  "vanished_network_interfaces": {"eni-1": {"description": "AWS Lambda VPC ENI-tfbox-test-7-a-0f1e", "vpc": "vpc-0dd"}}
+}
+JSON
+expect passes "nothing left with the prefix tfbox-test-, except security groups and parts of networks that are gone and AWS still lists: 10" "${sweep[@]}"
+
+# AWS lets go of the interface of a function minutes after the function is gone.
+new_case "network interfaces that functions leave behind"
+of_a_function='"description": "AWS Lambda VPC ENI-tfbox-test-7-a'
+left="{
+  \"network_interfaces\": {
+    \"eni-1\": {$of_a_function-0f1e\", \"status\": \"available\", \"vpc\": \"vpc-0dd\"},
+    \"eni-2\": {$of_a_function-9d2c\", \"status\": \"in-use\", \"vpc\": \"vpc-0dd\"},
+    \"eni-3\": {\"description\": \"AWS Lambda VPC ENI-billing-5b3a\", \"status\": \"available\", \"vpc\": \"vpc-0dd\"},
+    \"eni-4\": {\"description\": \"ELB app/shop/4d1e\", \"status\": \"available\", \"vpc\": \"vpc-0dd\"}
+  }
+}"
+echo "$left" >"$FAKE_AWS"
+expect passes "deleting network interface tfbox-test-7-a-0f1e/eni-1" "${sweep[@]}"
+for kept_interface in eni-2 eni-3 eni-4; do
+  expect_absent "$kept_interface"
+done
+expect_account '{"network_interfaces": {"eni-2": {"description": "AWS Lambda VPC ENI-tfbox-test-7-a-9d2c", "status": "in-use", "vpc": "vpc-0dd"}, "eni-3": {"description": "AWS Lambda VPC ENI-billing-5b3a", "status": "available", "vpc": "vpc-0dd"}, "eni-4": {"description": "ELB app/shop/4d1e", "status": "available", "vpc": "vpc-0dd"}}}'
+
+# The role keeps the services of the tests in the default VPC because it has no way out.
+# The fake always has one, vpc-0dd. Nothing there is from the tests, and no ID is told.
+way_out="the default VPC of the region has a way out, and the tests trust that it has none:"
+nat='"nat_gateways": {"nat-7": {"vpc": "vpc-0dd"}}'
+endpoint='"vpc_endpoints": {"vpce-7": {"vpc": "vpc-0dd"}}'
+ipv6='"vpcs": {"vpc-0dd": {"ipv6": "associated"}}'
+for case in "NAT gateway=$nat" "VPC endpoint=$endpoint" "IPv6 range=$ipv6" "NAT gateway, VPC endpoint, IPv6 range=$nat, $endpoint, $ipv6"; do
+  new_case "default VPC with ${case%%=*}"
+  echo "{${case#*=}}" >"$FAKE_AWS"
+  expect fails "$way_out ${case%%=*}" "${sweep[@]}"
+  for hidden in vpc-0dd nat-7 vpce-7; do
+    expect_absent "$hidden"
+  done
+  expect_account "{${case#*=}}"
+done
+
+new_case "default VPC whose ways out are gone"
+echo '{"nat_gateways": {"nat-7": {"state": "deleted", "vpc": "vpc-0dd"}}, "vpc_endpoints": {"vpce-7": {"state": "deleted", "vpc": "vpc-0dd"}}, "vpcs": {"vpc-0dd": {"ipv6": "disassociated"}}}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+
+exit "$status"

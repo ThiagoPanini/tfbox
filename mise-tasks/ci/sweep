@@ -3,7 +3,9 @@
 # MISE hide=true
 """Deletes every resource whose name starts with the prefix reserved for tests.
 
-The name of a security group is its Name tag. A service goes by its cluster: every
+The name of a security group, and of each part of a network, is its Name tag. A
+network interface that a function leaves behind has no tag: it goes by its
+description, which has the name of the function. A service goes by its cluster: every
 one in a cluster of the tests is from them too, and so is what scales it. A zone of
 Route 53 is from them when its name also ends in .test, a domain reserved for tests.
 Of any other zone, which may be of a real domain, nothing is read or changed, and
@@ -25,6 +27,13 @@ discovery services that it calls; an ECS service before the discovery service th
 registers in, and this one before its namespace; a VPC link before its security groups.
 The certificates go last.
 
+A flow log goes before the bucket that it writes to. The rest of a network goes after
+the images: an interface left by a function and an endpoint before the security groups
+that they use, then a NAT gateway before the address, the subnet and the internet
+gateway that it holds, a subnet before its route table, and the VPC last. An internet
+gateway is detached first. The group named default and the main route table of a VPC go
+away with it, and AWS refuses to delete them: they are left alone.
+
 For a queue, a load balancer, a target group, a server certificate, a bucket and the
 records of a zone, it is enough that AWS accepts the deletion, which cannot be undone.
 The listings may be behind: SQS may go on listing a queue for a minute.
@@ -42,6 +51,17 @@ interfaces of a VPC link still use, and a certificate in use. ACM may still say 
 is in use more than 15 minutes after its domain name is deleted. AWS also takes only one
 deletion of a domain name, or of a VPC link, every 30 seconds in the account. All of
 these are tried again. What ACM does not let go of in time is left for the next run.
+
+A NAT gateway takes about a minute to go, and until then it holds its address, its
+subnet and the internet gateway of its VPC: those deletions are tried again. EC2 answers
+the deletion of a flow log and of an endpoint with success even when it refuses it, and
+tells what it refused in the answer, which is read.
+
+AWS also holds the interface of a function for minutes after the function is deleted,
+and this may outlast the run. A loose one is a leftover, and is deleted. One that is
+still in use is not: it costs nothing, holds nothing that is deleted here, since the
+functions of the examples use the default group of the default VPC, and a later run
+deletes it.
 
 A zone loses its query log and its records, but the NS and the SOA of its root, before
 it is deleted: AWS refuses to delete one that has other records. The records of every
@@ -69,6 +89,10 @@ A bucket is emptied before it is deleted, with every version of the objects and 
 delete markers. AWS refuses to delete one that receives an object in between, and the
 next round empties it again. Only the buckets of the test region are listed.
 
+EC2 goes on listing a deleted NAT gateway or endpoint for about an hour, as deleted:
+those count as deleted, and one that is still leaving does not. So does a part of a
+network that EC2 no longer finds.
+
 A cluster that is inactive counts as deleted: ECS may go on returning it, and AWS
 does not say for how long. So does a revision of a task definition that is not
 active: ECS may keep it for a day after it is deleted.
@@ -76,6 +100,10 @@ active: ECS may keep it for a day after it is deleted.
 A service that was deleted leaves the listing at once, but it may still be draining
 and hold its cluster. The deletion of the cluster is then tried again, as any other
 that AWS refuses.
+
+It also fails when the default VPC of the region has a NAT gateway, an endpoint or an
+IPv6 range: the role keeps the services of the tests there because it has no way out.
+Only the kind of what it has is printed.
 
 It also fails when the region has a Lambda function that is not from the tests:
 the region is reserved for them, and listing functions exposes the environment
@@ -92,12 +120,15 @@ import subprocess
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from itertools import batched
 
 PREFIX = "tfbox-test-"
 # The log group of the queries of a zone is this and its name. Route 53 only writes in one region.
 QUERY_LOG_PREFIX = "/aws/route53/"
 QUERY_LOG_REGION = "us-east-1"
+# The description of the network interface of a function is this and its name, and some suffix.
+INTERFACE_OF_FUNCTION = "AWS Lambda VPC ENI-"
 # Unless asked for the others, ACM only lists the certificates of an RSA key of up to 2048 bits.
 KEY_TYPES = "RSA_1024,RSA_2048,RSA_3072,RSA_4096,EC_prime256v1,EC_secp384r1,EC_secp521r1"
 
@@ -420,11 +451,43 @@ def repositories():
     return of_tests(repository["repositoryName"] for repository in found)
 
 
-def security_groups():
-    """Each one by its Name tag and its ID, which alone would tell nobody what was left."""
-    groups = aws("ec2", "describe-security-groups", filters=f"Name=tag:Name,Values={PREFIX}*").get("SecurityGroups", [])
+def network_parts(operation, key, id_key, option="filters", keep=lambda item: True):
+    """Each one by its Name tag and its ID, which alone would tell nobody what was left. EC2 goes on listing a
+    NAT gateway or an endpoint that is gone, as deleted."""
+    found = aws("ec2", operation, **{option: f"Name=tag:Name,Values={PREFIX}*"}).get(key, [])
     return [
-        f"{tag['Value']}/{group['GroupId']}" for group in groups for tag in group["Tags"] if tag["Key"] == "Name"
+        f"{tag['Value']}/{item[id_key]}"
+        for item in found
+        if item.get("State", "").lower() != "deleted" and keep(item)
+        for tag in item["Tags"]
+        if tag["Key"] == "Name"
+    ]
+
+
+def delete_by_id(operation, option):
+    return lambda identifier: aws("ec2", operation, **{option: id_of(identifier)})
+
+
+def delete_unless_refused(operation, option):
+    """For a deletion that EC2 answers with success, telling in the answer what it refused."""
+    action = "".join(word.capitalize() for word in operation.split("-"))
+
+    def delete_one(identifier):
+        for refused in aws("ec2", operation, **{option: id_of(identifier)}).get("Unsuccessful", []):
+            code, message = refused["Error"]["Code"], without_account(refused["Error"]["Message"])
+            raise AwsError(f"An error occurred ({code}) when calling the {action} operation: {message}")
+
+    return delete_one
+
+
+def interfaces_left_by_functions():
+    """The loose ones: AWS refuses to delete one that is in use, and lets go of it in its own time."""
+    pattern = f"Name=description,Values={INTERFACE_OF_FUNCTION}{PREFIX}*"
+    found = aws("ec2", "describe-network-interfaces", filters=pattern).get("NetworkInterfaces", [])
+    return [
+        f"{item['Description'].removeprefix(INTERFACE_OF_FUNCTION)}/{item['NetworkInterfaceId']}"
+        for item in found
+        if item["Status"] == "available"
     ]
 
 
@@ -443,8 +506,38 @@ def delete_security_group(identifier):
     aws("ec2", "delete-security-group", group_id=group)
 
 
+def delete_internet_gateway(identifier):
+    gateway = id_of(identifier)
+    found = aws("ec2", "describe-internet-gateways", internet_gateway_ids=gateway).get("InternetGateways", [])
+    for attachment in (attachment for one in found for attachment in one.get("Attachments", [])):
+        aws("ec2", "detach-internet-gateway", internet_gateway_id=gateway, vpc_id=attachment["VpcId"])
+    aws("ec2", "delete-internet-gateway", internet_gateway_id=gateway)
+
+
+def is_main(route_table):
+    return any(association.get("Main") for association in route_table.get("Associations", []))
+
+
+def ways_out_of_the_default_vpc():
+    """What would let a container of the tests reach its image. The role trusts that there is none."""
+    vpcs = aws("ec2", "describe-vpcs", filters="Name=is-default,Values=true").get("Vpcs", [])
+    found = {"NAT gateway": [], "VPC endpoint": [], "IPv6 range": []}
+    for vpc in vpcs:
+        of_vpc = f"Name=vpc-id,Values={vpc['VpcId']}"
+        nats = aws("ec2", "describe-nat-gateways", filter=of_vpc).get("NatGateways", [])
+        endpoints = aws("ec2", "describe-vpc-endpoints", filters=of_vpc).get("VpcEndpoints", [])
+        found["NAT gateway"] += [nat for nat in nats if nat["State"].lower() != "deleted"]
+        found["VPC endpoint"] += [endpoint for endpoint in endpoints if endpoint["State"].lower() != "deleted"]
+        found["IPv6 range"] += [
+            block
+            for block in vpc.get("Ipv6CidrBlockAssociationSet", [])
+            if block["Ipv6CidrBlockState"]["State"] == "associated"
+        ]
+    return [what for what, items in found.items() if items]
+
+
 def log_groups():
-    services = ("/aws/lambda/", "/aws/apigateway/", "/aws/ecs/containerinsights/", "/ecs/")
+    services = ("/aws/lambda/", "/aws/apigateway/", "/aws/ecs/containerinsights/", "/ecs/", "/aws/vpc/")
     return [
         group["logGroupName"]
         for prefix in (PREFIX, *(f"{service}{PREFIX}" for service in services))
@@ -543,12 +636,65 @@ KINDS = {
         server_certificates,
         lambda name: aws("iam", "delete-server-certificate", server_certificate_name=name),
     ),
+    # It may write to a bucket.
+    "flow log": (
+        partial(network_parts, "describe-flow-logs", "FlowLogs", "FlowLogId", option="filter"),
+        delete_unless_refused("delete-flow-logs", "flow_log_ids"),
+    ),
     # With its objects.
     "bucket": (buckets, delete_bucket),
     "task definition": (task_definitions, delete_task_definition),
     # With its images.
     "repository": (repositories, lambda name: aws("ecr", "delete-repository", repository_name=name, force=[])),
-    "security group": (security_groups, delete_security_group),
+    # It uses security groups.
+    "network interface": (
+        interfaces_left_by_functions,
+        delete_by_id("delete-network-interface", "network_interface_id"),
+    ),
+    "VPC endpoint": (
+        partial(network_parts, "describe-vpc-endpoints", "VpcEndpoints", "VpcEndpointId"),
+        delete_unless_refused("delete-vpc-endpoints", "vpc_endpoint_ids"),
+    ),
+    # It holds an address, a subnet and the internet gateway of its VPC.
+    "NAT gateway": (
+        partial(network_parts, "describe-nat-gateways", "NatGateways", "NatGatewayId", option="filter"),
+        delete_by_id("delete-nat-gateway", "nat_gateway_id"),
+    ),
+    "Elastic IP": (
+        partial(network_parts, "describe-addresses", "Addresses", "AllocationId"),
+        delete_by_id("release-address", "allocation_id"),
+    ),
+    # The one named default goes away with its VPC.
+    "security group": (
+        partial(
+            network_parts,
+            "describe-security-groups",
+            "SecurityGroups",
+            "GroupId",
+            keep=lambda group: group["GroupName"] != "default",
+        ),
+        delete_security_group,
+    ),
+    "subnet": (
+        partial(network_parts, "describe-subnets", "Subnets", "SubnetId"),
+        delete_by_id("delete-subnet", "subnet_id"),
+    ),
+    # So does the main one.
+    "route table": (
+        partial(
+            network_parts,
+            "describe-route-tables",
+            "RouteTables",
+            "RouteTableId",
+            keep=lambda table: not is_main(table),
+        ),
+        delete_by_id("delete-route-table", "route_table_id"),
+    ),
+    "internet gateway": (
+        partial(network_parts, "describe-internet-gateways", "InternetGateways", "InternetGatewayId"),
+        delete_internet_gateway,
+    ),
+    "VPC": (partial(network_parts, "describe-vpcs", "Vpcs", "VpcId"), delete_by_id("delete-vpc", "vpc_id")),
     "cluster": (clusters, lambda arn: aws("ecs", "delete-cluster", cluster=arn)),
     "log group": (log_groups, lambda name: aws("logs", "delete-log-group", log_group_name=name)),
     "topic": (topics, delete_topic),
@@ -583,6 +729,16 @@ NOT_FOUND = {
     "discovery service": "ServiceNotFound",
     "namespace": "NamespaceNotFound",
     "certificate": "ResourceNotFoundException",
+    "flow log": "InvalidFlowLogId.NotFound",
+    "network interface": "InvalidNetworkInterfaceID.NotFound",
+    "VPC endpoint": "InvalidVpcEndpointId.NotFound",
+    "NAT gateway": "NatGatewayNotFound",
+    "Elastic IP": "InvalidAllocationID.NotFound",
+    "security group": "InvalidGroup.NotFound",
+    "subnet": "InvalidSubnetID.NotFound",
+    "route table": "InvalidRouteTableID.NotFound",
+    "internet gateway": "InvalidInternetGatewayID.NotFound",
+    "VPC": "InvalidVpcID.NotFound",
 }
 
 
@@ -648,6 +804,14 @@ problems = [
     f"cannot delete {kind} {label(identifier)}: {last_error.get((kind, identifier), 'AWS still lists it')}"
     for kind, identifier in remaining
 ]
+try:
+    ways_out = ways_out_of_the_default_vpc()
+except AwsError as error:
+    problems.append(f"cannot tell whether the default VPC has a way out: {error}")
+else:
+    if ways_out:
+        told = "the default VPC of the region has a way out, and the tests trust that it has none"
+        problems.append(f"{told}: {', '.join(ways_out)}")
 if strangers:
     problems.append(f"Lambda functions in the region that are not from the tests: {strangers}. It is reserved for them")
 if problems:
@@ -668,6 +832,18 @@ still_listed = {
     "zones that are gone and AWS still lists": listed("zone"),
     "domain names, APIs, VPC links, discovery services, namespaces and certificates that are gone and AWS still lists": (
         listed("domain name", "API", "VPC link", "discovery service", "namespace", "certificate")
+    ),
+    "security groups and parts of networks that are gone and AWS still lists": listed(
+        "flow log",
+        "network interface",
+        "VPC endpoint",
+        "NAT gateway",
+        "Elastic IP",
+        "security group",
+        "subnet",
+        "route table",
+        "internet gateway",
+        "VPC",
     ),
     "clusters that ECS still lists as inactive": len(inactive_clusters),
 }
