@@ -36,6 +36,7 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
    O bloco `provider` é cobrado por `check:standard`; o resto, por revisão.
 
 5. **Seguro por padrão.** Criptografia ligada, retenção finita, acesso mínimo. Quem precisa do contrário desliga de forma explícita, por uma variável.
+   Um segredo nunca vai para o state: ele passa por argumento write-only e valor `ephemeral`, como a senha do `rds-instance`.
    Uma regra que apaga dados exige o escopo escrito, como em `lifecycle_rules` do `s3-bucket`: o Terraform descarta em silêncio um atributo desconhecido de um objeto, e um filtro com erro de digitação valeria para tudo.
    Severidade alta ou crítica é cobrada por `check:security`, no módulo e com os valores de cada exemplo; o resto, por revisão. Quando o argumento vale `null`, o comportamento do Trivy varia por check: uns acusam, outros não. E ele não examina um recurso ligado a outro que vem de fora do módulo, como um listener num load balancer recebido por ARN. Também não vê um recurso cujo `for_each` tem a chave vinda de um data source, como a zona num exemplo. Por isso o teste unitário confere cada default seguro, com ou sem um check do Trivy para ele. O Trivy também não lê política que vem de `file()` ou `templatefile()`, nem acusa `Action: "*"` em `Resource: "*"`: essas são conferidas por revisão. Exceções seguem a [forma abaixo](#exceções), e a que fica acima de um bloco `module` vale só para aquela chamada.
 
@@ -70,10 +71,11 @@ O que `modules/aws/sqs-queue` resolve e nenhum check cobra:
 - **A mensagem de validação diz o caminho do atributo e os valores aceitos.**
 - **Política que cita o recurso fica num recurso separado** (`aws_sqs_queue_policy`), e não no argumento do recurso principal. Assim quem chama pode usar o ARN que o módulo devolve sem criar um ciclo, e desligar a política a remove de fato.
 
-Dois casos que ele não tem, e que o `s3-bucket` resolve:
+Três casos que ele não tem. O `s3-bucket` resolve os dois primeiros, e o `rds-instance`, o último:
 
 - **Quem precisa esperar o recurso ficar pronto usa um output próprio, `ready`.** O ARN e o nome que a política de um vizinho cita, quando o recurso também espera por essa política, não levam `depends_on`: a espera fecharia um ciclo.
 - **Políticas de vários donos se somam em HCL** (`jsondecode` e `jsonencode`), e não com `source_policy_documents` do `aws_iam_policy_document`, que apaga em silêncio uma condição numérica. Uma negação que só tinha essa condição passa a negar tudo.
+- **Um recurso que guarda dados não é recriado por uma mudança na chamada.** Ignore a diferença (`ignore_changes`) e recuse-a numa `postcondition`, com caso em `tests/plans.py`.
 
 ## Testes
 
