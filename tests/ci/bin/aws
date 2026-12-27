@@ -45,15 +45,30 @@ SOA that every zone has, a query logging config with its zone, and:
   state "deleted";
 - security_group_vpcs: the VPC of each security group that has one;
 - default_security_groups: the ones named default, born with their VPC;
+- distributions: the ones of CloudFront, each by its id, with its tags, its config and
+  what it uses: the ids of VPC origins, access controls and response headers policies,
+  and the names of functions. An update makes one busy, and an enabled one cannot be
+  deleted. The ones in unindexed are not shown by the tagging API yet, and the tags of
+  the ones in lagging are told once more after they are deleted;
+- vpc_origins and key_value_stores: each by its id, with its name and tags, a VPC origin
+  with the load balancer that it reaches;
+- edge_functions: the ones of CloudFront, each by its name, with the stores that it
+  uses and whether it is published, which lists it once for each stage;
+- origin_access_controls and response_headers_policies: each by its id, with its name;
+- deliveries: the ones of a log, each by its id, with its tags and the names of its
+  source and destination; delivery_sources: by name, with its distribution;
+  delivery_destinations: by name;
 - log_groups_us_east_1: the log groups of that region, and not of the test one;
 - off_limits: what no operation may name, because not even reading it is right;
 - security_group_rules: the group of each rule, its direction and the group or the range
   that it refers to. A group cannot be deleted while a rule of another refers to it;
 - busy: names whose first deletion is refused, each as its service refuses it;
 - slow: queues, tables, clusters, scaling policies, scalable targets, load balancers,
-  target groups, certificates and buckets that are still listed after being deleted,
-  and services that drain before they go away. What such a load balancer uses becomes
-  busy. A certificate of ACM goes on telling its tags;
+  target groups, certificates, buckets, distributions, VPC origins and key value stores
+  that are still listed after being deleted, and services that drain before they go
+  away. What such a load balancer uses becomes busy. A certificate of ACM goes on
+  telling its tags, and the tagging API those of a distribution, which the other
+  operations no longer find;
 - protected: load balancers and tables with the deletion protection on, records, as
   "<name> <type>", that Route 53 does not let go of, and flow logs and endpoints that
   EC2 refuses to delete. A slow NAT gateway is listed once as "deleting", and holds
@@ -67,13 +82,14 @@ SOA that every zone has, a query logging config with its zone, and:
 - vanished_clusters: still listed, and no longer found by any other operation;
 - vanished_zones: the same, with their names, by id;
 - vanished_domain_names, vanished_apis, vanished_vpc_links, vanished_namespaces,
-  vanished_discovery_services and vanished_certificates: the same, with what the
-  account keeps of each one;
+  vanished_discovery_services, vanished_certificates and the vanished ones of
+  CloudFront and of the log deliveries: the same, with what the account keeps of each
+  one;
 - broken: operations that always fail, with a message that carries the account ID,
   as some of AWS do.
 
-The listings of get-vpc-links and get-api-mappings come in pages, as the CLI does not
-follow theirs.
+The listings of get-vpc-links, get-api-mappings, list-vpc-origins, list-functions and
+list-response-headers-policies come in pages, as the CLI does not follow theirs.
 """
 
 import fcntl
@@ -110,9 +126,21 @@ TARGETS = {
     "hosted-zone-id": "", "id": "",
     # Of API Gateway, whose paths are built apart, and of ACM.
     "domain-name": "", "api-id": "", "vpc-link-id": "", "certificate-arn": "",
+    # Of CloudFront, whose ARNs are built apart too.
+    "resource": "",
 }
 # The services and the operations that IAM knows by another name.
-IAM_NAMES = {"elbv2": "elasticloadbalancing", "s3api": "s3", "apigatewayv2": "apigateway"}
+IAM_NAMES = {
+    "elbv2": "elasticloadbalancing", "s3api": "s3", "apigatewayv2": "apigateway", "resourcegroupstaggingapi": "tag"
+}
+# The services that are global. IAM counts a request to one as one of us-east-1.
+GLOBAL = ("route53", "cloudfront")
+# The type in the ARN of what a command of CloudFront names, by what comes after its verb.
+CLOUDFRONT_TYPES = {
+    "distribution": "distribution", "vpc-origin": "vpcorigin", "function": "function",
+    "key-value-store": "key-value-store", "origin-access-control": "origin-access-control",
+    "response-headers-policy": "response-headers-policy",
+}
 # The path of the resource that each command of API Gateway asks about. The action that
 # IAM knows is the verb of the request, which is the one of the command.
 API_PATHS = {
@@ -137,12 +165,25 @@ NOT_FOUND = {
     "security_groups": "InvalidGroup.NotFound", "subnets": "InvalidSubnetID.NotFound",
     "route_tables": "InvalidRouteTableID.NotFound", "internet_gateways": "InvalidInternetGatewayID.NotFound",
     "vpcs": "InvalidVpcID.NotFound", "network_interfaces": "InvalidNetworkInterfaceID.NotFound",
+    "distributions": "NoSuchDistribution", "vpc_origins": "EntityNotFound", "edge_functions": "NoSuchFunctionExists",
+    "key_value_stores": "EntityNotFound", "origin_access_controls": "NoSuchOriginAccessControl",
+    "response_headers_policies": "NoSuchResponseHeadersPolicy",
+}
+# How CloudFront and CloudWatch Logs refuse to delete what something else uses. The
+# others answer DeleteConflict.
+IN_USE = {
+    "vpc_origins": "CannotDeleteEntityWhileInUse", "edge_functions": "FunctionInUse",
+    "key_value_stores": "CannotDeleteEntityWhileInUse", "origin_access_controls": "OriginAccessControlInUse",
+    "response_headers_policies": "ResponseHeadersPolicyInUse", "delivery_sources": "ConflictException",
+    "delivery_destinations": "ConflictException",
 }
 BUSY = {
     "domain_names": "TooManyRequestsException", "vpc_links": "TooManyRequestsException",
     "discovery_services": "ResourceInUse", "namespaces": "ResourceInUse",
     # What EC2 may answer about an address just after its NAT gateway is gone.
     "addresses": "InvalidNetworkInterfaceID.NotFound",
+    # A change that has not reached every edge yet.
+    "distributions": "DistributionNotDisabled", **IN_USE,
 }
 IAM_ACTIONS = {"ListBuckets": "ListAllMyBuckets", "ListObjectVersions": "ListBucketVersions"}
 BOUNDARY = "arn:aws:iam::123456789012:policy/tfbox-ci-test-boundary"
@@ -165,6 +206,10 @@ TAGGED = {
     "acm:certificate": "certificates",
     "servicediscovery:namespace": "namespaces",
     "servicediscovery:service": "discovery_services",
+    "cloudfront:distribution": "distributions",
+    "cloudfront:vpcorigin": "vpc_origins",
+    "cloudfront:key-value-store": "key_value_stores",
+    "logs:delivery": "deliveries",
 }
 # The ones of EC2 that are in no VPC, and so never have the key of one.
 OUTSIDE_A_VPC = {"vpc", "elastic-ip", "internet-gateway", "vpc-flow-log"}
@@ -187,6 +232,9 @@ WITHOUT_VPC = {
     "ec2:CreateVpcEndpoint": {"vpc-endpoint", "subnet", "route-table", "security-group"},
     "ec2:ModifyVpcEndpoint": {"vpc-endpoint", "route-table"},
 }
+# The kinds whose listings tell more than a name, which the fake keeps for the ones
+# that are still listed after being deleted.
+LISTED_WITH_MORE = ("certificates", "distributions", "vpc_origins", "key_value_stores")
 # A security group and a scalable target are their tags. The others have more.
 TAGS_ALONE = {"security_groups", "scalable_targets"}
 # The operations that AWS only authorizes for all the resources, although they name one.
@@ -241,8 +289,8 @@ request_tags = dict(
 # What does not fit in an argument comes in the input.
 versions_to_delete = json.load(sys.stdin)["Objects"] if options.get("delete") == ["file:///dev/stdin"] else []
 changes = json.load(sys.stdin)["Changes"] if options.get("change-batch") == ["file:///dev/stdin"] else []
-# Route 53 is global, and IAM counts a request to it as one of us-east-1.
-region = "us-east-1" if service == "route53" else options.get("region", [os.environ.get("AWS_REGION", "")])[0]
+new_config = json.load(sys.stdin) if options.get("distribution-config") == ["file:///dev/stdin"] else None
+region = "us-east-1" if service in GLOBAL else options.get("region", [os.environ.get("AWS_REGION", "")])[0]
 log_groups = "log_groups_us_east_1" if region == "us-east-1" else "log_groups"
 
 
@@ -271,6 +319,33 @@ def arn_of(name):
         name = id_of(name)
     arn = ARN.format(iam_name, before_name + re.sub(r"^https:.*/", "", name))
     return arn.replace(":ca-central-1:", "::" if service == "iam" else f":{region}:")
+
+
+def cloudfront_arn(kind, identifier):
+    """The ARNs of CloudFront have no region."""
+    return f"arn:aws:cloudfront::123456789012:{kind}/{identifier}"
+
+
+def log_arn(kind, identifier):
+    """The ARN of a delivery, of a source and of a destination, with a colon before the identifier."""
+    return f"arn:aws:logs:{region}:123456789012:{kind}:{identifier}"
+
+
+def key_value_store_id(name):
+    """A store goes by its name, and its ARN carries its id. The gone ones are still found."""
+    stores = account.get("key_value_stores", {}) | account.get("fading_key_value_stores", {})
+    return next((one for one, value in stores.items() if value["name"] == name), name)
+
+
+def cloudfront_resource():
+    """The ARN that IAM checks a command of CloudFront against. A listing names none."""
+    if "resource" in options:
+        return target
+    noun = command.partition("-")[2]
+    if noun not in CLOUDFRONT_TYPES:
+        return "*"
+    identifier = key_value_store_id(target) if noun == "key-value-store" else target
+    return cloudfront_arn(CLOUDFRONT_TYPES[noun], identifier)
 
 
 def as_list(value):
@@ -365,11 +440,12 @@ def values_of(key, action, resource, part_of):
     """The values of a condition key, none if the request does not have it. None if the fake cannot tell."""
     name, _, tag = key.partition("/")
     asked_of = action.partition(":")[0]
-    arn = resource.split(":")
-    kind, _, identifier = arn[-1].removeprefix("/").partition("/")
+    arn = resource.split(":", 5)
+    # The type and the identifier come apart with a slash, or with a colon in CloudWatch Logs.
+    kind, identifier = re.match(r"/?([^:/]*)[:/]?(.*)", arn[-1]).groups()
     tagged = TAGGED.get(f"{arn[2]}:{kind}") if len(arn) > 2 else None
     if name == "aws:RequestedRegion":
-        return ["us-east-1" if asked_of == "route53" else region]
+        return ["us-east-1" if asked_of in GLOBAL else region]
     if name == "route53:ChangeResourceRecordSetsNormalizedRecordNames":
         # IAM receives them in lowercase and without the last dot.
         return [change["ResourceRecordSet"]["Name"].lower().rstrip(".") for change in changes]
@@ -449,6 +525,10 @@ def authorizations():
     if service == "apigatewayv2":
         path = API_PATHS[command].format(**{option: values[0] for option, values in options.items() if values})
         return [(command.partition("-")[0].upper(), f"arn:aws:apigateway:{region}::{path}", None)]
+    if service == "cloudfront":
+        return [(operation, cloudfront_resource(), None)]
+    if service == "logs" and command.startswith("delete-delivery"):
+        return [(operation, log_arn(command.removeprefix("delete-"), target), None)]
     if command == "create-private-dns-namespace":
         # Cloud Map reads the regions and the zones, and creates the zone, for the role.
         asked = ["ec2:DescribeRegions", "route53:ListHostedZonesByName", "route53:CreateHostedZone"]
@@ -530,11 +610,11 @@ def delete(kind, name, *blockers):
         account["busy"].remove(name)
         fail(BUSY.get(kind, "ResourceInUseException"), f"{name} is busy")
     if any(blockers):
-        fail("DeleteConflict", f"{name} is in use")
+        fail(IN_USE.get(kind, "DeleteConflict"), f"{name} is in use")
     if name in account.get("slow", []):
         account["slow"].remove(name)
-        if kind == "certificates":
-            account.setdefault("fading_certificates", {})[name] = account[kind][name]
+        if kind in LISTED_WITH_MORE:
+            account.setdefault("fading_" + kind, {})[name] = account[kind][name]
         else:
             account.setdefault("fading_" + kind, []).append(name)
     if isinstance(account[kind], dict):
@@ -1191,6 +1271,231 @@ def delete_namespace():
     account.get("zones", {}).pop(zone, None)
 
 
+def found(kind, identifier):
+    value = account.get(kind, {}).get(identifier)
+    if value is None:
+        fail(NOT_FOUND[kind], f"{identifier} does not exist")
+    return value
+
+
+def etag_of(value):
+    """The version of a resource of CloudFront, which a change makes another."""
+    return hashlib.md5(json.dumps(value, sort_keys=True).encode()).hexdigest()[:14].upper()
+
+
+def match_etag(value):
+    """CloudFront changes and deletes a resource with the ETag of its last version."""
+    if "if-match" not in options:
+        fail("InvalidIfMatchVersion", "The If-Match version is missing or not valid for the resource.")
+    if options["if-match"] != [etag_of(value)]:
+        fail("PreconditionFailed", "The precondition in one or more of the request fields evaluated to false.")
+
+
+def strings_of(value):
+    if isinstance(value, str):
+        yield value
+    else:
+        for item in value.values() if isinstance(value, dict) else value if isinstance(value, list) else []:
+            yield from strings_of(item)
+
+
+def used_by_a_distribution(identifier):
+    return any(identifier in strings_of(value.get("uses", [])) for value in account.get("distributions", {}).values())
+
+
+def tagged_resource():
+    """What the account keeps of the resource of CloudFront that --resource names, or None."""
+    kind, _, identifier = target.rpartition(":")[2].partition("/")
+    return account.get(TAGGED[f"cloudfront:{kind}"], {}).get(identifier)
+
+
+def list_tags_for_resource():
+    value = tagged_resource()
+    # CloudFront may not have caught up yet with a deletion that it accepted.
+    if value is None and last_part(target) in names("lagging"):
+        account["lagging"].remove(last_part(target))
+        value = account.get("fading_distributions", {}).get(last_part(target))
+    if value is None:
+        fail("NoSuchResource", "The specified resource does not exist.")
+    return {"Tags": {"Items": [{"Key": key, "Value": text} for key, text in value.get("tags", {}).items()]}}
+
+
+def tag_resource():
+    value = tagged_resource()
+    if value is None:
+        fail("NoSuchResource", "The specified resource does not exist.")
+    value.setdefault("tags", {}).update(request_tags)
+
+
+def get_resources():
+    """The tagging API only knows what has tags. The one of us-east-1 also shows for a
+    while what was deleted, and not at once what was created."""
+    listed = account.get("distributions", {}) | account.get("fading_distributions", {})
+    if "cloudfront:distribution" not in options.get("resource-type-filters", ["cloudfront:distribution"]):
+        listed = {}
+    return {
+        "PaginationToken": "",
+        "ResourceTagMappingList": [
+            {
+                "ResourceARN": cloudfront_arn("distribution", one),
+                "Tags": [{"Key": key, "Value": value} for key, value in distribution["tags"].items()],
+            }
+            for one, distribution in listed.items()
+            if distribution.get("tags") and one not in names("unindexed")
+        ],
+    }
+
+
+def get_distribution():
+    value = found("distributions", target)
+    distribution = {"Id": target, "ARN": cloudfront_arn("distribution", target), "DistributionConfig": value["config"]}
+    return {"ETag": etag_of(value), "Distribution": distribution}
+
+
+def update_distribution():
+    value = found("distributions", target)
+    match_etag(value)
+    # It replaces the whole configuration, and AWS refuses to delete the distribution
+    # until the change reaches every edge.
+    value["config"] = new_config
+    account.setdefault("busy", []).append(target)
+    return get_distribution()
+
+
+def delete_distribution():
+    value = found("distributions", target)
+    match_etag(value)
+    if value["config"]["Enabled"]:
+        fail("DistributionNotDisabled", "The distribution you are trying to delete has not been disabled.")
+    delete("distributions", target)
+
+
+def read(kind, identifier, member):
+    value = found(kind, identifier)
+    return {"ETag": etag_of(value), member: {"Id": identifier}}
+
+
+def delete_checked(kind, identifier, in_use):
+    match_etag(found(kind, identifier))
+    delete(kind, identifier, in_use)
+
+
+def delete_key_value_store():
+    identifier = key_value_store_id(target)
+    functions = account.get("edge_functions", {}).values()
+    delete_checked("key_value_stores", identifier, any(identifier in function.get("uses", []) for function in functions))
+
+
+def marker_page(key, items):
+    """A page of a listing of CloudFront that the CLI does not follow. Empty, it has no Items."""
+    start = int(options.get("marker", ["0"])[0])
+    page = items[start : start + PAGE]
+    following = {"NextMarker": str(start + PAGE)} if start + PAGE < len(items) else {}
+    return {key: {"MaxItems": PAGE, "Quantity": len(page)} | ({"Items": page} if page else {}) | following}
+
+
+def whole_listing(key, items):
+    """A listing of CloudFront whose pages the CLI follows, and which is nothing when empty."""
+    return {key: {"Items": items}} if items else {}
+
+
+def list_vpc_origins():
+    listed = listing("vpc_origins") | account.get("fading_vpc_origins", {})
+    return marker_page(
+        "VpcOriginList",
+        [
+            {
+                "Id": one,
+                "Name": value["name"],
+                "Arn": cloudfront_arn("vpcorigin", one),
+                "AccountId": "123456789012",
+                "OriginEndpointArn": ARN.format("elasticloadbalancing", f"loadbalancer/{value.get('load_balancer')}"),
+            }
+            for one, value in listed.items()
+        ],
+    )
+
+
+def list_functions():
+    # One function once for each stage that it is in.
+    return marker_page(
+        "FunctionList",
+        [
+            {"Name": name, "FunctionMetadata": {"FunctionARN": cloudfront_arn("function", name), "Stage": stage}}
+            for name, value in listing("edge_functions").items()
+            for stage in ["DEVELOPMENT", *(["LIVE"] if value.get("published") else [])]
+        ],
+    )
+
+
+def list_key_value_stores():
+    listed = listing("key_value_stores") | account.get("fading_key_value_stores", {})
+    return whole_listing(
+        "KeyValueStoreList",
+        [
+            {"Id": one, "Name": value["name"], "ARN": cloudfront_arn("key-value-store", one)}
+            for one, value in listed.items()
+        ],
+    )
+
+
+def list_response_headers_policies():
+    return marker_page(
+        "ResponseHeadersPolicyList",
+        [
+            {
+                "Type": "custom",
+                "ResponseHeadersPolicy": {"Id": one, "ResponseHeadersPolicyConfig": {"Name": value["name"]}},
+            }
+            for one, value in listing("response_headers_policies").items()
+        ],
+    )
+
+
+def in_us_east_1(items):
+    """Where the examples deliver the logs of CloudFront. The other regions have none."""
+    return items if region == "us-east-1" else []
+
+
+def describe_deliveries():
+    return {
+        "deliveries": in_us_east_1(
+            [
+                {
+                    "id": one,
+                    "arn": log_arn("delivery", one),
+                    "deliverySourceName": value["source"],
+                    "tags": value.get("tags", {}),
+                }
+                for one, value in listing("deliveries").items()
+            ]
+        )
+    }
+
+
+def describe_delivery_sources():
+    return {
+        "deliverySources": in_us_east_1(
+            [
+                {
+                    "name": name,
+                    "arn": log_arn("delivery-source", name),
+                    "resourceArns": [cloudfront_arn("distribution", value["distribution"])]
+                    if "distribution" in value
+                    else [],
+                    "service": "cloudfront",
+                }
+                for name, value in listing("delivery_sources").items()
+            ]
+        )
+    }
+
+
+def delete_delivery_end(kind, end):
+    """A source or a destination, which a delivery may still join."""
+    delete(kind, target, any(value.get(end) == target for value in account.get("deliveries", {}).values()))
+
+
 OPERATIONS = {
     "sts assume-role-with-web-identity": assume_role,
     "events list-rules": lambda: {"Rules": [{"Name": name} for name in starting_with("name-prefix", "rules")]},
@@ -1312,6 +1617,44 @@ OPERATIONS = {
         "logGroups": [{"logGroupName": name} for name in starting_with("log-group-name-prefix", log_groups)]
     },
     "logs delete-log-group": lambda: delete(log_groups, target),
+    "logs describe-deliveries": describe_deliveries,
+    "logs describe-delivery-sources": describe_delivery_sources,
+    "logs describe-delivery-destinations": lambda: {
+        "deliveryDestinations": in_us_east_1([{"name": name} for name in listing("delivery_destinations")])
+    },
+    "logs delete-delivery": lambda: delete("deliveries", target),
+    "logs delete-delivery-source": lambda: delete_delivery_end("delivery_sources", "source"),
+    "logs delete-delivery-destination": lambda: delete_delivery_end("delivery_destinations", "destination"),
+    "resourcegroupstaggingapi get-resources": get_resources,
+    "cloudfront list-tags-for-resource": list_tags_for_resource,
+    "cloudfront tag-resource": tag_resource,
+    "cloudfront get-distribution": get_distribution,
+    "cloudfront update-distribution": update_distribution,
+    "cloudfront delete-distribution": delete_distribution,
+    "cloudfront list-vpc-origins": list_vpc_origins,
+    "cloudfront get-vpc-origin": lambda: read("vpc_origins", target, "VpcOrigin"),
+    "cloudfront delete-vpc-origin": lambda: delete_checked("vpc_origins", target, used_by_a_distribution(target)),
+    "cloudfront list-functions": list_functions,
+    "cloudfront describe-function": lambda: read("edge_functions", target, "FunctionSummary"),
+    "cloudfront delete-function": lambda: delete_checked("edge_functions", target, used_by_a_distribution(target)),
+    "cloudfront list-key-value-stores": list_key_value_stores,
+    "cloudfront describe-key-value-store": lambda: read("key_value_stores", key_value_store_id(target), "KeyValueStore"),
+    "cloudfront delete-key-value-store": delete_key_value_store,
+    "cloudfront list-origin-access-controls": lambda: whole_listing(
+        "OriginAccessControlList",
+        [{"Id": one, "Name": value["name"]} for one, value in listing("origin_access_controls").items()],
+    ),
+    "cloudfront get-origin-access-control": lambda: read("origin_access_controls", target, "OriginAccessControl"),
+    "cloudfront delete-origin-access-control": lambda: delete_checked(
+        "origin_access_controls", target, used_by_a_distribution(target)
+    ),
+    "cloudfront list-response-headers-policies": list_response_headers_policies,
+    "cloudfront get-response-headers-policy": lambda: read(
+        "response_headers_policies", target, "ResponseHeadersPolicy"
+    ),
+    "cloudfront delete-response-headers-policy": lambda: delete_checked(
+        "response_headers_policies", target, used_by_a_distribution(target)
+    ),
     "route53 list-hosted-zones": list_hosted_zones,
     "route53 list-resource-record-sets": lambda: {"ResourceRecordSets": record_sets(zone_of(target))},
     "route53 change-resource-record-sets": change_resource_record_sets,
@@ -1398,7 +1741,7 @@ if service == "application-autoscaling" and target and command not in ("register
         fail("ObjectNotFoundException", f"{scaling} does not exist")
 if service != "sts":
     check_permission()
-if target in account.get("off_limits", []):
+if target and {target, last_part(target)} & set(account.get("off_limits", [])):
     fail("InternalError", f"{target} must not be reached")
 if command in account.get("broken", []):
     fail("InternalError", "the service failed in the account 123456789012")

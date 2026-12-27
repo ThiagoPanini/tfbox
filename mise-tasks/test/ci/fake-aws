@@ -238,6 +238,59 @@ expect fails "$denied AddTagsToCertificate" "${tag_certificate[@]}"
 new_api_case "tag written on a certificate that has a name" '{"certificates": {"c1": {"tags": {"Name": "shop"}}}}'
 expect fails "$denied AddTagsToCertificate" "${tag_certificate[@]}"
 
+# An ARN of CloudFront has an id and not a name: the tag confines a distribution. It does
+# the same to a delivery of a log, whose ARN has a colon before its id.
+new_cloudfront_case() {
+  new_case "$1"
+  unset FAKE_AWS_TEMPLATE
+  echo "$2" >"$FAKE_AWS"
+}
+get_distribution=(ci/session aws cloudfront get-distribution --id E1)
+distribution_of_the_tests='{"distributions": {"E1": {"config": {"Enabled": false}, "tags": {"Name": "tfbox-test-7-a"}}}}'
+
+new_cloudfront_case "distribution with the tag of the tests" "$distribution_of_the_tests"
+expect passes '"ETag"' "${get_distribution[@]}"
+
+new_cloudfront_case "distribution without the tag of the tests" "${distribution_of_the_tests/tfbox-test-7-a/shop}"
+expect fails "$denied GetDistribution operation: not authorized to perform: cloudfront:GetDistribution" "${get_distribution[@]}"
+expect fails "$denied DeleteDistribution" ci/session aws cloudfront delete-distribution --id E1 --if-match E1
+
+# What is gone has no tag left, so AWS denies reading it, and does not say that it is not
+# found.
+new_cloudfront_case "distribution that is gone" '{}'
+expect fails "$denied GetDistribution" "${get_distribution[@]}"
+
+new_cloudfront_case "tag written on a distribution that exists" "$distribution_of_the_tests"
+expect fails "$denied TagResource operation: not authorized to perform: cloudfront:TagResource" \
+  ci/session aws cloudfront tag-resource --resource arn:aws:cloudfront::123456789012:distribution/E1 \
+  --tags 'Items=[{Key=Name,Value=tfbox-test-7-a}]'
+expect_account "$distribution_of_the_tests"
+
+new_cloudfront_case "request to CloudFront counted as one of us-east-1" '{}'
+export FAKE_AWS_TEMPLATE=$repo/test-role.yaml
+sed '/^ *- cloudfront:\*$/d' "$root/infra/test-role/template.yaml" >"$FAKE_AWS_TEMPLATE"
+expect fails "$denied ListVpcOrigins" ci/session aws cloudfront list-vpc-origins
+
+find_by_tag=(ci/session aws resourcegroupstaggingapi get-resources)
+
+new_cloudfront_case "tagging API outside us-east-1" "$distribution_of_the_tests"
+expect passes "arn:aws:cloudfront::123456789012:distribution/E1" "${find_by_tag[@]}" --region us-east-1
+expect fails "$denied GetResources operation: not authorized to perform: tag:GetResources" "${find_by_tag[@]}"
+
+delete_delivery=(ci/session aws logs delete-delivery --region us-east-1 --id D1)
+
+new_cloudfront_case "delivery with the tag of the tests" '{"deliveries": {"D1": {"source": "shop", "tags": {"Name": "tfbox-test-7-a"}}}}'
+expect passes "" "${delete_delivery[@]}"
+expect_account '{}'
+
+new_cloudfront_case "delivery without the tag of the tests" '{"deliveries": {"D1": {"source": "tfbox-test-7-a"}}}'
+expect fails "$denied DeleteDelivery operation: not authorized to perform: logs:DeleteDelivery" "${delete_delivery[@]}"
+
+new_cloudfront_case "source of a log, which goes by its name" '{"delivery_sources": {"shop": {}, "tfbox-test-7-a": {}}}'
+expect passes "" ci/session aws logs delete-delivery-source --region us-east-1 --name tfbox-test-7-a
+expect fails "$denied DeleteDeliverySource" ci/session aws logs delete-delivery-source --region us-east-1 --name shop
+expect_account '{"delivery_sources": {"shop": {}}}'
+
 # A condition that IfExists holds for a request without its key, which a security
 # group does not have.
 new_policy_case "Allow that holds without the key of its condition"
