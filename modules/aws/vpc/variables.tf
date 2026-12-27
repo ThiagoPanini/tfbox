@@ -1,5 +1,5 @@
 variable "name" {
-  description = "Name of the VPC, in its `Name` tag. The name of everything the module creates starts with it. With the flow log in CloudWatch, up to 55 characters. Changing it renames them in place, except the security group of the interface endpoints, which is replaced, and the log group and the role of the flow log, which are created again: the old log group is deleted with its records."
+  description = "Name of the VPC, in its `Name` tag. The name of everything the module creates starts with it. With the flow log in CloudWatch, up to 55 characters. Changing it renames them in place, except the security group of the interface endpoints, which is replaced. With the flow log in CloudWatch, the log group, the role, its policy and the flow log itself are also created again: the old log group is deleted with its records, and the connections made in between are not recorded."
   type        = string
   nullable    = false
 

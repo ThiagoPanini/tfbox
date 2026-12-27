@@ -57,6 +57,8 @@ resource "aws_vpc_security_group_ingress_rule" "endpoints" {
   to_port     = 443
   cidr_ipv4   = var.cidr_block
 
+  tags = merge(var.tags, { Name = "${var.name}-endpoints" })
+
   # A group being replaced keeps its rule until the endpoints leave it.
   lifecycle {
     create_before_destroy = true

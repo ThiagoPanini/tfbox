@@ -97,8 +97,9 @@ run "names_everything_after_the_vpc" {
     condition = (
       aws_vpc_endpoint.gateway["s3"].tags.Name == "apps-s3" && aws_vpc_endpoint.interface["sqs"].tags.Name == "apps-sqs"
       && aws_security_group.endpoints[0].name == "apps-endpoints" && aws_security_group.endpoints[0].tags.Name == "apps-endpoints"
+      && aws_vpc_security_group_ingress_rule.endpoints[0].tags.Name == "apps-endpoints"
     )
-    error_message = "An endpoint must have its service in its name, and their security group must be named too."
+    error_message = "An endpoint must have its service in its name, and their security group and its rule must be named too."
   }
 
   assert {
@@ -109,7 +110,7 @@ run "names_everything_after_the_vpc" {
         [for table in values(aws_route_table.private) : table.tags],
         [aws_nat_gateway.this["us-east-1a"].tags, aws_eip.nat["us-east-1a"].tags],
         [aws_vpc_endpoint.gateway["s3"].tags, aws_vpc_endpoint.gateway["dynamodb"].tags, aws_vpc_endpoint.interface["sqs"].tags],
-        [aws_security_group.endpoints[0].tags],
+        [aws_security_group.endpoints[0].tags, aws_vpc_security_group_ingress_rule.endpoints[0].tags],
       ) : tags.team == "payments"
     ])
     error_message = "Everything with tags must take the given ones."

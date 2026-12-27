@@ -73,12 +73,16 @@
  */
 
 locals {
-  # What neither the VPC links of API Gateway nor the VPC origins of CloudFront take, by the ID of the zone,
-  # which is the same in every account, while the name is not.
+  # The zones that the VPC links of API Gateway or the VPC origins of CloudFront refuse, the two lists
+  # together, by the ID of the zone, which is the same in every account, while the name is not.
   zones_without_private_integrations = [
     "ape1-az1", "apne1-az3", "apne2-az4", "cac1-az3", "cac1-az4", "euw2-az4", "euw3-az2", "use1-az3", "usw1-az2",
   ]
 }
+
+# Not inside of the check: Terraform would read such a data source again in every apply, and no plan would
+# be empty.
+data "aws_availability_zones" "region" {}
 
 resource "aws_vpc" "this" {
   cidr_block           = var.cidr_block
@@ -104,10 +108,6 @@ resource "aws_internet_gateway" "this" {
 
   tags = merge(var.tags, { Name = var.name })
 }
-
-# Not inside of the check: Terraform would read such a data source again in every apply, and no plan would
-# be empty.
-data "aws_availability_zones" "region" {}
 
 check "zones_of_private_integrations" {
   assert {

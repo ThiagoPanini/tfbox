@@ -3,7 +3,7 @@ locals {
   # a list, so no change of zones moves the subnets that stay. The fourth layer is free.
   layers       = { public = 0, private = 1, isolated = 2 }
   zone_letters = ["a", "b", "c", "d", "e", "f", "g", "h"]
-  cidr_blocks = {
+  subnet_ranges = {
     for layer, slot in local.layers : layer => {
       for zone in var.availability_zones : zone => try(
         var.subnet_cidr_blocks[layer][zone],
@@ -15,7 +15,7 @@ locals {
 }
 
 resource "aws_subnet" "public" {
-  for_each = local.cidr_blocks.public
+  for_each = local.subnet_ranges.public
 
   vpc_id                  = aws_vpc.this.id
   availability_zone       = each.key
@@ -26,7 +26,7 @@ resource "aws_subnet" "public" {
 }
 
 resource "aws_subnet" "private" {
-  for_each = local.cidr_blocks.private
+  for_each = local.subnet_ranges.private
 
   vpc_id                  = aws_vpc.this.id
   availability_zone       = each.key
@@ -37,7 +37,7 @@ resource "aws_subnet" "private" {
 }
 
 resource "aws_subnet" "isolated" {
-  for_each = local.cidr_blocks.isolated
+  for_each = local.subnet_ranges.isolated
 
   vpc_id                  = aws_vpc.this.id
   availability_zone       = each.key
