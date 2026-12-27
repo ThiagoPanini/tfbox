@@ -11,7 +11,9 @@ AWSTemplateFormatVersion: "2010-09-09"
 # create a gateway, a route or an endpoint.
 # A hosted zone has only an id in its ARN and takes no condition by tag. The role
 # only changes records of test names, but reads and tags every zone of the account
-# and can delete one that has no records of its own.
+# and can delete one that has no records of its own. It creates a public zone by
+# itself, and a private one only through an AWS service, as Cloud Map creates the
+# zone of a namespace.
 # ca-central-1 is reserved for tests: listings and the default event bus expose
 # whatever else lives in it.
 # How to apply and reapply: docs/aws-test-role.md.
@@ -90,6 +92,7 @@ Resources:
               - !Sub arn:${AWS::Partition}:lambda:ca-central-1:${AWS::AccountId}:layer:tfbox-test-*
               - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:tfbox-test-*
               - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/lambda/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/apigateway/tfbox-test-*
               - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/ecs/containerinsights/tfbox-test-*
               - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/ecs/tfbox-test-*
               - !Sub arn:${AWS::Partition}:events:ca-central-1:${AWS::AccountId}:rule/tfbox-test-*
@@ -98,8 +101,8 @@ Resources:
               - !Sub arn:${AWS::Partition}:ecs:ca-central-1:${AWS::AccountId}:service-deployment/tfbox-test-*
               - !Sub arn:${AWS::Partition}:ecs:ca-central-1:${AWS::AccountId}:task-definition/tfbox-test-*
               - !Sub arn:${AWS::Partition}:ecr:ca-central-1:${AWS::AccountId}:repository/tfbox-test-*
-          # The certificate of a listener comes from here too: one of ACM has only a
-          # random id in its ARN.
+          # The certificate of a listener comes from here too. Only the domain name of
+          # an API takes one of ACM, which the third policy confines by tag.
           - Sid: TestRolesAndPolicies
             Effect: Allow
             Action: iam:*
@@ -241,6 +244,7 @@ Resources:
                 lambda:Principal:
                   - events.amazonaws.com
                   - sns.amazonaws.com
+                  - apigateway.amazonaws.com
           - Sid: DenyEventsToOtherResources
             Effect: Deny
             Action: events:PutTargets
@@ -296,6 +300,7 @@ Resources:
                 iam:PassedToService:
                   - lambda.amazonaws.com
                   - ecs-tasks.amazonaws.com
+                  - apigateway.amazonaws.com
           - Sid: DenyTouchingOwnIdentity
             Effect: Deny
             Action: iam:*
@@ -303,6 +308,7 @@ Resources:
               - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/tfbox-ci-test-role
               - !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:policy/tfbox-ci-test-policy
               - !Ref TestRoleOptionalPolicy
+              - !Ref TestRoleApiPolicy
               - !Ref TestRoleBoundary
 
   # What only the optional parts of a module need, and load balancers, buckets and
@@ -464,7 +470,8 @@ Resources:
               - route53:ChangeTagsForResource
               - route53:DeleteHostedZone
             Resource: !Sub arn:${AWS::Partition}:route53:::hostedzone/*
-          # A zone has no ARN before it exists. DenyPrivateZones keeps it public.
+          # A zone has no ARN before it exists. DenyPrivateZones keeps it public, unless
+          # an AWS service asks for it.
           - Sid: CreateZones
             Effect: Allow
             Action: route53:CreateHostedZone
@@ -511,7 +518,9 @@ Resources:
                 aws:RequestedRegion:
                   - ca-central-1
                   - us-east-1
-          # Only a private zone is created with a VPC.
+          # Only a private zone is created with a VPC. This refuses the one that the role
+          # asks for, and not the one that an AWS service creates in its name, as Cloud
+          # Map does for a namespace of private DNS.
           - Sid: DenyPrivateZones
             Effect: Deny
             Action: route53:CreateHostedZone
@@ -519,6 +528,198 @@ Resources:
             Condition:
               "Null":
                 route53:VPCs: "false"
+              BoolIfExists:
+                aws:ViaAWSService: "false"
+
+  # API Gateway, ACM and Cloud Map, for an HTTP API and its domain name, its private
+  # network and its service discovery: the two policies above have no room for them.
+  # The denials of the first also apply to it.
+  TestRoleApiPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: tfbox-ci-test-api-policy
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # An ARN of API Gateway has no account, and only the one of a domain name has
+          # its name. An API and a VPC link are confined by their Name tag. A creation is
+          # a POST on the collection, so a domain name is created with the tag too.
+          - Sid: CreateTestApis
+            Effect: Allow
+            Action: apigateway:POST
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/apis
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/vpclinks
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnames
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          # The tags of everything are under /tags/*, which no key of a resource
+          # narrows: the role can write the tag of the tests on what is not of the
+          # tests. It removes no tag.
+          - Sid: TagTestApisOnCreation
+            Effect: Allow
+            Action:
+              - apigateway:POST
+              - apigateway:PUT
+            Resource: !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/tags/*
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          # A permission and not a request, without a condition key: AWS asks for it
+          # when a domain name is created with a certificate.
+          - Sid: AttachCertificates
+            Effect: Allow
+            Action: apigateway:AddCertificateToDomain
+            Resource: !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnames
+          # What is inside an API, such as a route, is under its ARN. The API mappings
+          # of a domain name are under the one of the domain.
+          - Sid: ChangeTestApis
+            Effect: Allow
+            Action:
+              - apigateway:GET
+              - apigateway:POST
+              - apigateway:PUT
+              - apigateway:PATCH
+              - apigateway:DELETE
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/apis/*
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/vpclinks/*
+            Condition:
+              StringLike:
+                aws:ResourceTag/Name: tfbox-test-*
+          - Sid: TestDomainNames
+            Effect: Allow
+            Action: apigateway:*
+            Resource: !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnames/tfbox-test-*
+          - Sid: ReadApiCollections
+            Effect: Allow
+            Action: apigateway:GET
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/apis
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/vpclinks
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnames
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/tags/*
+          # A certificate of ACM has only a random id in its ARN. The role imports one with
+          # the tag of the tests, and does not ask ACM to issue any.
+          - Sid: ImportTestCertificates
+            Effect: Allow
+            Action: acm:ImportCertificate
+            Resource: !Sub arn:${AWS::Partition}:acm:ca-central-1:${AWS::AccountId}:certificate/*
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          # ACM does not tell the tag of an import from one added later: a certificate
+          # that has a name already is refused. One that ACM issued never gets a tag.
+          - Sid: TagCertificatesOnImport
+            Effect: Allow
+            Action: acm:AddTagsToCertificate
+            Resource: !Sub arn:${AWS::Partition}:acm:ca-central-1:${AWS::AccountId}:certificate/*
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+              StringEqualsIfExists:
+                acm:CertificateKeyPairOrigin: CUSTOMER_PROVIDED
+              "Null":
+                aws:ResourceTag/Name: "true"
+          - Sid: ChangeTestCertificates
+            Effect: Allow
+            Action:
+              - acm:DeleteCertificate
+              - acm:GetCertificate
+            Resource: !Sub arn:${AWS::Partition}:acm:ca-central-1:${AWS::AccountId}:certificate/*
+            Condition:
+              StringLike:
+                aws:ResourceTag/Name: tfbox-test-*
+          - Sid: ReadCertificates
+            Effect: Allow
+            Action:
+              - acm:ListCertificates
+              - acm:ListTagsForCertificate
+              - acm:DescribeCertificate
+            Resource: "*"
+          # The access log of an HTTP API is a log delivery, on behalf of the role, which
+          # takes no resource. The second policy gives the resource policy of logs that
+          # AWS may add to it, and lets the logs reach us-east-1, where there is no API.
+          - Sid: DeliverAccessLogs
+            Effect: Allow
+            Action:
+              - logs:CreateLogDelivery
+              - logs:GetLogDelivery
+              - logs:UpdateLogDelivery
+              - logs:DeleteLogDelivery
+              - logs:ListLogDeliveries
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: ca-central-1
+          # Cloud Map takes no resource to create a namespace or to write a tag, so the
+          # role can write the tag of the tests on a namespace or a service that is not of
+          # the tests.
+          - Sid: CreateTestNamespaces
+            Effect: Allow
+            Action:
+              - servicediscovery:CreatePrivateDnsNamespace
+              - servicediscovery:TagResource
+            Resource: "*"
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          - Sid: CreateDiscoveryServices
+            Effect: Allow
+            Action: servicediscovery:CreateService
+            Resource: !Sub arn:${AWS::Partition}:servicediscovery:ca-central-1:${AWS::AccountId}:service/*
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          # The creation of a service is also checked against its namespace.
+          - Sid: ChangeTestDiscovery
+            Effect: Allow
+            Action:
+              - servicediscovery:CreateService
+              - servicediscovery:DeleteNamespace
+              - servicediscovery:DeleteService
+              - servicediscovery:GetNamespace
+              - servicediscovery:GetService
+              - servicediscovery:UpdatePrivateDnsNamespace
+              - servicediscovery:UpdateService
+            Resource:
+              - !Sub arn:${AWS::Partition}:servicediscovery:ca-central-1:${AWS::AccountId}:namespace/*
+              - !Sub arn:${AWS::Partition}:servicediscovery:ca-central-1:${AWS::AccountId}:service/*
+            Condition:
+              StringLike:
+                aws:ResourceTag/Name: tfbox-test-*
+          # To create a private namespace, Cloud Map also reads the regions of EC2 and the
+          # zones by name, with the permissions of the role. It creates and deletes the
+          # zone of the namespace with what the second policy gives for zones.
+          - Sid: ReadDiscovery
+            Effect: Allow
+            Action:
+              - servicediscovery:GetOperation
+              - servicediscovery:ListNamespaces
+              - servicediscovery:ListServices
+              - servicediscovery:ListTagsForResource
+              - route53:ListHostedZonesByName
+              - ec2:DescribeRegions
+            Resource: "*"
+          # With force_destroy, the provider lists the instances of a service before it
+          # deletes it. No test registers one, and the role deregisters none.
+          - Sid: ListTestInstances
+            Effect: Allow
+            Action: servicediscovery:ListInstances
+            Resource: !Sub arn:${AWS::Partition}:servicediscovery:ca-central-1:${AWS::AccountId}:service/*
 
   TestRole:
     Type: AWS::IAM::Role
@@ -527,6 +728,7 @@ Resources:
       ManagedPolicyArns:
         - !Ref TestRolePolicy
         - !Ref TestRoleOptionalPolicy
+        - !Ref TestRoleApiPolicy
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:

@@ -9,18 +9,39 @@ Route 53 is from them when its name also ends in .test, a domain reserved for te
 Of any other zone, which may be of a real domain, nothing is read or changed, and
 neither its name nor its ID gets to the log, which is public.
 
+A domain name of API Gateway goes by its name. An API, a VPC link, and a namespace or
+a service of Cloud Map go by their Name tag or their name, of which the listings of
+Cloud Map only have the name. A certificate of ACM goes by its Name tag, which its
+listing does not have: the tags of every certificate are read, and nothing else of the
+ones that are not from the tests.
+
 It lists and deletes until the listings come back empty: AWS refuses to delete a
 resource that is still being created, and takes a while to delete some of them.
 What is left when the time is up makes it fail.
+
+What refers to a resource, or writes to it, goes before it. A domain name loses its API
+mappings first, and goes before the APIs; an API before the VPC links, functions and
+discovery services that it calls; an ECS service before the discovery service that it
+registers in, and this one before its namespace; a VPC link before its security groups.
+The certificates go last.
 
 For a queue, a load balancer, a target group, a server certificate, a bucket and the
 records of a zone, it is enough that AWS accepts the deletion, which cannot be undone.
 The listings may be behind: SQS may go on listing a queue for a minute.
 
 A scaling policy or target, a load balancer, a server certificate, a bucket or a zone
-that AWS no longer finds counts as deleted, even if it is still listed. A policy goes
-away with its target. Both go before the service, because AWS does not say whether it
-removes the target of a deleted one.
+that AWS no longer finds counts as deleted, even if it is still listed. So does what
+API Gateway, Cloud Map and ACM no longer find. A policy goes away with its target. Both
+go before the service, because AWS does not say whether it removes the target of a
+deleted one.
+
+A VPC link and a namespace take a while to go away, and are listed until then. The zone
+of a namespace goes with it: of Route 53, only the zones that end in .test are deleted.
+AWS refuses to delete a namespace that has a service, a security group that the network
+interfaces of a VPC link still use, and a certificate in use. ACM may still say that one
+is in use more than 15 minutes after its domain name is deleted. AWS also takes only one
+deletion of a domain name, or of a VPC link, every 30 seconds in the account. All of
+these are tried again. What ACM does not let go of in time is left for the next run.
 
 A zone loses its query log and its records, but the NS and the SOA of its root, before
 it is deleted: AWS refuses to delete one that has other records. The records of every
@@ -77,6 +98,8 @@ PREFIX = "tfbox-test-"
 # The log group of the queries of a zone is this and its name. Route 53 only writes in one region.
 QUERY_LOG_PREFIX = "/aws/route53/"
 QUERY_LOG_REGION = "us-east-1"
+# Unless asked for the others, ACM only lists the certificates of an RSA key of up to 2048 bits.
+KEY_TYPES = "RSA_1024,RSA_2048,RSA_3072,RSA_4096,EC_prime256v1,EC_secp384r1,EC_secp521r1"
 
 
 class AwsError(Exception):
@@ -93,7 +116,7 @@ def aws(service, operation, stdin=None, /, **options):
     for option, value in options.items():
         command += [f"--{option.replace('_', '-')}", *(value if isinstance(value, list) else [value])]
     environment = {**os.environ, "AWS_MAX_ATTEMPTS": "10"}
-    # The listings follow the pages by themselves.
+    # The listings follow the pages by themselves, but the ones that every_page reads.
     result = subprocess.run(command, input=stdin, capture_output=True, text=True, env=environment)
     if result.returncode != 0:
         raise AwsError(without_account(result.stderr.strip()))
@@ -114,6 +137,86 @@ def label(identifier):
 
 def of_tests(identifiers):
     return [identifier for identifier in identifiers if name_of(identifier).startswith(PREFIX)]
+
+
+def every_page(operation, **options):
+    """Every item of a listing of API Gateway whose pages the CLI does not follow."""
+    page = aws("apigatewayv2", operation, **options)
+    items = page.get("Items", [])
+    while page.get("NextToken"):
+        page = aws("apigatewayv2", operation, next_token=page["NextToken"], **options)
+        items += page.get("Items", [])
+    return items
+
+
+def named_for_tests(resources, id_key):
+    """The ones of the tests by their Name tag or their name, each as <name>/<id>."""
+    found = []
+    for resource in resources:
+        for name in (resource.get("Name", ""), resource.get("Tags", {}).get("Name", "")):
+            if name.startswith(PREFIX):
+                found.append(f"{name}/{resource[id_key]}")
+                break
+    return found
+
+
+def id_of(identifier):
+    """The ID of one that goes as <name>/<id>."""
+    return identifier.rpartition("/")[2]
+
+
+def domain_names():
+    return of_tests(domain["DomainName"] for domain in aws("apigatewayv2", "get-domain-names").get("Items", []))
+
+
+def delete_domain_name(name):
+    """Its API mappings go first: AWS does not say whether it removes them with it."""
+    for mapping in every_page("get-api-mappings", domain_name=name):
+        try:
+            aws("apigatewayv2", "delete-api-mapping", domain_name=name, api_mapping_id=mapping["ApiMappingId"])
+        except AwsError as error:
+            # The listing may be behind. It is the mapping that is gone, and not the domain name.
+            if "(NotFoundException)" not in str(error):
+                raise
+    aws("apigatewayv2", "delete-domain-name", domain_name=name)
+
+
+def apis():
+    return named_for_tests(aws("apigatewayv2", "get-apis").get("Items", []), "ApiId")
+
+
+def vpc_links():
+    return named_for_tests(every_page("get-vpc-links"), "VpcLinkId")
+
+
+def discovery_services():
+    return named_for_tests(aws("servicediscovery", "list-services").get("Services", []), "Id")
+
+
+def namespaces():
+    return named_for_tests(aws("servicediscovery", "list-namespaces").get("Namespaces", []), "Id")
+
+
+# The ARN of each certificate of the tests in the last listing, by what the log tells of it.
+certificate_arns = {}
+
+
+def certificates():
+    """Each one by its Name tag and the end of its ARN, which has no name in it."""
+    certificate_arns.clear()
+    listing = aws("acm", "list-certificates", includes=f"keyTypes={KEY_TYPES}")
+    for arn in (certificate["CertificateArn"] for certificate in listing.get("CertificateSummaryList", [])):
+        try:
+            tags = aws("acm", "list-tags-for-certificate", certificate_arn=arn).get("Tags", [])
+        except AwsError as error:
+            # The listing may be behind.
+            if "(ResourceNotFoundException)" in str(error):
+                continue
+            raise
+        for tag in tags:
+            if tag["Key"] == "Name" and tag.get("Value", "").startswith(PREFIX):
+                certificate_arns[f"{tag['Value']}/{id_of(arn)}"] = arn
+    return list(certificate_arns)
 
 
 def rules():
@@ -327,7 +430,7 @@ def security_groups():
 
 def delete_security_group(identifier):
     """Its rules go first, or two groups whose rules refer to each other would never go away."""
-    group = identifier.rpartition("/")[2]
+    group = id_of(identifier)
     found = aws("ec2", "describe-security-group-rules", filters=f"Name=group-id,Values={group}")
     for direction in ("ingress", "egress"):
         rules = [
@@ -341,9 +444,10 @@ def delete_security_group(identifier):
 
 
 def log_groups():
+    services = ("/aws/lambda/", "/aws/apigateway/", "/aws/ecs/containerinsights/", "/ecs/")
     return [
         group["logGroupName"]
-        for prefix in (PREFIX, f"/aws/lambda/{PREFIX}", f"/aws/ecs/containerinsights/{PREFIX}", f"/ecs/{PREFIX}")
+        for prefix in (PREFIX, *(f"{service}{PREFIX}" for service in services))
         for group in aws("logs", "describe-log-groups", log_group_name_prefix=prefix).get("logGroups", [])
     ]
 
@@ -407,12 +511,23 @@ def delete_policy(arn):
 # services and the records of the zones are listed apart.
 KINDS = {
     "event rule": (rules, delete_rule),
+    # It maps to APIs, and uses a certificate.
+    "domain name": (domain_names, delete_domain_name),
+    "API": (apis, lambda identifier: aws("apigatewayv2", "delete-api", api_id=id_of(identifier))),
+    # Its network interfaces use security groups.
+    "VPC link": (vpc_links, lambda identifier: aws("apigatewayv2", "delete-vpc-link", vpc_link_id=id_of(identifier))),
     "function": (None, lambda name: aws("lambda", "delete-function", function_name=name)),
     "layer": (layers, delete_layer),
     "scaling policy": (scaling_policies, delete_scaling_policy),
     "scalable target": (scalable_targets, lambda service: change_scaling("deregister-scalable-target", service)),
     "alarm": (alarms, lambda name: aws("cloudwatch", "delete-alarms", alarm_names=name)),
     "service": (None, delete_service),
+    # The services of ECS register their tasks in these.
+    "discovery service": (
+        discovery_services,
+        lambda identifier: aws("servicediscovery", "delete-service", id=id_of(identifier)),
+    ),
+    "namespace": (namespaces, lambda identifier: aws("servicediscovery", "delete-namespace", id=id_of(identifier))),
     # The records point to load balancers and buckets. The ones of every zone go before
     # the first zone: a record may delegate to another zone of the tests.
     "records of zone": (None, empty_zone),
@@ -441,6 +556,11 @@ KINDS = {
     "table": (tables, delete_table),
     "role": (roles, delete_role),
     "policy": (policies, delete_policy),
+    # A domain name uses it, and ACM may hold it for long after that one is gone.
+    "certificate": (
+        certificates,
+        lambda identifier: aws("acm", "delete-certificate", certificate_arn=certificate_arns[identifier]),
+    ),
 }
 
 
@@ -457,6 +577,12 @@ NOT_FOUND = {
     "bucket": "NoSuchBucket",
     "records of zone": "NoSuchHostedZone",
     "zone": "NoSuchHostedZone",
+    "domain name": "NotFoundException",
+    "API": "NotFoundException",
+    "VPC link": "NotFoundException",
+    "discovery service": "ServiceNotFound",
+    "namespace": "NamespaceNotFound",
+    "certificate": "ResourceNotFoundException",
 }
 
 
@@ -540,6 +666,9 @@ still_listed = {
         "load balancer", "target group", "server certificate", "bucket"
     ),
     "zones that are gone and AWS still lists": listed("zone"),
+    "domain names, APIs, VPC links, discovery services, namespaces and certificates that are gone and AWS still lists": (
+        listed("domain name", "API", "VPC link", "discovery service", "namespace", "certificate")
+    ),
     "clusters that ECS still lists as inactive": len(inactive_clusters),
 }
 exceptions = "".join(f", except {what}: {count}" for what, count in still_listed.items() if count)
