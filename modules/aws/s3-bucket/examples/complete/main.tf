@@ -103,6 +103,27 @@ module "complete" {
     downloads = { allowed_origins = ["*"], allowed_methods = ["GET", "HEAD"] }
   }
 
+  notifications = {
+    thumbnails = {
+      prefix = "images/"
+      lambda = aws_lambda_alias.thumbnails
+    }
+    imports = {
+      prefix = "imports/"
+      suffix = ".csv"
+      queue  = aws_sqs_queue.this["jobs"]
+    }
+    removals = {
+      events = ["s3:ObjectRemoved:*"]
+      queue  = aws_sqs_queue.this["audit"]
+    }
+    reports = {
+      prefix = "reports/"
+      topic  = aws_sns_topic.reports
+    }
+  }
+  eventbridge = true
+
   # From ready, which waits for the policy that lets S3 write in it.
   logs = {
     bucket = module.logs.ready.name
@@ -128,6 +149,13 @@ module "complete" {
   tags = {
     example = "complete"
   }
+
+  # S3 sends a test message to each queue and topic when the notifications are written, and their
+  # policies are resources of their own here. With the modules of tfbox, passed whole, this is not needed.
+  depends_on = [
+    aws_sqs_queue_policy.this,
+    aws_sns_topic_policy.reports,
+  ]
 }
 
 # Takes the logs of any service of this account.
@@ -230,56 +258,7 @@ resource "aws_iam_role_policy" "replication" {
   })
 }
 
-# The notifications of new and of deleted objects.
-
-resource "aws_lambda_permission" "thumbnails" {
-  statement_id   = "${local.bucket_name}-thumbnails"
-  function_name  = aws_lambda_function.thumbnails.function_name
-  action         = "lambda:InvokeFunction"
-  principal      = "s3.amazonaws.com"
-  source_arn     = module.complete.arn
-  source_account = data.aws_caller_identity.current.account_id
-}
-
-resource "aws_s3_bucket_notification" "complete" {
-  bucket      = module.complete.name
-  eventbridge = true
-
-  lambda_function {
-    id                  = "thumbnails"
-    lambda_function_arn = aws_lambda_function.thumbnails.arn
-    events              = ["s3:ObjectCreated:*"]
-    filter_prefix       = "images/"
-  }
-
-  queue {
-    id            = "imports"
-    queue_arn     = aws_sqs_queue.this["jobs"].arn
-    events        = ["s3:ObjectCreated:*"]
-    filter_prefix = "imports/"
-    filter_suffix = ".csv"
-  }
-
-  queue {
-    id        = "removals"
-    queue_arn = aws_sqs_queue.this["audit"].arn
-    events    = ["s3:ObjectRemoved:*"]
-  }
-
-  topic {
-    id            = "reports"
-    topic_arn     = aws_sns_topic.reports.arn
-    events        = ["s3:ObjectCreated:*"]
-    filter_prefix = "reports/"
-  }
-
-  # S3 sends a test message to each destination when the notifications are written.
-  depends_on = [
-    aws_lambda_permission.thumbnails,
-    aws_sqs_queue_policy.this,
-    aws_sns_topic_policy.reports,
-  ]
-}
+# Who the notifications call and send to.
 
 data "archive_file" "thumbnails" {
   type             = "zip"
@@ -295,6 +274,13 @@ resource "aws_lambda_function" "thumbnails" {
   runtime          = "python3.14"
   handler          = "main.handler"
   role             = aws_iam_role.thumbnails.arn
+}
+
+# What the bucket calls, so that a new version of the code only counts when the alias goes to it.
+resource "aws_lambda_alias" "thumbnails" {
+  name             = "live"
+  function_name    = aws_lambda_function.thumbnails.function_name
+  function_version = "$LATEST"
 }
 
 resource "aws_iam_role" "thumbnails" {
@@ -329,7 +315,7 @@ resource "aws_sqs_queue_policy" "this" {
       Principal = { Service = "s3.amazonaws.com" }
       Action    = "sqs:SendMessage"
       Resource  = each.value.arn
-      # From the name, and not from the module, which waits for this policy.
+      # From the name, and not from the module, which waits for this policy: it would be a cycle.
       Condition = { ArnEquals = { "aws:SourceArn" = "arn:aws:s3:::${local.bucket_name}" } }
     }]
   })

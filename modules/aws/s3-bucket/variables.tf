@@ -426,6 +426,107 @@ variable "cors_rules" {
   }
 }
 
+variable "notifications" {
+  description = <<-EOT
+    Notifications of what happens to the objects, each one to a function, a queue or a topic. The key is the ID of the notification, of up to 36 letters, digits, hyphens and underscores. Set exactly one of `lambda`, `queue` and `topic`.
+
+    - `events`: events that notify, by default every new object (`s3:ObjectCreated:*`). Others are `s3:ObjectRemoved:*`, `s3:ObjectRestore:*` and `s3:LifecycleExpiration:*`.
+    - `prefix` and `suffix`: start and end of the object keys that notify, such as `images/` and `.jpg`, without wildcards. S3 compares them with the encoded key: write a space as `+`, and any other special character as in a URL, such as `%C3%A9`. By default, every object. Two notifications must not take the same event of the same object.
+    - `lambda`: function to call, whose ARN may be the one of an alias, to call a stable version. The module writes the permission that lets S3 call it, only for this bucket. S3 does not wait for the function, and AWS drops the event after the third failure, unless the function has a destination for failures. For what cannot be lost, use `queue`.
+    - `lambda_permission`: set to false to leave that permission out, for a function of another account, which has to give it.
+    - `queue`: SQS queue that receives a message, whose policy lets `s3.amazonaws.com` send to it. A FIFO queue is not taken.
+    - `topic`: SNS topic that receives a message, whose policy lets `s3.amazonaws.com` publish to it. A FIFO topic is not taken.
+
+    Pass the whole module of the destination, as in `queue = module.jobs`. S3 tests each destination when the notifications are written, and this way they wait for the policy of the queue or of the topic. With `queue = { arn = module.jobs.arn }`, they do not, and the first apply may fail. The policy and the function can name the bucket by the outputs of this module, but then the module block takes no `depends_on` on them, which would close a cycle.
+
+    - The module owns the whole configuration of notifications of the bucket. A resource outside it, for the same bucket, would undo this one in every apply.
+    - With notifications, EventBridge only receives events with `eventbridge = true`. If something turned it on outside the module, such as the continuous backup of AWS Backup, it is turned off and stops without warning.
+    - A function that writes in the same place that calls it calls itself forever, and is billed for it. Write under another prefix, or in another bucket.
+    - A queue and a topic also receive a test message, `s3:TestEvent`, whenever the notifications change. It has no `Records`, and what reads the messages has to skip it.
+    - A queue or a topic encrypted with a key that AWS manages, `alias/aws/sqs` or `alias/aws/sns`, receives nothing, and the apply fails with `Unable to validate the following destination configurations`. The second one is the default of the `sns-topic` module. Use a KMS key of yours, with a policy that lets `s3.amazonaws.com` use it, or `encryption = { enabled = false }` in the topic. The default encryption of the `sqs-queue` module works.
+  EOT
+  type = map(object({
+    events            = optional(set(string), ["s3:ObjectCreated:*"])
+    prefix            = optional(string, "")
+    suffix            = optional(string, "")
+    lambda            = optional(object({ arn = string }))
+    lambda_permission = optional(bool, true)
+    queue             = optional(object({ arn = string }))
+    topic             = optional(object({ arn = string }))
+  }))
+  default  = {}
+  nullable = false
+
+  # The name goes in the ID of the permission of the function, which has up to 100 characters.
+  validation {
+    condition     = !anytrue([for name in keys(var.notifications) : !can(regex("^[A-Za-z0-9_-]{1,36}$", name))])
+    error_message = "notifications must have names of up to 36 letters, digits, hyphens and underscores."
+  }
+
+  validation {
+    condition = !anytrue([
+      for n in var.notifications : length([for given in [n.lambda != null, n.queue != null, n.topic != null] : given if given]) != 1
+    ])
+    error_message = "notifications[*] must have exactly one of lambda, queue and topic."
+  }
+
+  validation {
+    condition = !anytrue([
+      for n in var.notifications : anytrue([
+        n.lambda == null ? false : !can(regex("^arn:[^:]+:lambda:[^:]+:[0-9]{12}:function:[^:]+(:[A-Za-z0-9_-]+)?$", n.lambda.arn)),
+        n.queue == null ? false : !can(regex("^arn:[^:]+:sqs:[^:]+:[0-9]{12}:[^:]+$", n.queue.arn)),
+        n.topic == null ? false : !can(regex("^arn:[^:]+:sns:[^:]+:[0-9]{12}:[^:]+$", n.topic.arn)),
+      ])
+    ])
+    error_message = "notifications[*].lambda.arn must be the ARN of a function, or of a version or an alias of it other than $LATEST, queue.arn, the one of an SQS queue, and topic.arn, the one of an SNS topic."
+  }
+
+  validation {
+    condition = !anytrue([
+      for n in var.notifications : anytrue([
+        n.queue == null ? false : try(endswith(n.queue.arn, ".fifo"), false),
+        n.topic == null ? false : try(endswith(n.topic.arn, ".fifo"), false),
+      ])
+    ])
+    error_message = "notifications[*].queue and topic must not be FIFO: S3 only sends to standard ones. To reach a FIFO queue, set eventbridge = true and write a rule there."
+  }
+
+  validation {
+    condition = !anytrue([
+      for n in var.notifications :
+      length(n.events) == 0 || anytrue([for event in n.events : !can(regex("^s3:[A-Za-z]+(:([A-Za-z]+|[*]))?$", event))])
+    ])
+    error_message = "notifications[*].events must have at least one event of S3, such as \"s3:ObjectCreated:*\" or \"s3:ObjectRemoved:Delete\"."
+  }
+
+  validation {
+    condition     = !anytrue([for n in var.notifications : can(regex("[* ]", "${n.prefix}${n.suffix}"))])
+    error_message = "notifications[*].prefix and suffix must not have \"*\", because S3 takes no wildcards there, nor a space, which S3 takes as \"+\"."
+  }
+
+  # Two filters may take the same object when one prefix starts with the other and one suffix ends with
+  # the other. Two events meet when they are the same, or when the one with the wildcard starts the other.
+  validation {
+    condition = !anytrue([
+      for a, x in var.notifications : anytrue([
+        for b, y in var.notifications : a == b ? false : (
+          (startswith(x.prefix, y.prefix) || startswith(y.prefix, x.prefix)) &&
+          (endswith(x.suffix, y.suffix) || endswith(y.suffix, x.suffix)) &&
+          anytrue([for e in x.events : anytrue([for f in y.events : e == f || (endswith(f, "*") && startswith(e, trimsuffix(f, "*")))])])
+        )
+      ])
+    ])
+    error_message = "notifications must not have two entries that take the same event of the same object, which S3 refuses whatever their destinations. Give them prefixes or suffixes that exclude each other, send them to a single topic, or set eventbridge = true."
+  }
+}
+
+variable "eventbridge" {
+  description = "Whether every event of the bucket also goes to the default event bus of EventBridge, where each team writes its own rules. EventBridge charges about US$ 1 per million of these events."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "logs" {
   description = <<-EOT
     Access log of this bucket, written in another one, or null for none. It has the requests made to the objects, and may arrive hours later. S3 charges only for the space.

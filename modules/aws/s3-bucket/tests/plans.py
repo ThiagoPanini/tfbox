@@ -22,6 +22,8 @@ VERSIONING = "aws_s3_bucket_versioning.this[0]"
 LOCK = "aws_s3_bucket_object_lock_configuration.this[0]"
 LIFECYCLE = "aws_s3_bucket_lifecycle_configuration.this[0]"
 POLICY = "aws_s3_bucket_policy.this[0]"
+NOTIFICATION = "aws_s3_bucket_notification.this[0]"
+PERMISSION = 'aws_lambda_permission.notification["thumbnail"]'
 # What a call with only the name creates.
 ALL = (BUCKET, PUBLIC_ACCESS, OWNERSHIP, ENCRYPTION, VERSIONING, LIFECYCLE, POLICY)
 
@@ -182,12 +184,77 @@ RULES_OF_THE_BUCKET = (
 )
 
 
+FUNCTION = f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:thumbnail"
+QUEUE = f"arn:aws:sqs:{REGION}:{ACCOUNT}:jobs"
+TOPIC = f"arn:aws:sns:{REGION}:{ACCOUNT}:reports"
+NOTIFICATIONS = f"""
+eventbridge = true
+notifications = {{
+  thumbnail = {{ prefix = "images/", lambda = {{ arn = "{FUNCTION}:live" }} }}
+  import    = {{ prefix = "imports/", suffix = ".csv", queue = {{ arn = "{QUEUE}" }} }}
+  removal   = {{ events = ["s3:ObjectRemoved:*"], queue = {{ arn = "{QUEUE}" }} }}
+  report    = {{ prefix = "reports/", topic = {{ arn = "{TOPIC}" }} }}
+}}
+"""
+
+
+def notified():
+    """The state of a bucket with those notifications."""
+
+    def notification(name, prefix="", suffix="", events=("s3:ObjectCreated:*",), **destination):
+        return {"id": name, "events": list(events), "filter_prefix": prefix, "filter_suffix": suffix} | destination
+
+    return bucket() | {
+        NOTIFICATION: {
+            "id": "CASE",
+            "bucket": "CASE",
+            "region": REGION,
+            "eventbridge": True,
+            "lambda_function": [notification("thumbnail", "images/", lambda_function_arn=f"{FUNCTION}:live")],
+            "queue": [
+                notification("import", "imports/", ".csv", queue_arn=QUEUE),
+                notification("removal", events=["s3:ObjectRemoved:*"], queue_arn=QUEUE),
+            ],
+            "topic": [notification("report", "reports/", topic_arn=TOPIC)],
+        },
+        # The provider reads the function and the alias apart, even when they were written in one piece.
+        PERMISSION: {
+            "id": "CASE-thumbnail",
+            "statement_id": "CASE-thumbnail",
+            "statement_id_prefix": "",
+            "region": REGION,
+            "action": "lambda:InvokeFunction",
+            "event_source_token": None,
+            "function_name": FUNCTION,
+            "function_url_auth_type": None,
+            "invoked_via_function_url": None,
+            "principal": "s3.amazonaws.com",
+            "principal_org_id": None,
+            "qualifier": "live",
+            "source_account": ACCOUNT,
+            "source_arn": ARN,
+        },
+    }
+
+
 def rules(**given):
     """The argument lifecycle_rules, with a rule whose prefix is only known at the apply, beside the ones
     given in HCL."""
     unknown = '{ prefix = "${module.CASE.bucket_regional_domain_name}/", tags = { a = "b" }, expire_after_days = 1 }'
     body = "\n".join(f"{key} = {value}" for key, value in ({"a_unknown": unknown} | given).items())
     return f"lifecycle_rules = {{\n{body}\n}}"
+
+
+def notifications(**given):
+    """The argument notifications, with a function and a queue whose ARN is only known at the apply, beside
+    the ones given in HCL."""
+    unknown = "{ arn = module.CASE.bucket_regional_domain_name }"
+    ours = {
+        "thumbnail": f'{{ prefix = "images/", lambda = {unknown} }}',
+        "a_import": f'{{ prefix = "imports/", queue = {unknown} }}',
+    }
+    body = "\n".join(f"{key} = {value}" for key, value in (ours | given).items())
+    return f"notifications = {{\n{body}\n}}"
 
 
 def documents(**given):
@@ -213,6 +280,12 @@ CASES = {
     "lock-no-longer-asked-for": case(NAME, bucket(locked=True), {LOCK: "delete"}),
     "lock-turned-on-later": case(NAME + "object_lock = { days = 30 }", bucket(), {LOCK: "create"}),
     "every-form-of-filter-unchanged": case(NAME + RULES, bucket(rules=RULES_OF_THE_BUCKET)),
+    "notifications-unchanged": case(NAME + NOTIFICATIONS, notified()),
+    # A function and a queue created in the same apply as the bucket.
+    "destinations-known-only-at-the-apply": case(
+        NAME + notifications(),
+        changes=dict.fromkeys((*ALL, NOTIFICATION, PERMISSION), "create"),
+    ),
     "prefix-known-only-at-the-apply": case(NAME + rules(), changes=dict.fromkeys(ALL, "create")),
     "document-known-only-at-the-apply": case(NAME + documents(), changes=dict.fromkeys(ALL, "create")),
     # The document that is not known yet does not hide the mistakes of the others. Their mistakes come
@@ -225,6 +298,18 @@ CASES = {
             two='{ json = jsonencode({ Statement = [{ Sid = module.CASE.name }] }) }',
         ),
         refused="must not repeat a Sid",
+    ),
+    "wrong-notification-beside-destinations-known-only-at-the-apply": case(
+        NAME + notifications(other='{ prefix = "in/", queue = { arn = module.CASE.name } }'),
+        refused="queue.arn, the one of an SQS queue",
+    ),
+    "overlap-of-destinations-known-only-at-the-apply": case(
+        NAME
+        + notifications(
+            one=f'{{ prefix = module.CASE.name, queue = {{ arn = "{QUEUE}" }} }}',
+            two=f'{{ prefix = module.CASE.name, topic = {{ arn = "{TOPIC}" }} }}',
+        ),
+        refused="must not have two entries that take the same event",
     ),
     "wrong-rule-beside-a-prefix-known-only-at-the-apply": case(
         NAME + rules(other='{ prefix = "a/", expire_after_days = length(module.CASE.name) - 100 }'),

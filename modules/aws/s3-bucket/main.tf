@@ -53,6 +53,10 @@
  * in the bucket as soon as it exists, such as the log of a load balancer, takes `ready` instead, which
  * does wait.
  *
+ * `notifications` tells a function, a queue or a topic about each new object, or about any other event,
+ * and writes the permission of the function. `eventbridge` sends every event to EventBridge, where each
+ * team writes its own rules.
+ *
  * AWS refuses to delete a bucket with objects, and a new `name` deletes the old bucket too. The objects
  * stay, and so does the block of public access, but by then Terraform has already deleted the policy,
  * the lifecycle rules and the versioning of the bucket. Undo the change and apply again to bring them
