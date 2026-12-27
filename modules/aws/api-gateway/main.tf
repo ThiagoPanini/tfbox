@@ -1,15 +1,15 @@
 /**
- * Creates an HTTP API of API Gateway whose routes call Lambda functions, with a limit of
- * requests and access logs. Every route says who may call it, and the module has no default:
- * `public` lets anyone in, `iam` only requests signed by who is allowed
- * `execute-api:Invoke` on the route, and the name of an authorizer asks it. A route without
- * `authorization` stops the `plan`.
+ * Creates an HTTP API of API Gateway whose routes call Lambda functions, public URLs and
+ * actions of AWS services, with a limit of requests and access logs. Every route says who
+ * may call it, and the module has no default: `public` lets anyone in, `iam` only requests
+ * signed by who is allowed `execute-api:Invoke` on the route, and the name of an authorizer
+ * asks it. A route without `authorization` stops the `plan`.
  *
- * The functions and their roles come from outside. `integrations` names each destination,
- * and `routes`, or a `contract`, says which one each route calls. The whole `lambda-function` module fits
- * in the `lambda` of an integration, and the module lets the API invoke the function. The
- * `url` output depends on no route and on no function, so a function may receive it in its
- * environment:
+ * The functions and their roles come from outside, as the role of an action does.
+ * `integrations` names each destination, and `routes`, or a `contract`, says which one each
+ * route calls. The whole `lambda-function` module fits in the `lambda` of an integration,
+ * and the module lets the API invoke the function. The `url` output depends on no route and
+ * on no function, so a function may receive it in its environment:
  *
  * ```hcl
  * module "orders" {
@@ -35,6 +35,64 @@
  *     "GET /health"  = { integration = "orders", authorization = "public" }
  *     "POST /orders" = { integration = "orders", authorization = "iam", throttling = { rate_limit = 10, burst_limit = 20 } }
  *   }
+ * }
+ * ```
+ *
+ * A route may also run an action of an AWS service, such as sending the body of the request
+ * to a queue, with no function in the middle. API Gateway runs it as a role of yours, which
+ * whoever applies must be allowed to pass (`iam:PassRole`):
+ *
+ * ```hcl
+ * module "jobs" {
+ *   source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/sqs-queue/vX.Y.Z"
+ *
+ *   name = "shop-jobs"
+ * }
+ *
+ * # With no condition on aws:SourceAccount or aws:SourceArn, which API Gateway does not send:
+ * # with one, it cannot assume the role.
+ * resource "aws_iam_role" "jobs" {
+ *   name = "shop-jobs"
+ *
+ *   assume_role_policy = jsonencode({
+ *     Version = "2012-10-17"
+ *     Statement = [{
+ *       Effect    = "Allow"
+ *       Action    = "sts:AssumeRole"
+ *       Principal = { Service = "apigateway.amazonaws.com" }
+ *     }]
+ *   })
+ * }
+ *
+ * resource "aws_iam_role_policy" "jobs" {
+ *   name = "shop-jobs"
+ *   role = aws_iam_role.jobs.id
+ *
+ *   policy = jsonencode({
+ *     Version   = "2012-10-17"
+ *     Statement = [{ Effect = "Allow", Action = "sqs:SendMessage", Resource = module.jobs.arn }]
+ *   })
+ * }
+ *
+ * module "api" {
+ *   source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/api-gateway/vX.Y.Z"
+ *
+ *   name = "shop"
+ *
+ *   integrations = {
+ *     jobs = {
+ *       service = {
+ *         subtype  = "SQS-SendMessage"
+ *         role_arn = aws_iam_role.jobs.arn
+ *         parameters = {
+ *           QueueUrl    = module.jobs.url
+ *           MessageBody = "$request.body"
+ *         }
+ *       }
+ *     }
+ *   }
+ *
+ *   routes = { "POST /jobs" = { integration = "jobs", authorization = "iam" } }
  * }
  * ```
  *
@@ -161,6 +219,9 @@ locals {
   # The partition and the region come from the ARN of the API, and not from data sources, which
   # Terraform would only read at the apply when the call of the module has depends_on.
   api_arn_parts = split(":", aws_apigatewayv2_api.this.arn)
+
+  # The destination of each route, copied from the integration that the route names.
+  destinations = { for key, route in local.routes : key => var.integrations[route.integration] }
 }
 
 # Reads no variable that carries the ARN of a neighbour, so that a function may receive the URL of
@@ -171,6 +232,19 @@ resource "aws_apigatewayv2_api" "this" {
   protocol_type                = "HTTP"
   ip_address_type              = var.ip_address_type
   disable_execute_api_endpoint = !coalesce(var.execute_api_endpoint, true)
+
+  dynamic "cors_configuration" {
+    for_each = var.cors[*]
+
+    content {
+      allow_origins     = cors_configuration.value.allow_origins
+      allow_methods     = cors_configuration.value.allow_methods
+      allow_headers     = cors_configuration.value.allow_headers
+      expose_headers    = cors_configuration.value.expose_headers
+      max_age           = cors_configuration.value.max_age_in_seconds
+      allow_credentials = cors_configuration.value.allow_credentials
+    }
+  }
 
   tags = var.tags
 }
@@ -205,27 +279,57 @@ resource "aws_apigatewayv2_authorizer" "this" {
   }
 }
 
+# AWS wants every parameter of a service in each update of its integration, and the provider only
+# sends what changed (https://github.com/hashicorp/terraform-provider-aws/issues/22647). So the
+# integration is replaced when its role or a parameter changes, and its route with it. Every route has
+# one of these, because what replace_triggered_by names must exist.
+resource "terraform_data" "service" {
+  for_each = local.destinations
+
+  input = each.value.service
+}
+
 # One integration of AWS for each route, copied from the named one. AWS refuses to delete an
 # integration that a route still uses, so one shared by the routes would not survive a rename.
 resource "aws_apigatewayv2_integration" "this" {
-  for_each = local.routes
+  for_each = local.destinations
 
-  api_id                 = aws_apigatewayv2_api.this.id
-  integration_type       = "AWS_PROXY"
-  integration_method     = "POST"
-  integration_uri        = var.integrations[each.value.integration].lambda.arn
-  payload_format_version = var.integrations[each.value.integration].lambda.payload_format_version
+  api_id              = aws_apigatewayv2_api.this.id
+  integration_type    = each.value.lambda != null || each.value.service != null ? "AWS_PROXY" : "HTTP_PROXY"
+  integration_subtype = each.value.service != null ? each.value.service.subtype : null
+  credentials_arn     = each.value.service != null ? each.value.service.role_arn : null
+  # An action of a service has no method and no address of its own.
+  integration_method = each.value.service != null ? null : each.value.lambda != null ? "POST" : "ANY"
+  integration_uri    = each.value.lambda != null ? each.value.lambda.arn : each.value.http != null ? each.value.http.url : null
+  connection_type    = "INTERNET"
+  # HTTP destinations and actions of services have only the format 1.0.
+  payload_format_version = each.value.lambda == null ? "1.0" : each.value.lambda.payload_format_version
   # Seconds times 1000 is not always a whole number for Terraform, and the provider takes nothing else.
-  timeout_milliseconds = floor(var.integrations[each.value.integration].timeout_in_seconds * 1000 + 0.5)
+  timeout_milliseconds = floor(each.value.timeout_in_seconds * 1000 + 0.5)
+  request_parameters   = each.value.service != null ? each.value.service.parameters : each.value.request_parameters
+
+  dynamic "response_parameters" {
+    for_each = each.value.response_parameters
+
+    content {
+      status_code = response_parameters.key
+      mappings    = response_parameters.value
+    }
+  }
 
   # No route goes live before its function accepts the requests of the API.
   depends_on = [aws_lambda_permission.integration]
+
+  lifecycle {
+    replace_triggered_by = [terraform_data.service[each.key]]
+  }
 }
 
 # AWS refuses to delete an authorizer that a route still asks, and Terraform deletes it before it
 # updates the routes. So a route that changes its authorizer is replaced instead: Terraform destroys a
 # replaced route before the authorizer it asked. Every route has one of these, because what
-# replace_triggered_by names must exist.
+# replace_triggered_by names must exist. The same goes for a replaced integration, which AWS does not
+# delete while a route uses it.
 resource "terraform_data" "route_authorization" {
   for_each = local.routes
 
@@ -251,6 +355,9 @@ resource "aws_apigatewayv2_route" "this" {
   depends_on = [aws_lambda_permission.authorizer]
 
   lifecycle {
-    replace_triggered_by = [terraform_data.route_authorization[each.key]]
+    replace_triggered_by = [
+      terraform_data.route_authorization[each.key],
+      aws_apigatewayv2_integration.this[each.key].id,
+    ]
   }
 }

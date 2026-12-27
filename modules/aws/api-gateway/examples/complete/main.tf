@@ -18,6 +18,36 @@ module "api" {
 
     # As for a function of another account, its permission is written by hand, below.
     reports = { lambda = { arn = aws_lambda_function.this["reports"].arn, permission = false } }
+
+    # A public URL, with the path and headers changed on the way there, and headers and the status on
+    # the way back.
+    site = {
+      http = { url = "https://example.com" }
+
+      request_parameters = {
+        "overwrite:path"           = "$request.path"
+        "append:header.x-shop"     = "orders"
+        "remove:header.x-internal" = "''"
+      }
+
+      response_parameters = {
+        "200" = { "append:header.x-shop" = "orders" }
+        "404" = { "overwrite:statuscode" = "410" }
+      }
+    }
+
+    # The body of the request goes to a queue, with no function in the middle, as a role that API
+    # Gateway assumes.
+    jobs = {
+      service = {
+        subtype  = "SQS-SendMessage"
+        role_arn = aws_iam_role.queue.arn
+        parameters = {
+          QueueUrl    = aws_sqs_queue.jobs.url
+          MessageBody = "$request.body"
+        }
+      }
+    }
   }
 
   # The token of a login, which the API checks by itself, and a function of your own.
@@ -42,14 +72,29 @@ module "api" {
   }
 
   routes = {
-    "GET /health"      = { integration = "orders", authorization = "public" }
-    "GET /orders"      = { integration = "orders", authorization = "iam", throttling = { rate_limit = 5, burst_limit = 10 } }
-    "GET /orders/{id}" = { integration = "live", authorization = "iam" }
-    "GET /reports"     = { integration = "reports", authorization = "iam" }
-    "GET /account"     = { integration = "orders", authorization = "login", scopes = ["orders/read"] }
-    "GET /company"     = { integration = "orders", authorization = "company" }
-    "GET /partners"    = { integration = "orders", authorization = "partners" }
-    "$default"         = { integration = "orders", authorization = "iam" }
+    "GET /health"        = { integration = "orders", authorization = "public" }
+    "GET /orders"        = { integration = "orders", authorization = "iam", throttling = { rate_limit = 5, burst_limit = 10 } }
+    "GET /orders/{id}"   = { integration = "live", authorization = "iam" }
+    "GET /reports"       = { integration = "reports", authorization = "iam" }
+    "GET /account"       = { integration = "orders", authorization = "login", scopes = ["orders/read"] }
+    "GET /company"       = { integration = "orders", authorization = "company" }
+    "GET /partners"      = { integration = "orders", authorization = "partners" }
+    "GET /site/{proxy+}" = { integration = "site", authorization = "iam" }
+    "POST /jobs"         = { integration = "jobs", authorization = "iam" }
+    "$default"           = { integration = "orders", authorization = "iam" }
+
+    # $default takes the preflight of a browser too, and is not public.
+    "OPTIONS /{proxy+}" = { integration = "orders", authorization = "public" }
+  }
+
+  # A page of the shop may call the API, with its cookies.
+  cors = {
+    allow_origins      = ["https://shop.example.com"]
+    allow_methods      = ["GET", "POST"]
+    allow_headers      = ["authorization", "content-type"]
+    expose_headers     = ["x-shop"]
+    max_age_in_seconds = 300
+    allow_credentials  = true
   }
 
   throttling = { rate_limit = 100, burst_limit = 50 }
@@ -353,28 +398,7 @@ resource "aws_service_discovery_service" "portal" {
   }
 }
 
-# A queue that the API writes to on its own, with no function in the middle.
-resource "aws_apigatewayv2_route" "queue" {
-  api_id             = module.api.id
-  route_key          = "POST /jobs"
-  target             = "integrations/${aws_apigatewayv2_integration.queue.id}"
-  authorization_type = "AWS_IAM"
-}
-
-resource "aws_apigatewayv2_integration" "queue" {
-  api_id              = module.api.id
-  integration_type    = "AWS_PROXY"
-  integration_subtype = "SQS-SendMessage"
-  credentials_arn     = aws_iam_role.queue.arn
-
-  request_parameters = {
-    QueueUrl    = aws_sqs_queue.jobs.url
-    MessageBody = "$request.body"
-  }
-
-  depends_on = [aws_iam_role_policy.queue]
-}
-
+# A queue that the API writes to on its own, with a role that allows only that.
 resource "aws_sqs_queue" "jobs" {
   name                    = "${var.name_prefix}complete"
   sqs_managed_sse_enabled = true

@@ -1,3 +1,19 @@
+locals {
+  # What each subtype of service requires, by the names AWS gives the parameters.
+  service_parameters = {
+    "AppConfig-GetConfiguration"       = ["Application", "ClientId", "Configuration", "Environment"]
+    "EventBridge-PutEvents"            = ["Detail", "DetailType", "Source"]
+    "Kinesis-PutRecord"                = ["Data", "PartitionKey", "StreamName"]
+    "SQS-DeleteMessage"                = ["QueueUrl", "ReceiptHandle"]
+    "SQS-PurgeQueue"                   = ["QueueUrl"]
+    "SQS-ReceiveMessage"               = ["QueueUrl"]
+    "SQS-SendMessage"                  = ["MessageBody", "QueueUrl"]
+    "StepFunctions-StartExecution"     = ["StateMachineArn"]
+    "StepFunctions-StartSyncExecution" = ["StateMachineArn"]
+    "StepFunctions-StopExecution"      = ["ExecutionArn"]
+  }
+}
+
 variable "name" {
   description = "Name of the API, with up to 64 letters, digits, hyphens and underscores. Every name the module derives starts with it. Changing it renames the API in place, but recreates the log group, which deletes its logs, and the permissions of the functions, which may refuse the API for a moment."
   type        = string
@@ -18,14 +34,22 @@ variable "description" {
 
 variable "integrations" {
   description = <<-EOT
-    Destinations of the routes, by name, with letters, digits, hyphens and underscores. Routes that name the same one share its destination and its timeout. Renaming one deletes its permission and creates another, so its function may refuse the API for a moment.
+    Destinations of the routes, by name, with letters, digits, hyphens and underscores, each one with exactly one of `lambda`, `http` and `service`. Routes that name the same one share its destination, its timeout and its changes to requests and answers. Renaming one of a function deletes its permission and creates another, so the function may refuse the API for a moment. Changing the kind of a destination, or the action of a service, recreates the route, which is offline for a moment.
 
     - `lambda`: function that the routes invoke. The whole `lambda-function` module fits in it, as in `lambda = module.orders`: what is not listed below is ignored. `name` and the key of the integration have at most 76 characters together.
       - `arn`: ARN of the function, of one of its versions or of one of its aliases.
       - `permission`: whether the module lets the API invoke the function. Set to false for a function of another account, whose owner writes the permission, with `<execution_arn>/*/*` as `source_arn`. Defaults to true.
       - `payload_format_version`: format of the event that the function receives, `2.0` or `1.0`. Defaults to `2.0`.
       - `timeout`: timeout of the function, in seconds. With it, `plan` warns when the function may run longer than the API waits for its answer.
+    - `http`: public URL that the routes forward the request to, with its method.
+      - `url`: URL of the destination, with `https://`. Path parameters of the route fill the ones in braces: with `https://example.com/{proxy}` on the route `ANY /docs/{proxy+}`, `/docs/a/b` goes to `https://example.com/a/b`.
+    - `service`: action of an AWS service that the routes run directly, with no function in the middle. The caller receives the answer of the service: SQS answers in XML, and EventBridge answers 200 even when an entry fails, which only `FailedEntryCount` in the answer tells.
+      - `subtype`: the action: `AppConfig-GetConfiguration`, `EventBridge-PutEvents`, `Kinesis-PutRecord`, `SQS-DeleteMessage`, `SQS-PurgeQueue`, `SQS-ReceiveMessage`, `SQS-SendMessage`, `StepFunctions-StartExecution`, `StepFunctions-StartSyncExecution` or `StepFunctions-StopExecution`.
+      - `role_arn`: ARN of the role, with the permission for the action, that API Gateway assumes to run it. Its trust policy lets `apigateway.amazonaws.com` assume it, with no condition on `aws:SourceAccount` or `aws:SourceArn`: API Gateway sends neither, and could not assume it. Whoever applies needs `iam:PassRole` on it.
+      - `parameters`: parameters of the action, by the names AWS gives them, each one a constant or a value of the request, such as `$request.body` or `$request.header.x-id`. These are required: `QueueUrl` for the SQS actions, along with `MessageBody` to send and `ReceiptHandle` to delete; `Detail`, `DetailType` and `Source` for EventBridge; `StreamName`, `Data` and `PartitionKey` for Kinesis; `StateMachineArn` to start an execution and `ExecutionArn` to stop one; `Application`, `Environment`, `Configuration` and `ClientId` for AppConfig. A FIFO queue also asks for `MessageGroupId`, and for `MessageDeduplicationId` unless it deduplicates by content. Changing them or `role_arn` recreates the integration and the route: AWS refuses an update without every parameter, and the AWS provider sends only what changed.
     - `timeout_in_seconds`: how long the API waits for the answer, from 0.05 to 30 seconds, with at most 3 decimal places. Defaults to 30.
+    - `request_parameters`: changes to the request before it reaches the destination, keyed as AWS writes them: `append:header.<name>`, `overwrite:header.<name>` or `remove:header.<name>`, the same three for `querystring.<name>`, or `overwrite:path`. A value is a constant, or one of the request or of the authorizer, such as `$context.authorizer.claims.sub`, and the value of a `remove` is `''`, as in `"remove:header.x-internal" = "''"`. AWS reserves some headers, such as `Authorization`. Not with `service`.
+    - `response_parameters`: changes to the answer of the destination, by the status code it answers with, from 200 to 599, such as `{ "404" = { "overwrite:statuscode" = "410" } }`. The keys are `append:header.<name>`, `overwrite:header.<name>`, `remove:header.<name>` and `overwrite:statuscode`. Changing the ones of a status code that already has some may take two `apply`: the first one can remove them, and the second writes them. Not with `service`.
   EOT
   type = map(object({
     lambda = optional(object({
@@ -34,7 +58,17 @@ variable "integrations" {
       payload_format_version = optional(string, "2.0")
       timeout                = optional(number)
     }))
-    timeout_in_seconds = optional(number, 30)
+    http = optional(object({
+      url = string
+    }))
+    service = optional(object({
+      subtype    = string
+      role_arn   = string
+      parameters = map(string)
+    }))
+    timeout_in_seconds  = optional(number, 30)
+    request_parameters  = optional(map(string), {})
+    response_parameters = optional(map(map(string)), {})
   }))
   nullable = false
 
@@ -44,8 +78,12 @@ variable "integrations" {
   }
 
   validation {
-    condition     = alltrue([for integration in var.integrations : integration.lambda != null])
-    error_message = "integrations[*] must have a destination: lambda."
+    condition = alltrue([
+      for integration in var.integrations : length([
+        for destination in [integration.lambda, integration.http, integration.service] : true if destination != null
+      ]) == 1
+    ])
+    error_message = "integrations[*] must have exactly one destination: lambda, http or service."
   }
 
   validation {
@@ -55,12 +93,89 @@ variable "integrations" {
     error_message = "integrations[*].lambda.arn must be the ARN of a function, of one of its versions or of one of its aliases, such as \"arn:aws:lambda:us-east-1:123456789012:function:orders\"."
   }
 
+  # Over HTTP, the requests would cross the internet in clear.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.http == null ? true : can(regex("^https://\\S+$", integration.http.url))
+    ])
+    error_message = "integrations[*].http.url must be a URL that starts with \"https://\"."
+  }
+
   validation {
     condition = alltrue([
       for integration in var.integrations :
       integration.timeout_in_seconds >= 0.05 && integration.timeout_in_seconds <= 30 && tonumber(format("%.3f", integration.timeout_in_seconds)) == integration.timeout_in_seconds
     ])
     error_message = "integrations[*].timeout_in_seconds must be from 0.05 to 30, with at most 3 decimal places."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : can(local.service_parameters[integration.service.subtype])
+    ])
+    error_message = "integrations[*].service.subtype must be one of: ${join(", ", keys(local.service_parameters))}."
+  }
+
+  # Only the names are read, so that a value known at the apply does not defer the check. A subtype
+  # that is not one of them is left to the validation above.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : alltrue([
+        for name in try(local.service_parameters[integration.service.subtype], []) : contains(keys(coalesce(integration.service.parameters, {})), name)
+      ])
+    ])
+    error_message = "integrations[*].service.parameters must have every parameter that its subtype requires. Missing: ${join(", ", flatten([
+      for key, integration in var.integrations : [
+        for name in try(local.service_parameters[integration.service.subtype], []) : "${name} of ${key}"
+        if !contains(keys(coalesce(integration.service.parameters, {})), name)
+      ] if integration.service != null
+    ]))}."
+  }
+
+  # A null comes from an output with no value, and would reach AWS as a parameter that is not there.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : alltrue([
+        for name, value in coalesce(integration.service.parameters, {}) : value != null
+        if contains(try(local.service_parameters[integration.service.subtype], []), name)
+      ])
+    ])
+    error_message = "integrations[*].service.parameters must give a value, not null, to every parameter that its subtype requires."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$", integration.service.role_arn))
+    ])
+    error_message = "integrations[*].service.role_arn must be the ARN of an IAM role, such as \"arn:aws:iam::123456789012:role/api\"."
+  }
+
+  # What the service receives is in parameters, and the provider would send them as changes to it.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : length(integration.request_parameters) == 0 && length(integration.response_parameters) == 0
+    ])
+    error_message = "integrations[*].request_parameters and integrations[*].response_parameters are not of service: write what the service receives in service.parameters."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : alltrue([
+        for status in keys(integration.response_parameters) : can(regex("^[2-5][0-9][0-9]$", status))
+      ])
+    ])
+    error_message = "integrations[*].response_parameters must have only keys that are status codes from 200 to 599, such as \"404\"."
+  }
+
+  # The provider sends nothing for a status code without a change, and reads none back, so every plan
+  # after would show it again.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : alltrue([
+        for status, mappings in integration.response_parameters : mappings == null ? false : length(mappings) > 0
+      ])
+    ])
+    error_message = "integrations[*].response_parameters must give each status code at least one change."
   }
 
   # The statement_id of the permission takes 100 characters, and the module adds 24 of its own.
@@ -74,7 +189,7 @@ variable "integrations" {
 
 variable "routes" {
   description = <<-EOT
-    Routes of the API, by `METHOD /path`, such as `GET /orders/{id}`, or `$default`, which takes every request that no other route takes. Declare them here or in `contract`, and in only one of the two. The methods are ANY, DELETE, GET, HEAD, OPTIONS, PATCH, POST and PUT. A path may have parameters, such as `{id}`, and end with a greedy one, such as `{proxy+}`. The module creates an integration of AWS for each route, and an API takes at most 300, a quota that AWS does not raise.
+    Routes of the API, by `METHOD /path`, such as `GET /orders/{id}`, or `$default`, which takes every request that no other route takes: with `cors`, one that is not public needs a public `OPTIONS /{proxy+}` too. Declare them here or in `contract`, and in only one of the two. The methods are ANY, DELETE, GET, HEAD, OPTIONS, PATCH, POST and PUT. A path may have parameters, such as `{id}`, and end with a greedy one, such as `{proxy+}`. The module creates an integration of AWS for each route, and an API takes at most 300, a quota that AWS does not raise.
 
     - `integration`: key of the destination in `integrations`.
     - `authorization`: who may call the route, which every route says: `public`, anyone; `iam`, only requests signed by who is allowed `execute-api:Invoke` on the route; or the key of an authorizer in `authorizers`.
@@ -130,6 +245,18 @@ variable "routes" {
       for route in var.routes : route.throttling == null ? true : try(route.throttling.rate_limit > 0 && route.throttling.burst_limit > 0, false)
     ])
     error_message = "routes[*].throttling.rate_limit and routes[*].throttling.burst_limit must be greater than 0."
+  }
+
+  # A $default route takes the OPTIONS request that a browser sends before the others, so a protected
+  # one refuses the preflight that the API would otherwise answer on its own. A contract has no
+  # $default, because its paths start with "/".
+  validation {
+    condition = var.cors == null ? true : alltrue([
+      for key, route in var.routes : route.authorization == "public" || anytrue([
+        for other, preflight in var.routes : other == "OPTIONS /{proxy+}" && preflight.authorization == "public"
+      ]) if key == "$default"
+    ])
+    error_message = "routes must have \"OPTIONS /{proxy+}\" with authorization \"public\" when cors is set and \"$default\" is not public. Before a request of a page of another origin, the browser asks with OPTIONS, without credentials, and \"$default\" takes that request too, and refuses it."
   }
 }
 
@@ -454,6 +581,41 @@ variable "authorizers" {
       for authorizer in var.authorizers : authorizer.lambda == null ? true : !authorizer.lambda.simple_responses || authorizer.lambda.payload_format_version == "2.0"
     ])
     error_message = "authorizers[*].lambda.simple_responses is only of payload_format_version \"2.0\": with \"1.0\", set it to false, and have the function answer with an IAM policy."
+  }
+}
+
+variable "cors" {
+  description = <<-EOT
+    Lets pages of other origins call the API from a browser (CORS), or null to allow none. The API then answers the preflight `OPTIONS` request of the browser on its own, and ignores the CORS headers that a destination returns.
+
+    A `$default` route takes the preflight too, and refuses it when it is not public: then `routes` must have `OPTIONS /{proxy+}` with `authorization = "public"`, on any integration.
+
+    - `allow_origins`: origins of the pages, such as `https://shop.example.com`, or `*` for any.
+    - `allow_methods`: methods the pages may use, or `*`. Defaults to none.
+    - `allow_headers`: headers the pages may send, or `*`. Defaults to none.
+    - `expose_headers`: headers of the answer that the pages may read. Defaults to none.
+    - `max_age_in_seconds`: how long the browser keeps the answer to a preflight.
+    - `allow_credentials`: whether the pages may send cookies and other credentials, which the origin `*` does not allow. Defaults to false.
+  EOT
+  type = object({
+    allow_origins      = list(string)
+    allow_methods      = optional(list(string), [])
+    allow_headers      = optional(list(string), [])
+    expose_headers     = optional(list(string), [])
+    max_age_in_seconds = optional(number)
+    allow_credentials  = optional(bool, false)
+  })
+  default = null
+
+  validation {
+    condition     = var.cors == null ? true : try(length(var.cors.allow_origins) > 0, false)
+    error_message = "cors.allow_origins must have at least one origin, such as \"https://shop.example.com\", or \"*\" for any."
+  }
+
+  # AWS refuses the two, and a browser sends no credentials to an answer that lets any origin in.
+  validation {
+    condition     = var.cors == null ? true : !var.cors.allow_credentials ? true : var.cors.allow_origins == null ? true : !contains(var.cors.allow_origins, "*")
+    error_message = "cors.allow_credentials is refused with the origin \"*\": list in cors.allow_origins the origins of the pages that send credentials."
   }
 }
 
