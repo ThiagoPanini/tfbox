@@ -62,7 +62,13 @@ SOA that every zone has, a query logging config with its zone, and:
   source and destination; delivery_sources: by name, with its distribution;
   delivery_destinations: by name;
 - log_groups_us_east_1: the log groups of that region, and not of the test one;
-- databases: the ones of RDS, each by its name;
+- databases: the ones of RDS, each by its name, with what it uses, its groups and its
+  security groups, and its status, "creating" or "deleting", if it is not available. AWS
+  changes nothing in one with a status, which is listed once with it: the next listing
+  finds it available, or gone after a deletion. Until it is gone it holds what it uses;
+- database_snapshots, the manual ones, with the group of options that each one uses, and
+  database_subnet_groups, database_parameter_groups, database_option_groups and
+  event_subscriptions: each by its name;
 - off_limits: what no operation may name, because not even reading it is right;
 - security_group_rules: the group of each rule, its direction and the group or the range
   that it refers to. A group cannot be deleted while a rule of another refers to it;
@@ -73,10 +79,10 @@ SOA that every zone has, a query logging config with its zone, and:
   go away. What such a load balancer uses becomes busy. A certificate of ACM goes on
   telling its tags, and the tagging API those of a distribution, which the other
   operations no longer find;
-- protected: load balancers and tables with the deletion protection on, records, as
-  "<name> <type>", that Route 53 does not let go of, and flow logs and endpoints that
-  EC2 refuses to delete. A slow NAT gateway is listed once as "deleting", and holds
-  until then what it uses;
+- protected: load balancers, tables and databases with the deletion protection on,
+  records, as "<name> <type>", that Route 53 does not let go of, and flow logs and
+  endpoints that EC2 refuses to delete. A slow NAT gateway is listed once as "deleting",
+  and holds until then what it uses;
 - slow_to_update: tables that any update makes busy, even one that changes nothing;
 - fading_<kind>: the slow ones already deleted. The clusters are listed as inactive.
   The services are not listed, and make AWS refuse the first deletion of their
@@ -87,8 +93,8 @@ SOA that every zone has, a query logging config with its zone, and:
 - vanished_zones: the same, with their names, by id;
 - vanished_domain_names, vanished_apis, vanished_vpc_links, vanished_namespaces,
   vanished_discovery_services, vanished_certificates and the vanished ones of
-  CloudFront and of the log deliveries: the same, with what the account keeps of each
-  one;
+  CloudFront, of the log deliveries, of RDS and of Secrets Manager: the same, with what
+  the account keeps of each one;
 - broken: operations that always fail, with a message that carries the account ID,
   as some of AWS do.
 
@@ -132,8 +138,10 @@ TARGETS = {
     "domain-name": "", "api-id": "", "vpc-link-id": "", "certificate-arn": "",
     # Of CloudFront, whose ARNs are built apart too.
     "resource": "",
-    # Of RDS and of Secrets Manager.
-    "db-instance-identifier": "db:", "secret-id": "secret:",
+    # Of RDS and of Secrets Manager. The database comes first: its creation names its groups too.
+    "db-instance-identifier": "db:", "db-subnet-group-name": "subgrp:", "db-parameter-group-name": "pg:",
+    "option-group-name": "og:", "db-snapshot-identifier": "snapshot:", "subscription-name": "es:",
+    "secret-id": "secret:",
 }
 # The services and the operations that IAM knows by another name.
 IAM_NAMES = {
@@ -174,6 +182,9 @@ NOT_FOUND = {
     "distributions": "NoSuchDistribution", "vpc_origins": "EntityNotFound", "edge_functions": "NoSuchFunctionExists",
     "key_value_stores": "EntityNotFound", "origin_access_controls": "NoSuchOriginAccessControl",
     "response_headers_policies": "NoSuchResponseHeadersPolicy",
+    "databases": "DBInstanceNotFound", "database_snapshots": "DBSnapshotNotFound",
+    "database_subnet_groups": "DBSubnetGroupNotFoundFault", "database_parameter_groups": "DBParameterGroupNotFound",
+    "database_option_groups": "OptionGroupNotFoundFault", "event_subscriptions": "SubscriptionNotFound",
 }
 # How CloudFront and CloudWatch Logs refuse to delete what something else uses. The
 # others answer DeleteConflict.
@@ -181,7 +192,9 @@ IN_USE = {
     "vpc_origins": "CannotDeleteEntityWhileInUse", "edge_functions": "FunctionInUse",
     "key_value_stores": "CannotDeleteEntityWhileInUse", "origin_access_controls": "OriginAccessControlInUse",
     "response_headers_policies": "ResponseHeadersPolicyInUse", "delivery_sources": "ConflictException",
-    "delivery_destinations": "ConflictException",
+    "delivery_destinations": "ConflictException", "database_subnet_groups": "InvalidDBSubnetGroupStateFault",
+    "database_parameter_groups": "InvalidDBParameterGroupState",
+    "database_option_groups": "InvalidOptionGroupStateFault",
 }
 BUSY = {
     "domain_names": "TooManyRequestsException", "vpc_links": "TooManyRequestsException",
@@ -189,7 +202,9 @@ BUSY = {
     # What EC2 may answer about an address just after its NAT gateway is gone.
     "addresses": "InvalidNetworkInterfaceID.NotFound",
     # A change that has not reached every edge yet.
-    "distributions": "DistributionNotDisabled", **IN_USE,
+    "distributions": "DistributionNotDisabled",
+    # One that is still being created.
+    "database_snapshots": "InvalidDBSnapshotState", **IN_USE,
 }
 IAM_ACTIONS = {"ListBuckets": "ListAllMyBuckets", "ListObjectVersions": "ListBucketVersions"}
 BOUNDARY = "arn:aws:iam::123456789012:policy/tfbox-ci-test-boundary"
@@ -1024,7 +1039,16 @@ def revoke_security_group_rules():
         del account["security_group_rules"][rule]
 
 
+def used_by_a_database(name):
+    """A database holds what it uses until it is gone, and a snapshot holds its group of options."""
+    holders = [*account.get("databases", {}).values(), *account.get("database_snapshots", {}).values()]
+    return any(name in holder.get("uses", []) for holder in holders)
+
+
 def delete_security_group():
+    # Its network interface.
+    if used_by_a_database(target):
+        fail("DependencyViolation", f"resource {target} has a dependent object")
     if target in names("default_security_groups"):
         fail("CannotDelete", f'the specified group: "{target}" name: "default" cannot be deleted by a user')
     if any(target in endpoint.get("security_groups", []) for endpoint in holding("vpc_endpoints")):
@@ -1045,9 +1069,55 @@ def create_db_instance():
         account.setdefault("secrets", {})[f"rds!db-{len(names('secrets')) + 1}"] = {}
 
 
-def modify_db_instance():
-    if target not in names("databases"):
+def database_of_the_request():
+    """AWS changes nothing in one that is being created or deleted, and takes no new deletion of it."""
+    database = account.get("databases", {}).get(target)
+    if database is None:
         fail("DBInstanceNotFound", f"DBInstance {target} not found.")
+    if "status" in database:
+        fail("InvalidDBInstanceState", f"Instance {target} is {database['status']}.")
+    return database
+
+
+def modify_db_instance():
+    database_of_the_request()
+    if "no-deletion-protection" in options:
+        account["protected"] = [name for name in names("protected") if name != target]
+
+
+def delete_db_instance():
+    database = database_of_the_request()
+    if target in names("protected"):
+        fail("InvalidParameterCombination", "Cannot delete protected DB Instance, please disable deletion protection.")
+    if not {"skip-final-snapshot", "delete-automated-backups"} <= options.keys():
+        refusal = "the fake only knows how to delete one with no final snapshot and no automated backups"
+        fail("InvalidParameterCombination", refusal)
+    database["status"] = "deleting"
+
+
+def describe_db_instances():
+    databases = account.get("databases", {})
+    for name, database in list(databases.items()):
+        # What the listing before told as being created or deleted is over.
+        if database.pop("told", False) and database.pop("status") == "deleting":
+            del databases[name]
+    for database in databases.values():
+        if "status" in database:
+            database["told"] = True
+    return {
+        "DBInstances": [
+            {
+                "DBInstanceIdentifier": name,
+                "DBInstanceStatus": database.get("status", "available"),
+                "DeletionProtection": name in names("protected"),
+            }
+            for name, database in listing("databases").items()
+        ]
+    }
+
+
+def named(kind, key, id_key):
+    return {key: [{id_key: name} for name in listing(kind)]}
 
 
 def create_secret():
@@ -1108,7 +1178,7 @@ def list_secrets():
     prefix = options["filters"][0].removeprefix("Key=name,Values=")
     found = [
         name
-        for name in names("secrets") + names("fading_secrets")
+        for name in names("secrets") + names("fading_secrets") + names("vanished_secrets")
         if "include-planned-deletion" in options or not account.get("secrets", {}).get(name, {}).get("scheduled")
     ]
     return {"SecretList": [{"Name": name} for name in found if name.startswith(prefix)]}
@@ -1793,6 +1863,22 @@ OPERATIONS = {
     "secretsmanager delete-secret": delete_secret,
     "rds create-db-instance": create_db_instance,
     "rds modify-db-instance": modify_db_instance,
+    "rds describe-db-instances": describe_db_instances,
+    "rds delete-db-instance": delete_db_instance,
+    "rds describe-db-snapshots": lambda: named("database_snapshots", "DBSnapshots", "DBSnapshotIdentifier"),
+    "rds delete-db-snapshot": lambda: delete("database_snapshots", target),
+    "rds describe-db-subnet-groups": lambda: named("database_subnet_groups", "DBSubnetGroups", "DBSubnetGroupName"),
+    "rds delete-db-subnet-group": lambda: delete("database_subnet_groups", target, used_by_a_database(target)),
+    "rds describe-db-parameter-groups": lambda: named(
+        "database_parameter_groups", "DBParameterGroups", "DBParameterGroupName"
+    ),
+    "rds delete-db-parameter-group": lambda: delete("database_parameter_groups", target, used_by_a_database(target)),
+    "rds describe-option-groups": lambda: named("database_option_groups", "OptionGroupsList", "OptionGroupName"),
+    "rds delete-option-group": lambda: delete("database_option_groups", target, used_by_a_database(target)),
+    "rds describe-event-subscriptions": lambda: named(
+        "event_subscriptions", "EventSubscriptionsList", "CustSubscriptionId"
+    ),
+    "rds delete-event-subscription": lambda: delete("event_subscriptions", target),
     "secretsmanager create-secret": create_secret,
     "secretsmanager get-secret-value": get_secret_value,
     "sqs list-queues": queue_urls,
