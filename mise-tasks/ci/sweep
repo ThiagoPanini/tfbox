@@ -451,14 +451,18 @@ def repositories():
     return of_tests(repository["repositoryName"] for repository in found)
 
 
+def is_deleted(item):
+    """EC2 goes on listing a NAT gateway or an endpoint that is gone, as deleted."""
+    return item.get("State", "").lower() == "deleted"
+
+
 def network_parts(operation, key, id_key, option="filters", keep=lambda item: True):
-    """Each one by its Name tag and its ID, which alone would tell nobody what was left. EC2 goes on listing a
-    NAT gateway or an endpoint that is gone, as deleted."""
+    """Each one by its Name tag and its ID, which alone would tell nobody what was left."""
     found = aws("ec2", operation, **{option: f"Name=tag:Name,Values={PREFIX}*"}).get(key, [])
     return [
         f"{tag['Value']}/{item[id_key]}"
         for item in found
-        if item.get("State", "").lower() != "deleted" and keep(item)
+        if not is_deleted(item) and keep(item)
         for tag in item["Tags"]
         if tag["Key"] == "Name"
     ]
@@ -526,8 +530,8 @@ def ways_out_of_the_default_vpc():
         of_vpc = f"Name=vpc-id,Values={vpc['VpcId']}"
         nats = aws("ec2", "describe-nat-gateways", filter=of_vpc).get("NatGateways", [])
         endpoints = aws("ec2", "describe-vpc-endpoints", filters=of_vpc).get("VpcEndpoints", [])
-        found["NAT gateway"] += [nat for nat in nats if nat["State"].lower() != "deleted"]
-        found["VPC endpoint"] += [endpoint for endpoint in endpoints if endpoint["State"].lower() != "deleted"]
+        found["NAT gateway"] += [nat for nat in nats if not is_deleted(nat)]
+        found["VPC endpoint"] += [endpoint for endpoint in endpoints if not is_deleted(endpoint)]
         found["IPv6 range"] += [
             block
             for block in vpc.get("Ipv6CidrBlockAssociationSet", [])
