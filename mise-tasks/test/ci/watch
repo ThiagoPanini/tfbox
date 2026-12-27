@@ -67,6 +67,12 @@ new_run "run that failed" "failure 1 check / aws/alpha" "success 1 check / aws/b
 expect fails "FAIL in check / aws/alpha" ci/watch
 expect_absent "a line that is not about the failure"
 
+# GitHub at times does not give the log of a job: what went wrong is still told.
+rm "$FAKE_GITHUB"/log-*
+new_run "apply whose log does not come" "success 1 apply / aws/alpha" "failure 1 check / aws/beta" "success 1 apply / cleanup"
+expect fails "aws/alpha: GitHub did not give the log of its apply" ci/watch
+expect fails "FAIL in check / aws/beta" ci/watch
+
 # From here on, only the checks matter.
 export usage_checks=true usage_interval=0
 
