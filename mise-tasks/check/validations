@@ -52,13 +52,19 @@ def operands(condition):
     """What && and || join, at any depth: where each one starts and ends, and what takes it out."""
     found, groups = [], [[0, []]]
 
+    def split(start, end, joints, operator):
+        joints = [joint for joint in joints if joint[0] == operator and start <= joint.start() < end]
+        starts = [start, *(joint.end() for joint in joints)]
+        return [*zip(starts, [*(joint.start() for joint in joints), end])]
+
     def close(end):
         start, joints = groups[-1]
-        if joints:
-            starts = [start, *(joint.end() for joint in joints)]
-            ends = [*(joint.start() for joint in joints), end]
-            neutral = "true ||" if joints[0][0] == "&&" else "false &&"
-            found.extend((*limits, neutral) for limits in zip(starts, ends))
+        # && binds tighter than ||, so what it joins is inside of one of the sides of the ||.
+        sides = split(start, end, joints, "||")
+        parts = [split(*side, joints, "&&") for side in sides]
+        for joined, neutral in [(sides, "false &&"), *((found_parts, "true ||") for found_parts in parts)]:
+            if len(joined) > 1:
+                found.extend((*limits, neutral) for limits in joined)
 
     for token in TOKEN.finditer(condition):
         if token[0] in ("&&", "||"):

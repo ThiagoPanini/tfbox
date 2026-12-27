@@ -488,6 +488,10 @@ TF
 defect untested-condition validations 'variables.tf:5: no run of name needs this condition: length(var.name) >= 3 (rule 9)'
 sed -i 's/length(var.name) <= 76/length(var.name) >= 3 \&\& &/' "$copy/variables.tf"
 
+# Without parentheses, && still joins only what is beside it. The run of the long name needs the other side.
+defect untested-condition-beside-an-or validations 'variables.tf:5: no run of name needs this condition: length(var.name) >= 3 (rule 9)'
+sed -i 's/length(var.name) <= 76/var.name == "" || length(var.name) >= 3 \&\& &/' "$copy/variables.tf"
+
 # Without the guard, the validation breaks, but no run gives the null that needs it.
 defect untested-guard validations 'variables.tf:29: no run of tags needs this condition: owner == null (rule 9)'
 sed -i '/^variable "tags"/,/^}/ s/^  default .*/&\n\n  validation {\n    condition     = alltrue([for owner in values(var.tags) : owner == null || length(owner) <= 9])\n    error_message = "The tags must be short."\n  }/' "$copy/variables.tf"
