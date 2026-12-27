@@ -426,6 +426,23 @@ drop RegisterScalableTargets '"Null"' aws:ResourceTag/Name
 template_defect tag-of-any-target 'TagScalableTargetsOnCreation allows application-autoscaling:TagResource on' "$tagged"
 sed -i '/Sid: TagScalableTargetsOnCreation$/,/Resource:/s|scalable-target/.*|scalable-target/*|' "$copy"
 
+# Confinement by the name of the record: a zone has only an id in its ARN and takes
+# no condition by tag. ForAllValues also holds for a request without the key.
+template_defect records-changed-without-the-null 'ChangeTestRecords allows route53:ChangeResourceRecordSets on arn:aws:route53:::hostedzone/*'
+drop ChangeTestRecords '"Null"' route53:ChangeResourceRecordSetsNormalizedRecordNames
+
+# Without .test, a record of a real domain could be named like a test one.
+template_defect records-of-a-real-domain 'ChangeTestRecords allows route53:ChangeResourceRecordSets on arn:aws:route53:::hostedzone/*'
+sed -i 's|\*tfbox-test-\*\.test"$|*tfbox-test-*"|' "$copy"
+
+# One test name is enough for ForAnyValue: a batch could bring a real one along.
+template_defect records-along-with-a-test-one 'ChangeTestRecords allows route53:ChangeResourceRecordSets on arn:aws:route53:::hostedzone/*'
+sed -i 's|ForAllValues:StringLike:|ForAnyValue:StringLike:|' "$copy"
+
+# The other actions on a zone have no condition, and a change of records is not one.
+template_defect records-changed-with-no-condition 'ReadTagAndDeleteZones allows route53:ChangeResourceRecordSets on arn:aws:route53:::hostedzone/*'
+sed -i 's|route53:ChangeTagsForResource$|route53:ChangeResourceRecordSets|' "$copy"
+
 # --- run ---
 
 output=$work/output.txt

@@ -46,7 +46,10 @@ cat >"$FAKE_AWS" <<'JSON'
     "tfbox-test-7-a": {"attached": ["tfbox-test-7-a-read", "ReadOnlyAccess"], "inline": ["logs"]},
     "tfbox-ci-test-role": {"attached": ["tfbox-ci-test-policy"], "inline": []}
   },
-  "policies": {"tfbox-test-7-a-read": ["v3", "v1", "v2"], "tfbox-ci-test-policy": ["v1"]}
+  "policies": {"tfbox-test-7-a-read": ["v3", "v1", "v2"], "tfbox-ci-test-policy": ["v1"]},
+  "zones": {"Z1": {"name": "tfbox-test-7-a.test.", "records": {"tfbox-test-7-a.test. A": {"alias": "tfbox-test-7-a.example.com."}}}},
+  "query_logs": {"c1": "Z1"},
+  "log_groups_us_east_1": ["/aws/route53/tfbox-test-7-a.test"]
 }
 JSON
 expect passes "nothing left" "${sweep[@]}"
@@ -55,6 +58,7 @@ expect_absent "deleting scalable target*deleting scaling policy"
 expect_absent "deleting alarm*deleting scalable target"
 expect_absent "deleting service*deleting alarm"
 expect_absent "deleting load balancer*deleting service"
+expect_absent "deleting load balancer*deleting records of zone"
 for used in "target group" "server certificate" bucket; do
   expect_absent "deleting $used*deleting load balancer"
   expect_absent "deleting security group*deleting $used"
@@ -191,5 +195,112 @@ new_case "sweep outside the CI"
 echo '{"queues": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
 GITHUB_ACTIONS='' expect fails "only the CI" "${sweep[@]}"
 expect_account '{"queues": ["tfbox-test-7-a"]}'
+
+# Route 53 returns a wildcard as \052. The second zone is one that the first delegates to.
+new_case "test zones with records, a wildcard, a delegation and a query log"
+cat >"$FAKE_AWS" <<'JSON'
+{
+  "zones": {
+    "Z1": {"name": "tfbox-test-7-a.test.", "records": {
+      "tfbox-test-7-a.test. A": {"alias": "s3-website.ca-central-1.amazonaws.com."},
+      "tfbox-test-7-a.test. MX": ["10 mail.tfbox-test-7-a.test."],
+      "\\052.tfbox-test-7-a.test. A": ["192.0.2.1"],
+      "tfbox-test-7-a-sub.tfbox-test-7-a.test. NS": ["ns-1.awsdns-00.com."]
+    }},
+    "Z2": {"name": "tfbox-test-7-a-sub.tfbox-test-7-a.test.", "records": {
+      "www.tfbox-test-7-a-sub.tfbox-test-7-a.test. A": ["192.0.2.2"]
+    }}
+  },
+  "query_logs": {"c1": "Z1"},
+  "log_groups_us_east_1": ["/aws/route53/tfbox-test-7-a.test"]
+}
+JSON
+expect passes "nothing left" "${sweep[@]}"
+# A record may delegate to another zone of the tests: the records of all of them go first.
+expect_absent "deleting zone*deleting records of zone"
+expect_absent "deleting query log group*deleting zone"
+expect_account '{}'
+
+# A zone is from the tests when its name starts with the prefix and ends in .test. Each
+# real one here fails a half of that, or both, and the fake does not let it be read.
+new_case "zones that are not from the tests"
+cat >"$FAKE_AWS" <<'JSON'
+{
+  "zones": {
+    "Z1": {"name": "tfbox-test-7-a.test.", "records": {"www.tfbox-test-7-a.test. A": ["192.0.2.1"]}},
+    "ZSHOP": {"name": "shop.example.com.", "records": {"www.shop.example.com. A": ["192.0.2.2"]}},
+    "ZEMPTY": {"name": "tfbox-test-shop.test.example.com."},
+    "ZBILLING": {"name": "billing.test.", "records": {"www.billing.test. A": ["192.0.2.3"]}}
+  },
+  "query_logs": {"c1": "ZSHOP"},
+  "log_groups_us_east_1": ["/aws/route53/shop.example.com", "/aws/route53/tfbox-test-shop.test.example.com"],
+  "off_limits": ["ZSHOP", "ZEMPTY", "ZBILLING"]
+}
+JSON
+expect passes "nothing left" "${sweep[@]}"
+# The log is public.
+for secret in example shop billing ZSHOP ZEMPTY ZBILLING; do
+  expect_absent "$secret"
+done
+expect_account '{"log_groups_us_east_1": ["/aws/route53/shop.example.com", "/aws/route53/tfbox-test-shop.test.example.com"], "off_limits": ["ZSHOP", "ZEMPTY", "ZBILLING"], "query_logs": {"c1": "ZSHOP"}, "zones": {"ZBILLING": {"name": "billing.test.", "records": {"www.billing.test. A": ["192.0.2.3"]}}, "ZEMPTY": {"name": "tfbox-test-shop.test.example.com."}, "ZSHOP": {"name": "shop.example.com.", "records": {"www.shop.example.com. A": ["192.0.2.2"]}}}}'
+
+new_case "zone that AWS goes on listing and no longer finds"
+echo '{"vanished_zones": {"Z1": "tfbox-test-7-a.test."}}' >"$FAKE_AWS"
+expect passes "nothing left with the prefix tfbox-test-, except zones that are gone and AWS still lists: 1" "${sweep_once[@]}"
+expect_account '{"vanished_zones": {"Z1": "tfbox-test-7-a.test."}}'
+
+new_case "zone that is still taking an earlier change when its records are deleted"
+echo '{"zones": {"Z1": {"name": "tfbox-test-7-a.test.", "records": {"www.tfbox-test-7-a.test. A": ["192.0.2.1"]}}}, "busy": ["Z1"]}' >"$FAKE_AWS"
+expect passes "AWS only let go of zone tfbox-test-7-a.test/Z1 after " "${sweep[@]}"
+expect_account '{}'
+
+new_case "record whose deletion is refused"
+cat >"$FAKE_AWS" <<'JSON'
+{
+  "zones": {
+    "Z1": {"name": "tfbox-test-7-a.test.", "records": {"www.tfbox-test-7-a.test. A": ["192.0.2.1"]}},
+    "ZSHOP": {"name": "shop.example.com.", "records": {"www.shop.example.com. A": ["192.0.2.2"]}}
+  },
+  "protected": ["www.tfbox-test-7-a.test. A"],
+  "off_limits": ["ZSHOP"]
+}
+JSON
+expect fails "\
+cannot delete records of zone tfbox-test-7-a.test/Z1: An error occurred (InvalidChangeBatch) when calling the ChangeResourceRecordSets operation: cannot delete the record www.tfbox-test-7-a.test. A
+cannot delete zone tfbox-test-7-a.test/Z1: An error occurred (HostedZoneNotEmpty) when calling the DeleteHostedZone operation: " "${sweep_once[@]}"
+expect_absent shop
+expect_absent ZSHOP
+
+new_case "refused deletion of a zone"
+echo '{"zones": {"Z1": {"name": "tfbox-test-7-a.test."}}, "broken": ["delete-hosted-zone"]}' >"$FAKE_AWS"
+expect fails "cannot delete zone tfbox-test-7-a.test/Z1: $broken DeleteHostedZone operation: the service failed in the account <account>" "${sweep_once[@]}"
+# Its records are gone: only the deletion that AWS refused is told.
+expect_absent "cannot delete records"
+expect_absent 123456789012
+
+# Route 53 takes up to 1000 values in a request, where an alias counts as one, and up
+# to 32,000 characters of them.
+new_case "zone with more values than Route 53 takes in a request"
+many=$(seq --format='"10.0.0.%g"' --separator=, 400)
+fewer=$(seq --format='"10.0.1.%g"' --separator=, 200)
+cat >"$FAKE_AWS" <<JSON
+{"zones": {"Z1": {"name": "tfbox-test-7-a.test.", "records": {
+  "a.tfbox-test-7-a.test. A": [$many], "b.tfbox-test-7-a.test. A": [$many], "c.tfbox-test-7-a.test. A": [$fewer],
+  "d.tfbox-test-7-a.test. A": {"alias": "s3-website.ca-central-1.amazonaws.com."}
+}}}}
+JSON
+expect passes "nothing left" "${sweep_once[@]}"
+expect_account '{}'
+
+new_case "zone with longer values than Route 53 takes in a request"
+long=$(printf '%04000d' 0)
+text="\"$long\", \"$long\", \"$long\", \"$long\""
+cat >"$FAKE_AWS" <<JSON
+{"zones": {"Z1": {"name": "tfbox-test-7-a.test.", "records": {
+  "a.tfbox-test-7-a.test. TXT": [$text], "b.tfbox-test-7-a.test. TXT": [$text], "c.tfbox-test-7-a.test. TXT": [$text]
+}}}}
+JSON
+expect passes "nothing left" "${sweep_once[@]}"
+expect_account '{}'
 
 exit "$status"
