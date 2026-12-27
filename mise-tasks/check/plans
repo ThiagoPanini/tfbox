@@ -11,6 +11,7 @@ and the provider only talks to this script.
 tests/plans.py defines CASES, {name: case(...)}, where each case is a call of the module,
 and may define answer(operation, request, resources), which plays the service that the
 provider asks while it plans. It gets what the state of all cases has of each resource.
+It returns the answer as a dictionary, or, for EC2, as the text of its XML.
 
 The word CASE, anywhere in a case, stands for its name.
 """
@@ -25,6 +26,7 @@ import tempfile
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qsl
 
 ROOT = """
 terraform {
@@ -94,13 +96,22 @@ def resources_of(name, state):
 def service(answer, resources):
     class Handler(BaseHTTPRequestHandler):
         def do_POST(self):
-            request = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
-            operation = self.headers.get("X-Amz-Target", "?").rpartition(".")[2]
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            kind = self.headers.get("Content-Type", "application/x-amz-json-1.0")
+            # EC2 takes a form and answers in XML. The other services speak JSON.
+            is_form = kind.startswith("application/x-www-form-urlencoded")
+            request = dict(parse_qsl(body.decode())) if is_form else json.loads(body or b"{}")
+            operation = request.get("Action", "?") if is_form else self.headers.get("X-Amz-Target", "?").rpartition(".")[2]
             found = answer(operation, request, resources)
-            body = found or {"__type": "ValidationException", "message": f"tests/plans.py does not answer {operation}"}
-            data = json.dumps(body).encode()
+            missing = f"tests/plans.py does not answer {operation}"
+            if is_form:
+                kind = "text/xml"
+                error = f"<Response><Errors><Error><Code>Unanswered</Code><Message>{missing}</Message></Error></Errors></Response>"
+                data = (found or error).encode()
+            else:
+                data = json.dumps(found or {"__type": "ValidationException", "message": missing}).encode()
             self.send_response(200 if found else 400)
-            self.send_header("Content-Type", self.headers.get("Content-Type", "application/x-amz-json-1.0"))
+            self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)

@@ -245,4 +245,167 @@ change_only_if StringEqualsIfExists 'acm:CertificateKeyPairOrigin: CUSTOMER_PROV
 expect passes "" "${delete_group[@]}"
 expect_account '{}'
 
+# The networks, with the real template. The fake resolves its parameters to a default
+# VPC, vpc-0dd, with the subnets subnet-0d1 and subnet-0d2.
+of_the_tests='"tags": {"Name": "tfbox-test-7-a"}'
+network="{\"vpcs\": {\"vpc-0a\": {$of_the_tests}, \"vpc-0e\": {}}, \"subnets\": {\"subnet-0a\": {$of_the_tests, \"vpc\": \"vpc-0a\"}}}"
+new_network_case() {
+  new_case "$1"
+  unset FAKE_AWS_TEMPLATE
+  echo "${2:-$network}" >"$FAKE_AWS"
+}
+
+# Services only go to the subnets of the default VPC, which has no way out, as their
+# ID or as their ARN.
+in_subnets='awsvpcConfiguration={subnets=[SUBNETS],securityGroups=[sg-1],assignPublicIp=DISABLED}'
+create_service=(ci/session aws ecs create-service --cluster tfbox-test-7-a --service-name tfbox-test-7-a)
+update_service=(ci/session aws ecs update-service --cluster tfbox-test-7-a --service tfbox-test-7-a)
+subnet_arn=arn:aws:ec2:ca-central-1:123456789012:subnet
+
+new_network_case "service in the subnets of the default VPC"
+for subnets in subnet-0d1,subnet-0d2 "$subnet_arn/subnet-0d1"; do
+  expect passes "" "${create_service[@]}" --network-configuration "${in_subnets/SUBNETS/$subnets}"
+done
+expect passes "" "${update_service[@]}" --network-configuration "${in_subnets/SUBNETS/subnet-0d2}"
+# A change that leaves the network alone names no subnet.
+expect passes "" "${update_service[@]}" --desired-count 0
+
+new_network_case "service in a network of the tests"
+for subnets in subnet-0a subnet-0d1,subnet-0a "$subnet_arn/subnet-0a"; do
+  expect fails "$denied CreateService" "${create_service[@]}" --network-configuration "${in_subnets/SUBNETS/$subnets}"
+  expect fails "$denied UpdateService" "${update_service[@]}" --network-configuration "${in_subnets/SUBNETS/$subnets}"
+done
+expect fails "$denied CreateService" "${create_service[@]}"
+public=${in_subnets/SUBNETS/subnet-0d1}
+expect fails "$denied CreateService" "${create_service[@]}" --network-configuration "${public/DISABLED/ENABLED}"
+expect fails "$denied CreateTaskSet" ci/session aws ecs create-task-set --cluster tfbox-test-7-a --service tfbox-test-7-a
+expect_account "$network"
+
+# A function holds its subnets long after it is gone, and only the default VPC, which
+# nothing deletes, takes one.
+create_function=(ci/session aws lambda create-function --function-name tfbox-test-7-a)
+new_network_case "function in the default VPC or in none"
+expect passes "" "${create_function[@]}"
+expect passes "" "${create_function[@]}" --vpc-config SubnetIds=subnet-0d1,subnet-0d2,SecurityGroupIds=sg-1
+
+new_network_case "function in a network of the tests"
+for subnets in subnet-0a subnet-0d1,subnet-0a; do
+  expect fails "$denied CreateFunction" "${create_function[@]}" --vpc-config "SubnetIds=$subnets,SecurityGroupIds=sg-1"
+  expect fails "$denied UpdateFunctionConfiguration" ci/session aws lambda update-function-configuration \
+    --function-name tfbox-test-7-a --vpc-config "SubnetIds=$subnets,SecurityGroupIds=sg-1"
+done
+expect_account "$network"
+
+# A network is born with the name of the tests, and is only built on one that has it.
+# AWS does not tell the tags of the request when it checks what a creation builds on.
+named='Tags=[{Key=Name,Value=tfbox-test-7-a}]'
+create_vpc=(ci/session aws ec2 create-vpc --cidr-block 10.0.0.0/16)
+create_subnet=(ci/session aws ec2 create-subnet --cidr-block 10.0.0.0/24 --tag-specifications "ResourceType=subnet,$named" --vpc-id)
+
+new_network_case "network created with the tag of the tests" '{}'
+expect passes '"VpcId": "vpc-1"' "${create_vpc[@]}" --tag-specifications "ResourceType=vpc,$named"
+expect passes '"SubnetId": "subnet-1"' "${create_subnet[@]}" vpc-1
+expect_account "{\"subnets\": {\"subnet-1\": {$of_the_tests, \"vpc\": \"vpc-1\"}}, \"vpcs\": {\"vpc-1\": {$of_the_tests}}}"
+
+new_network_case "network created without the tag of the tests, or on one without it"
+expect fails "$denied CreateVpc" "${create_vpc[@]}"
+expect fails "$denied CreateSubnet" "${create_subnet[@]}" vpc-0e
+expect_account "$network"
+
+# The tag does not open the default VPC, to a subnet or to anything else built on it.
+tagged_default="{\"vpcs\": {\"vpc-0dd\": {$of_the_tests}}}"
+new_network_case "subnet in the default VPC, even with the tag of the tests" "$tagged_default"
+expect fails "$denied CreateSubnet" "${create_subnet[@]}" vpc-0dd
+expect_account "$tagged_default"
+
+# The tag does not open the default VPC: the denial goes by the VPC of what is there.
+routes="{\"route_tables\": {\"rtb-0a\": {$of_the_tests, \"vpc\": \"vpc-0a\"}, \"rtb-0d\": {$of_the_tests, \"vpc\": \"vpc-0dd\"}}}"
+create_route=(ci/session aws ec2 create-route --destination-cidr-block 0.0.0.0/0 --gateway-id igw-1 --route-table-id)
+
+new_network_case "route in a network of the tests, and in the default VPC" "$routes"
+expect passes "" "${create_route[@]}" rtb-0a
+expect fails "$denied CreateRoute" "${create_route[@]}" rtb-0d
+
+new_network_case "route replaced in a network of the tests, and in the default VPC" "$routes"
+replace_route=(ci/session aws ec2 replace-route --destination-cidr-block 0.0.0.0/0 --gateway-id igw-1 --route-table-id)
+expect passes "" "${replace_route[@]}" rtb-0a
+expect fails "$denied ReplaceRoute" "${replace_route[@]}" rtb-0d
+
+# A route table, an endpoint and a NAT gateway are built on a network of the tests, and
+# never on the default VPC, even if it and what is in it have the tag.
+building="{\"vpcs\": {\"vpc-0a\": {$of_the_tests}, \"vpc-0dd\": {$of_the_tests}}, \"subnets\": {\"subnet-0a\": {$of_the_tests, \"vpc\": \"vpc-0a\"}, \"subnet-0d1\": {$of_the_tests, \"vpc\": \"vpc-0dd\"}}, \"addresses\": {\"eipalloc-1\": {$of_the_tests}}}"
+create_route_table=(ci/session aws ec2 create-route-table --tag-specifications "ResourceType=route-table,$named" --vpc-id)
+create_endpoint=(ci/session aws ec2 create-vpc-endpoint --service-name com.amazonaws.ca-central-1.s3
+  --tag-specifications "ResourceType=vpc-endpoint,$named" --vpc-id)
+create_nat=(ci/session aws ec2 create-nat-gateway --allocation-id eipalloc-1
+  --tag-specifications "ResourceType=natgateway,$named" --subnet-id)
+
+new_network_case "route table, endpoint and NAT gateway in a network of the tests" "$building"
+expect passes "" "${create_route_table[@]}" vpc-0a
+expect passes "" "${create_endpoint[@]}" vpc-0a
+expect passes "" "${create_nat[@]}" subnet-0a
+
+new_network_case "route table, endpoint and NAT gateway in the default VPC" "$building"
+expect fails "$denied CreateRouteTable" "${create_route_table[@]}" vpc-0dd
+expect fails "$denied CreateVpcEndpoint" "${create_endpoint[@]}" vpc-0dd
+expect fails "$denied CreateNatGateway" "${create_nat[@]}" subnet-0d1
+expect_account "$building"
+
+# The template of the role, where the statement of a Sid reaches nothing.
+without_statement() {
+  export FAKE_AWS_TEMPLATE=$repo/test-role.yaml
+  sed "/Sid: $1\$/,/Resource:/s|^\( *\)Resource:.*|\1Resource: nothing|" \
+    "$root/infra/test-role/template.yaml" >"$FAKE_AWS_TEMPLATE"
+}
+
+# Two denials refuse a NAT gateway there, and each one does it alone.
+for denial in DenyNewRoutesInTheDefaultVpc DenyBuildingOnTheDefaultVpc; do
+  new_network_case "NAT gateway in the default VPC, without $denial" "$building"
+  without_statement "$denial"
+  expect fails "$denied CreateNatGateway" "${create_nat[@]}" subnet-0d1
+  expect passes "" "${create_nat[@]}" subnet-0a
+done
+
+# An endpoint of the tests takes no subnet of the default VPC.
+endpoint="{\"subnets\": {\"subnet-0a\": {$of_the_tests, \"vpc\": \"vpc-0a\"}, \"subnet-0d1\": {$of_the_tests, \"vpc\": \"vpc-0dd\"}}, \"vpc_endpoints\": {\"vpce-1\": {$of_the_tests, \"vpc\": \"vpc-0a\"}}}"
+modify_endpoint=(ci/session aws ec2 modify-vpc-endpoint --vpc-endpoint-id vpce-1 --add-subnet-ids)
+
+new_network_case "endpoint moved to a subnet of the tests, and of the default VPC" "$endpoint"
+expect passes "" "${modify_endpoint[@]}" subnet-0a
+expect fails "$denied ModifyVpcEndpoint" "${modify_endpoint[@]}" subnet-0d1
+expect_account "$endpoint"
+
+# No statement lets the role put an address on an interface, and the denial holds when
+# one does.
+addresses="{\"addresses\": {\"eipalloc-1\": {$of_the_tests}}, \"network_interfaces\": {\"eni-1\": {$of_the_tests, \"vpc\": \"vpc-0a\"}}}"
+new_network_case "address put on an interface, even if a statement allows it" "$addresses"
+export FAKE_AWS_TEMPLATE=$repo/test-role.yaml
+sed 's/^\( *\)- ec2:AssociateRouteTable$/&\n\1- ec2:AssociateAddress/' \
+  "$root/infra/test-role/template.yaml" >"$FAKE_AWS_TEMPLATE"
+expect fails "$denied AssociateAddress" \
+  ci/session aws ec2 associate-address --allocation-id eipalloc-1 --network-interface-id eni-1
+expect_account "$addresses"
+
+# What a function leaves in the default VPC has no tag.
+interfaces='{"network_interfaces": {"eni-d": {"vpc": "vpc-0dd"}, "eni-e": {"vpc": "vpc-0e"}}}'
+delete_interface=(ci/session aws ec2 delete-network-interface --network-interface-id)
+
+new_network_case "interface deleted in the default VPC, and in another" "$interfaces"
+expect passes "" "${delete_interface[@]}" eni-d
+expect fails "$denied DeleteNetworkInterface" "${delete_interface[@]}" eni-e
+expect_account '{"network_interfaces": {"eni-e": {"vpc": "vpc-0e"}}}'
+
+# A VPC is born with a group that has no tag.
+groups='{"security_groups": {"sg-a": {}, "sg-d": {}, "sg-s": {"Name": "shop"}}, "security_group_vpcs": {"sg-a": "vpc-0a", "sg-d": "vpc-0dd", "sg-s": "vpc-0e"}}'
+name_group=(ci/session aws ec2 create-tags --tags 'Key=Name,Value=tfbox-test-7-a' --resources)
+
+new_network_case "group without a name, in a VPC that is not the default one" "$groups"
+expect passes "" "${name_group[@]}" sg-a
+expect passes "" ci/session aws ec2 delete-security-group --group-id sg-a
+
+new_network_case "group of the default VPC, or one with a name" "$groups"
+expect fails "$denied CreateTags" "${name_group[@]}" sg-d
+expect fails "$denied CreateTags" "${name_group[@]}" sg-s
+expect_account "$groups"
+
 exit "$status"
