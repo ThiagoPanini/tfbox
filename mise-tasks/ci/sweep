@@ -1,23 +1,33 @@
 #!/usr/bin/env python3
-# MISE description="Delete everything the real applies left in the test region"
+# MISE description="Delete everything the real applies left behind"
 # MISE hide=true
 """Deletes every resource whose name starts with the prefix reserved for tests.
 
 The name of a security group is its Name tag. A service goes by its cluster: every
-one in a cluster of the tests is from them too, and so is what scales it.
+one in a cluster of the tests is from them too, and so is what scales it. A zone of
+Route 53 is from them when its name also ends in .test, a domain reserved for tests.
+Of any other zone, which may be of a real domain, nothing is read or changed, and
+neither its name nor its ID gets to the log, which is public.
 
 It lists and deletes until the listings come back empty: AWS refuses to delete a
 resource that is still being created, and takes a while to delete some of them.
 What is left when the time is up makes it fail.
 
-For a queue, a load balancer, a target group, a server certificate and a bucket, it
-is enough that AWS accepts the deletion, which cannot be undone. The listings may be
-behind: SQS may go on listing a queue for a minute.
+For a queue, a load balancer, a target group, a server certificate, a bucket and the
+records of a zone, it is enough that AWS accepts the deletion, which cannot be undone.
+The listings may be behind: SQS may go on listing a queue for a minute.
 
-A scaling policy or target, a load balancer, a server certificate or a bucket that
-AWS no longer finds counts as deleted, even if it is still listed. A policy goes away
-with its target. Both go before the service, because AWS does not say whether it removes
-the target of a deleted one.
+A scaling policy or target, a load balancer, a server certificate, a bucket or a zone
+that AWS no longer finds counts as deleted, even if it is still listed. A policy goes
+away with its target. Both go before the service, because AWS does not say whether it
+removes the target of a deleted one.
+
+A zone loses its query log and its records, but the NS and the SOA of its root, before
+it is deleted: AWS refuses to delete one that has other records. The records of every
+zone go before the first zone, because one of them may delegate to another zone of the
+tests. Route 53 takes up to a minute to apply these changes, which is not waited for.
+Then go the log groups of the queries, in us-east-1, the only region where Route 53
+writes them.
 
 A load balancer takes its listeners and rules with it. Its deletion protection is
 turned off first. The network interfaces that it leaves hold its security groups for 18
@@ -64,6 +74,9 @@ from concurrent.futures import ThreadPoolExecutor
 from itertools import batched
 
 PREFIX = "tfbox-test-"
+# The log group of the queries of a zone is this and its name. Route 53 only writes in one region.
+QUERY_LOG_PREFIX = "/aws/route53/"
+QUERY_LOG_REGION = "us-east-1"
 
 
 class AwsError(Exception):
@@ -191,6 +204,53 @@ def delete_service(arn):
     cluster, service = name_of(arn).split("/")
     # Forced, or ECS refuses to delete one that wants tasks.
     aws("ecs", "delete-service", cluster=cluster, service=service, force=[])
+
+
+def of_a_test_zone(name):
+    """Whether the name is of a zone of the tests. Any other zone may be of a real domain."""
+    return name.startswith(PREFIX) and name.endswith(".test")
+
+
+def zones():
+    """Each one by its name and its ID. The listing has the real ones too, of which nothing is kept."""
+    found = aws("route53", "list-hosted-zones").get("HostedZones", [])
+    named = [(zone["Name"].removesuffix("."), zone["Id"].rpartition("/")[2]) for zone in found]
+    return [f"{name}/{identifier}" for name, identifier in named if of_a_test_zone(name)]
+
+
+def batches_of(records):
+    """Route 53 takes up to 1000 values and 32,000 characters of them in a request. An alias counts as one value."""
+    batch, count, characters = [], 0, 0
+    for record in records:
+        values = [value["Value"] for value in record.get("ResourceRecords", [])]
+        more, longer = len(values) or 1, sum(map(len, values))
+        if batch and (count + more > 1000 or characters + longer > 32000):
+            yield batch
+            batch, count, characters = [], 0, 0
+        batch.append(record)
+        count, characters = count + more, characters + longer
+    if batch:
+        yield batch
+
+
+def empty_zone(identifier):
+    """Turns off its query log and deletes its records, but the NS and the SOA of its root, which go with it."""
+    name, _, zone = identifier.partition("/")
+    for config in aws("route53", "list-query-logging-configs", hosted_zone_id=zone).get("QueryLoggingConfigs", []):
+        aws("route53", "delete-query-logging-config", id=config["Id"])
+    found = aws("route53", "list-resource-record-sets", hosted_zone_id=zone).get("ResourceRecordSets", [])
+    records = [record for record in found if record["Name"] != f"{name}." or record["Type"] not in ("NS", "SOA")]
+    for batch in batches_of(records):
+        # Each record as it was listed, or Route 53 does not find it. A batch may not fit in an argument.
+        changes = json.dumps({"Changes": [{"Action": "DELETE", "ResourceRecordSet": record} for record in batch]})
+        aws("route53", "change-resource-record-sets", changes, hosted_zone_id=zone, change_batch="file:///dev/stdin")
+
+
+def query_log_groups():
+    prefix = QUERY_LOG_PREFIX + PREFIX
+    found = aws("logs", "describe-log-groups", region=QUERY_LOG_REGION, log_group_name_prefix=prefix)
+    names = [group["logGroupName"] for group in found.get("logGroups", [])]
+    return [name for name in names if of_a_test_zone(name.removeprefix(QUERY_LOG_PREFIX))]
 
 
 def load_balancers():
@@ -343,8 +403,8 @@ def delete_policy(arn):
     aws("iam", "delete-policy", policy_arn=arn)
 
 
-# What refers to a resource, or writes to it, comes before it. The functions and
-# the services are listed apart.
+# What refers to a resource, or writes to it, comes before it. The functions, the
+# services and the records of the zones are listed apart.
 KINDS = {
     "event rule": (rules, delete_rule),
     "function": (None, lambda name: aws("lambda", "delete-function", function_name=name)),
@@ -353,6 +413,15 @@ KINDS = {
     "scalable target": (scalable_targets, lambda service: change_scaling("deregister-scalable-target", service)),
     "alarm": (alarms, lambda name: aws("cloudwatch", "delete-alarms", alarm_names=name)),
     "service": (None, delete_service),
+    # The records point to load balancers and buckets. The ones of every zone go before
+    # the first zone: a record may delegate to another zone of the tests.
+    "records of zone": (None, empty_zone),
+    "zone": (zones, lambda identifier: aws("route53", "delete-hosted-zone", id=identifier.partition("/")[2])),
+    # Its zone no longer writes to it.
+    "query log group": (
+        query_log_groups,
+        lambda name: aws("logs", "delete-log-group", region=QUERY_LOG_REGION, log_group_name=name),
+    ),
     "load balancer": (load_balancers, delete_load_balancer),
     "target group": (target_groups, lambda arn: aws("elbv2", "delete-target-group", target_group_arn=arn)),
     "server certificate": (
@@ -376,8 +445,8 @@ KINDS = {
 
 
 # AWS may go on listing one of these for a moment. That it accepted the deletion is
-# enough, because it cannot be undone.
-GONE_ONCE_ACCEPTED = {"queue", "load balancer", "target group", "server certificate", "bucket"}
+# enough, because it cannot be undone. The records of a zone are listed as the zone is.
+GONE_ONCE_ACCEPTED = {"queue", "load balancer", "target group", "server certificate", "bucket", "records of zone"}
 
 # What AWS answers about one that it still lists and no longer finds.
 NOT_FOUND = {
@@ -386,6 +455,8 @@ NOT_FOUND = {
     "load balancer": "LoadBalancerNotFound",
     "server certificate": "NoSuchEntity",
     "bucket": "NoSuchBucket",
+    "records of zone": "NoSuchHostedZone",
+    "zone": "NoSuchHostedZone",
 }
 
 
@@ -396,6 +467,7 @@ def survey():
         listings = {kind: pool.submit(list_kind) for kind, (list_kind, _) in KINDS.items() if list_kind}
         services = pool.map(services_of, listings["cluster"].result())
         found = {kind: listing.result() for kind, listing in listings.items()}
+        found["records of zone"] = found["zone"]
         found["service"] = [service for of_cluster in services for service in of_cluster]
         found["function"] = of_tests(functions.result())
         strangers = len(functions.result()) - len(found["function"])
@@ -467,6 +539,7 @@ still_listed = {
     "load balancers, target groups, server certificates and buckets that are gone and AWS still lists": listed(
         "load balancer", "target group", "server certificate", "bucket"
     ),
+    "zones that are gone and AWS still lists": listed("zone"),
     "clusters that ECS still lists as inactive": len(inactive_clusters),
 }
 exceptions = "".join(f", except {what}: {count}" for what, count in still_listed.items() if count)
