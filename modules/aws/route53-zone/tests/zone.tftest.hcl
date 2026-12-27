@@ -135,6 +135,18 @@ run "takes_the_name_servers_of_a_delegation_set" {
   }
 }
 
+# The form that the API of Route 53 returns. The provider reads the ID back without the prefix, and
+# every plan would then ask to create the zone again.
+run "rejects_a_delegation_set_id_with_its_prefix" {
+  command = plan
+
+  variables {
+    delegation_set_id = "/delegationset/N1PA6795SAM86S"
+  }
+
+  expect_failures = [var.delegation_set_id]
+}
+
 # Left out of the real apply: it only acts when Terraform deletes the zone, and the CI never runs
 # terraform destroy, so a deletion by Terraform is not proven there (ADR-0001).
 run "deletes_a_zone_with_records_when_asked_to" {

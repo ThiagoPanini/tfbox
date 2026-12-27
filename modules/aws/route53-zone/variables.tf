@@ -195,6 +195,13 @@ variable "delegation_set_id" {
   description = "ID of a reusable delegation set of yours, without the `/delegationset/` prefix, such as the `id` of an `aws_route53_delegation_set`, or null for name servers that AWS picks. The zone takes the four name servers of the set, so that a zone created again in it keeps them. It can only be chosen when the zone is created: changing it would create another zone, which Terraform refuses. A zone and the zone of one of its subdomains cannot use the same delegation set."
   type        = string
   default     = null
+
+  # The provider reads the ID back without the prefix, and every later plan would ask to create the
+  # zone again.
+  validation {
+    condition     = var.delegation_set_id == null ? true : !startswith(var.delegation_set_id, "/delegationset/")
+    error_message = "delegation_set_id must be the ID of the delegation set alone, such as \"N1PA6795SAM86S\": leave out the /delegationset/ prefix."
+  }
 }
 
 variable "force_destroy" {
