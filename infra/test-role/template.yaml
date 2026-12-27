@@ -548,6 +548,13 @@ Resources:
   # The denials of the first also apply to it.
   TestRoleApiPolicy:
     Type: AWS::IAM::ManagedPolicy
+    # cfn-lint does not know apigateway:TagResource, which API Gateway asks for when it
+    # creates what has tags.
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+            - W3037
     Properties:
       ManagedPolicyName: tfbox-ci-test-api-policy
       PolicyDocument:
