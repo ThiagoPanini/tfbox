@@ -19,18 +19,33 @@ output "execution_arn" {
 }
 
 output "url" {
-  description = "Address that AWS gives the API, which answers nothing when `execute_api_endpoint` is false. It depends on no route and on no function, so a function may receive it in its environment."
+  description = "Address of the API: the one of `domain`, followed by its `path`, or, without `domain`, the one that AWS gives the API, which answers nothing when `execute_api_endpoint` is false. It depends on no route and on no function, so a function may receive it in its environment."
   value       = module.api.url
 }
 
 output "host" {
-  description = "Host of `url`, without `https://`, for the origin of a content delivery network."
+  description = "Host of `url`, without `https://` or path, for the origin of a content delivery network. The network must not pass on the `Host` header of its callers, or API Gateway does not know the request."
   value       = module.api.host
 }
 
 output "stage_name" {
-  description = "Name of the stage, which a mapping of a domain written outside of the module asks for."
+  description = "Name of the stage, which a mapping of a domain written outside of the module asks for. Turning the access logs on or off recreates the stage: remove such a mapping before."
   value       = module.api.stage_name
+}
+
+output "domain_name" {
+  description = "Domain of `domain`, or null without one. A domain that the module creates is only known once it exists, so another API may take it in its `domain.name`, in the same `apply`, to share it on another path."
+  value       = module.api.domain_name
+}
+
+output "dns_name" {
+  description = "Name that the alias record of the domain points at, with `zone_id`, or null when the module creates no domain. A `dualstack` API takes an `AAAA` record besides the `A` one."
+  value       = module.api.dns_name
+}
+
+output "zone_id" {
+  description = "Zone of `dns_name`, for the alias record of the domain, or null when the module creates no domain. It is a zone of API Gateway, and not the one the record goes in."
+  value       = module.api.zone_id
 }
 
 output "vpc_link_id" {

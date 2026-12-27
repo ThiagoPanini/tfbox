@@ -139,7 +139,8 @@ run "logs_every_request_for_30_days_by_default" {
   }
 }
 
-# Not in the real apply: the test role creates no KMS key, and reaches none of the account.
+# Not in the real apply, as a boundary of security: the test role creates no KMS key, and reaches none
+# of the account.
 run "keeps_the_logs_as_asked" {
   command = plan
 

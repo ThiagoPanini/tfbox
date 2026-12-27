@@ -229,6 +229,45 @@
  * address has no stage in it. For another environment, call the module again with another
  * `name`: the log groups are named after the API, so two with the same name would collide.
  *
+ * The API may answer at a domain of yours, whole or on a path of it, which `domain` names. With
+ * `domain.certificate`, the module creates the domain, and without it, it maps the API to one
+ * that exists, such as the one of another API of this module, with `domain = { name =
+ * module.shop.domain_name, path = "reports" }`. Behind a domain, the address of AWS is closed,
+ * and `url` and `host` are those of the domain. To create the domain, whoever applies also needs
+ * `apigateway:AddCertificateToDomain`.
+ *
+ * The module writes no DNS record. The alias to a domain that it creates takes the `dns_name` and
+ * `zone_id` outputs, and a `dualstack` API takes an `AAAA` record besides the `A` one:
+ *
+ * ```hcl
+ * module "api" {
+ *   source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/api-gateway/vX.Y.Z"
+ *
+ *   name         = "shop"
+ *   integrations = { orders = { lambda = module.orders } }
+ *   routes       = { "GET /orders" = { integration = "orders", authorization = "iam" } }
+ *
+ *   # A certificate of ACM in the region of the API, already issued, which covers the name.
+ *   domain = { name = "api.example.com", certificate = { arn = var.certificate_arn } }
+ * }
+ *
+ * resource "aws_route53_record" "api" {
+ *   zone_id = var.zone_id # such as the output zone_id of the route53-zone module
+ *   name    = "api.example.com"
+ *   type    = "A"
+ *
+ *   alias {
+ *     name                   = module.api.dns_name
+ *     zone_id                = module.api.zone_id
+ *     evaluate_target_health = false
+ *   }
+ * }
+ * ```
+ *
+ * Do not write this alias as an item of the `records` of the `route53-zone` call that also has
+ * the records that validate the certificate of the domain: the certificate waits for them, the
+ * domain waits for the certificate and the alias waits for the domain, which closes a cycle.
+ *
  * Without `throttling`, each route takes 1,000 requests a second, with bursts of 500. It is
  * the limit of each route, not of the whole API.
  *
@@ -236,7 +275,8 @@
  * permissions of the log delivery of CloudWatch, such as `logs:CreateLogDelivery`,
  * `logs:PutResourcePolicy` and `logs:DescribeResourcePolicies`. AWS may refuse the stage
  * right after the API is created, with `Cannot find log delivery`: apply again. Turning
- * the logs on or off recreates the stage, and the API is offline for a moment.
+ * the logs on or off recreates the stage, and the mapping of `domain` with it, and the API is
+ * offline for a moment.
  *
  * Each integration of a function has one permission, for every route of the API, and each
  * authorizer of a function has one, only as that authorizer. For a function of another
@@ -267,14 +307,16 @@ locals {
   server_names = { for key, destination in local.destinations : key => destination.load_balancer == null ? null : destination.load_balancer.server_name }
 }
 
-# Reads no variable that carries the ARN of a neighbour, so that a function may receive the URL of
-# the API in its environment without a cycle.
+# Reads no variable that carries the ARN of a destination or of an authorizer, so that a function may
+# receive the URL of the API in its environment without a cycle. The domain carries the ARN of its
+# certificate, which takes nothing from the API.
 resource "aws_apigatewayv2_api" "this" {
-  name                         = var.name
-  description                  = var.description
-  protocol_type                = "HTTP"
-  ip_address_type              = var.ip_address_type
-  disable_execute_api_endpoint = !coalesce(var.execute_api_endpoint, true)
+  name            = var.name
+  description     = var.description
+  protocol_type   = "HTTP"
+  ip_address_type = var.ip_address_type
+  # Behind a domain, the address of AWS would be a second door, open to whatever the routes are.
+  disable_execute_api_endpoint = !coalesce(var.execute_api_endpoint, var.domain == null)
 
   dynamic "cors_configuration" {
     for_each = var.cors[*]

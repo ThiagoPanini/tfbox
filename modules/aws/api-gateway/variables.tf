@@ -712,7 +712,7 @@ variable "access_logs" {
   description = <<-EOT
     Access logs of the API, one line for each request, in the log group `/aws/apigateway/<name>`. By default they are on, kept for 30 days and written in JSON, with the request ID, source IP, time, method, route, status, size, latencies and the error messages of the integration and of the authorizer. Neither the path, the query string nor the claims of the token are written, which may carry personal data.
 
-    Turning them on or off recreates the stage, and the API is offline for a moment: the AWS provider cannot turn them off in place.
+    Turning them on or off recreates the stage, and the mapping of `domain` with it, and the API is offline for a moment: the AWS provider cannot turn them off in place.
 
     - `enabled`: whether the API writes them. Defaults to true.
     - `retention_in_days`: days CloudWatch keeps them, of the ones it takes, or 0 to keep them forever. Defaults to 30.
@@ -782,14 +782,61 @@ variable "vpc_link_id" {
   }
 }
 
+variable "domain" {
+  description = <<-EOT
+    Custom domain the API answers at, or null for none. With it, the address that AWS gives the API closes, unless `execute_api_endpoint` is true, and the `url` and `host` outputs are those of the domain. The module writes no DNS record: the alias to a domain that it creates takes the `dns_name` and `zone_id` outputs.
+
+    - `name`: the domain, such as `api.example.com`, in lowercase and without a final dot. `*.example.com` takes every name under `example.com`: it needs a certificate of ACM validated by DNS or by email, and `url` and `host` then keep the `*`, in whose place callers put any name.
+    - `path`: path of the domain that leads to the API, such as `shop` or `shop/v1`, with no slash at either end. Defaults to `""`, the whole domain. Each API on a domain takes a path of its own.
+    - `certificate`: `{ arn = <ARN of a certificate> }`. With it, the module creates the domain: regional, with TLS 1.2 and with the IP addresses of `ip_address_type`. The certificate is from ACM, in the region of the API, already issued and covering `name`: a server certificate of IAM, which the `load-balancer` module also takes, does not serve.
+    - `mutual_tls`: asks every client for a certificate that the truststore trusts (mutual TLS). Only with `certificate`, because it is a setting of the domain. The address of AWS asks for none, so keep it closed.
+      - `truststore_uri`: `s3://<bucket>/<key>` of the PEM file with the certificate authorities that the domain trusts.
+      - `truststore_version`: version of that object, in a bucket with versioning.
+      - `ownership_verification_certificate_arn`: ARN of a public certificate of ACM for `name`, which proves that the domain is yours, and which AWS requires when `certificate` was imported or issued by a private authority.
+
+    Without `certificate`, the module only maps the API to a domain that exists, which must be regional, of the same account and region, with the security policy `TLS_1_2`. Another API of this module shares its domain with `name = module.<name>.domain_name` and a `path` of its own. The domain lives and dies with the API that creates it: destroying that API, or taking `certificate` off it, deletes the domain, and the addresses of the other APIs on it go with it.
+  EOT
+  type = object({
+    name        = string
+    path        = optional(string, "")
+    certificate = optional(object({ arn = string }))
+    mutual_tls = optional(object({
+      truststore_uri                         = string
+      truststore_version                     = optional(string)
+      ownership_verification_certificate_arn = optional(string)
+    }))
+  })
+  default = null
+
+  validation {
+    condition     = var.domain == null ? true : can(regex("^(\\*\\.)?([a-z0-9-]+\\.)+[a-z0-9-]+$", var.domain.name))
+    error_message = "domain.name must be a domain name in lowercase, without a final dot, such as \"api.example.com\", or \"*.example.com\" for every name under it."
+  }
+
+  validation {
+    condition     = var.domain == null ? true : !startswith(var.domain.path, "/") && !endswith(var.domain.path, "/")
+    error_message = "domain.path must not start or end with a slash, such as \"shop\" or \"shop/v1\", or be \"\" for the whole domain."
+  }
+
+  validation {
+    condition     = var.domain == null ? true : var.domain.mutual_tls == null ? true : var.domain.certificate != null
+    error_message = "domain.mutual_tls is only taken with domain.certificate: a domain that exists keeps its own."
+  }
+
+  validation {
+    condition     = var.domain == null ? true : var.domain.certificate == null ? true : can(regex("^arn:aws[a-z-]*:acm:[a-z0-9-]+:[0-9]{12}:certificate/.+$", var.domain.certificate.arn))
+    error_message = "domain.certificate.arn must be the ARN of a certificate of ACM, such as \"arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-3333-4444-555555555555\". A server certificate of IAM does not serve."
+  }
+}
+
 variable "execute_api_endpoint" {
-  description = "Whether the API answers at the address that AWS gives it, `https://<id>.execute-api.<region>.amazonaws.com`, the one of the `url` output. Null, the default, keeps it. Set to false for an API reached only through a custom domain."
+  description = "Whether the API answers at the address that AWS gives it, `https://<id>.execute-api.<region>.amazonaws.com`. Null, the default, keeps it open without `domain` and closes it with one, so that callers reach the API only through the domain. Set to true to keep it open with `domain`, such as for a content delivery network whose origin is that address, and to false to close it without `domain`, for a domain mapped outside of the module."
   type        = bool
   default     = null
 }
 
 variable "ip_address_type" {
-  description = "IP addresses the API takes requests on: `ipv4`, or `dualstack` for IPv4 and IPv6."
+  description = "IP addresses the API takes requests on: `ipv4`, or `dualstack` for IPv4 and IPv6. A domain that the module creates takes the same."
   type        = string
   default     = "ipv4"
   nullable    = false
@@ -808,7 +855,7 @@ variable "detailed_metrics" {
 }
 
 variable "tags" {
-  description = "Tags of the API, of the stage, of the log group, of the VPC link and of its security group."
+  description = "Tags of the API, of the stage, of the log group, of the domain that the module creates, of the VPC link and of its security group."
   type        = map(string)
   default     = {}
   nullable    = false

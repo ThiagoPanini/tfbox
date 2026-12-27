@@ -16,6 +16,10 @@ its route with it, which Terraform destroys first.
 The link cases guard the order of AWS with the VPC link: it changes no subnet of a link, and deletes no
 link that an integration uses. So a new link comes before the old one goes, and the integration moves to
 it in place.
+
+The mapping of a domain is in the logs cases too: AWS deletes no stage that a domain is mapped to, so the
+mapping goes before the recreated stage, and comes back after it. The actions are all that this script
+checks, and not the order, which `terraform graph -plan` shows.
 """
 
 import json
@@ -30,8 +34,11 @@ FUNCTION = f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:orders"
 LISTENER = f"arn:aws:elasticloadbalancing:{REGION}:{ACCOUNT}:listener/app/main/50dc6c495c0c9188/f2f7dc8efc522ab2"
 AUTHORIZER_FUNCTION = f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:authorizer"
 LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/aws/apigateway/CASE"
+CERTIFICATE = f"arn:aws:acm:{REGION}:{ACCOUNT}:certificate/11111111-2222-3333-4444-555555555555"
+DOMAIN = "shop.example.com"
 
 STAGE = "aws_apigatewayv2_stage.this"
+MAPPING = "aws_apigatewayv2_api_mapping.this[0]"
 LOG_GROUP = "aws_cloudwatch_log_group.this[0]"
 LOGS_SWITCH = "terraform_data.access_logs"
 
@@ -276,10 +283,52 @@ def base(logs=True, route_settings=()):
     return state
 
 
-def api(logs=True, qualifier="", get="iam", post="iam"):
+def domain(path):
+    """The state of a domain that the module creates, and of the mapping of the API at its path."""
+    return {
+        "aws_apigatewayv2_domain_name.this[0]": {
+            "id": DOMAIN,
+            "domain_name": DOMAIN,
+            "arn": f"arn:aws:apigateway:{REGION}::/domainnames/{DOMAIN}",
+            "api_mapping_selection_expression": "$request.basepath",
+            "domain_name_configuration": [
+                {
+                    "certificate_arn": CERTIFICATE,
+                    "endpoint_type": "REGIONAL",
+                    "hosted_zone_id": "Z19DQILCV0OWEC",
+                    "ip_address_type": "ipv4",
+                    "ownership_verification_certificate_arn": "",
+                    "security_policy": "TLS_1_2",
+                    "target_domain_name": f"d-a1b2c3d4e5.execute-api.{REGION}.amazonaws.com",
+                }
+            ],
+            "mutual_tls_authentication": [],
+            "routing_mode": "API_MAPPING_ONLY",
+            "timeouts": None,
+            "region": REGION,
+            "tags": {},
+            "tags_all": {},
+        },
+        MAPPING: {
+            "id": "m1a2b3",
+            "api_id": API_ID,
+            "domain_name": DOMAIN,
+            "stage": "$default",
+            "api_mapping_key": path,
+            "region": REGION,
+        },
+    }
+
+
+# The `domain` of call(), at the same path as api(path="shop").
+AT_DOMAIN = f'domain = {{ name = "{DOMAIN}", path = "shop", certificate = {{ arn = "{CERTIFICATE}" }} }}'
+
+
+def api(logs=True, qualifier="", get="iam", post="iam", path=None):
     """The state of the API of call(), with the logs on or off, to the function or to one of its aliases.
 
-    get and post are what each of the two routes asks, with the authorizers that they need.
+    get and post are what each of the two routes asks, with the authorizers that they need. With path, the
+    API answers at that path of a domain of its own, and nowhere else.
     """
     function = f"{FUNCTION}:{qualifier}" if qualifier else FUNCTION
     state = base(logs, [{"route_key": "GET /orders", **limits(5, 10)}])
@@ -292,6 +341,9 @@ def api(logs=True, qualifier="", get="iam", post="iam"):
         state['aws_lambda_permission.authorizer["company"]'] = permission(
             "authorizer-company", "live", AUTHORIZER_FUNCTION, "/authorizers/au-company"
         )
+    if path is not None:
+        state |= domain(path)
+        state["aws_apigatewayv2_api.this"]["disable_execute_api_endpoint"] = True
     return state
 
 
@@ -452,11 +504,18 @@ CASES = {
             'aws_lambda_permission.integration["pedidos"]': "create",
         },
     ),
+    "unchanged_domain": case(call(AT_DOMAIN), api(path="shop")),
     # An update would leave the logs on in AWS, and a difference in every plan.
     "logs_turned_off": case(
-        call("access_logs = { enabled = false }"), api(), {LOGS_SWITCH: "update", LOG_GROUP: "delete", STAGE: "replace"}
+        call("access_logs = { enabled = false }", AT_DOMAIN),
+        api(path="shop"),
+        {LOGS_SWITCH: "update", LOG_GROUP: "delete", STAGE: "replace", MAPPING: "replace"},
     ),
-    "logs_turned_on": case(call(), api(logs=False), {LOGS_SWITCH: "update", LOG_GROUP: "create", STAGE: "replace"}),
+    "logs_turned_on": case(
+        call(AT_DOMAIN),
+        api(logs=False, path="shop"),
+        {LOGS_SWITCH: "update", LOG_GROUP: "create", STAGE: "replace", MAPPING: "replace"},
+    ),
     # https://github.com/hashicorp/terraform-provider-aws/issues/38558
     "authorizers_unchanged": case(
         call(f"authorizers = {{ {LOGIN}, {COMPANY} }}", get="login", post="company"), api(get="login", post="company")

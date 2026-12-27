@@ -1,5 +1,5 @@
-# Every option of the module. Further down are the neighbours of its destinations, and the domain
-# written outside of it.
+# Every option of the module. Further down are the neighbours of its destinations, and the
+# certificate of its domain.
 module "api" {
   source = "../../"
 
@@ -122,8 +122,12 @@ module "api" {
     format            = jsonencode({ requestId = "$context.requestId", routeKey = "$context.routeKey", status = "$context.status" })
   }
 
-  # The public route opens nothing, because the only address of this API is closed.
-  execute_api_endpoint = false
+  # A domain that the module creates, which closes the address of AWS. It has no DNS record, so the
+  # public route opens nothing.
+  domain = {
+    name        = "${var.name_prefix}complete.example.com"
+    certificate = { arn = aws_acm_certificate.domain.arn }
+  }
 
   ip_address_type  = "dualstack"
   detailed_metrics = true
@@ -135,7 +139,7 @@ module "api" {
 }
 
 # The routes of a contract, in place of routes, and no access logs. None of its operations is
-# public, so the domain below opens nothing.
+# public, so the domain opens nothing.
 module "unlogged_api" {
   source = "../../"
 
@@ -168,8 +172,9 @@ module "unlogged_api" {
 
   access_logs = { enabled = false }
 
-  # Only the domain below reaches it.
-  execute_api_endpoint = false
+  # The domain of the API above, on a path of its own. Taking it from the output of that API makes
+  # this one wait until the domain exists.
+  domain = { name = module.api.domain_name, path = "unlogged/v1" }
 
   tags = {
     Name = "${var.name_prefix}unlogged"
@@ -407,27 +412,6 @@ resource "aws_iam_role_policy" "queue" {
       Resource = aws_sqs_queue.jobs.arn
     }]
   })
-}
-
-# A domain for the API without logs. The module creates none.
-resource "aws_apigatewayv2_domain_name" "main" {
-  domain_name = "${var.name_prefix}complete.example.com"
-
-  domain_name_configuration {
-    certificate_arn = aws_acm_certificate.domain.arn
-    endpoint_type   = "REGIONAL"
-    security_policy = "TLS_1_2"
-  }
-
-  tags = {
-    Name = "${var.name_prefix}complete"
-  }
-}
-
-resource "aws_apigatewayv2_api_mapping" "main" {
-  api_id      = module.unlogged_api.id
-  domain_name = aws_apigatewayv2_domain_name.main.id
-  stage       = module.unlogged_api.stage_name
 }
 
 # One certificate that no client trusts, for the domain and for the load balancer, to need no real

@@ -34,4 +34,7 @@ locals {
 
   # The VPC link of the private destinations: the one the module creates, or the one that exists.
   vpc_link_id = var.vpc_link == null ? var.vpc_link_id : aws_apigatewayv2_vpc_link.this[0].id
+
+  # The domain the API answers at: the one the module creates, known only once AWS has it, or the given one.
+  domain_name = var.domain == null ? null : var.domain.certificate == null ? var.domain.name : aws_apigatewayv2_domain_name.this[0].id
 }
