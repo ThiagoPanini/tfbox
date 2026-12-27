@@ -48,6 +48,21 @@ run "validates_the_login_token_of_a_route" {
   }
 }
 
+run "reads_the_token_where_identity_source_says" {
+  command = plan
+
+  variables {
+    authorizers = {
+      login = { jwt = { issuer = "https://login.example.com", audience = ["shop"], identity_source = "$request.header.x-token" } }
+    }
+  }
+
+  assert {
+    condition     = aws_apigatewayv2_authorizer.this["login"].identity_sources == toset(["$request.header.x-token"])
+    error_message = "The authorizer must read the token where identity_source says."
+  }
+}
+
 run "asks_the_token_for_the_scopes_of_its_route" {
   command = plan
 

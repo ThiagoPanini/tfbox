@@ -334,6 +334,29 @@ run "refuses_a_service_of_cloud_map_that_is_not_the_arn_of_one" {
   expect_failures = [var.integrations]
 }
 
+# Not in the real apply, as a cost: a Network Load Balancer would be a second fixed charge, next to the
+# one of the Application Load Balancer.
+run "reaches_the_listener_of_a_network_load_balancer" {
+  command = plan
+
+  variables {
+    integrations = {
+      orders = {
+        load_balancer = { listener_arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/net/main/50dc6c495c0c9188/f2f7dc8efc522ab2" }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_apigatewayv2_integration.this["ANY /orders/{proxy+}"].integration_uri == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/net/main/50dc6c495c0c9188/f2f7dc8efc522ab2" &&
+      aws_apigatewayv2_integration.this["ANY /orders/{proxy+}"].connection_type == "VPC_LINK" &&
+      length(aws_apigatewayv2_integration.this["ANY /orders/{proxy+}"].tls_config) == 0
+    )
+    error_message = "A listener of a Network Load Balancer must be reached through the link, in plain HTTP without server_name."
+  }
+}
+
 run "takes_a_query_that_picks_the_instances" {
   command = plan
 

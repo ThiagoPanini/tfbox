@@ -1,12 +1,27 @@
-# A VPC link is not taken in every zone. These are the ones left out of the table of
-# https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-vpc-links.html
+# The actions of services that jobs does not run, each with what it requires. Their values come with
+# the request, so that none needs a resource, and the role of the queue allows none of them.
 locals {
+  other_actions = {
+    "AppConfig-GetConfiguration"       = ["Application", "ClientId", "Configuration", "Environment"]
+    "EventBridge-PutEvents"            = ["Detail", "DetailType", "Source"]
+    "Kinesis-PutRecord"                = ["Data", "PartitionKey", "StreamName"]
+    "SQS-DeleteMessage"                = ["QueueUrl", "ReceiptHandle"]
+    "SQS-PurgeQueue"                   = ["QueueUrl"]
+    "SQS-ReceiveMessage"               = ["QueueUrl"]
+    "StepFunctions-StartExecution"     = ["StateMachineArn"]
+    "StepFunctions-StartSyncExecution" = ["StateMachineArn"]
+    "StepFunctions-StopExecution"      = ["ExecutionArn"]
+  }
+
+  # A VPC link is not taken in every zone. These are the ones left out of the table of
+  # https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-vpc-links.html
   zones_without_vpc_link = ["ape1-az1", "apne1-az3", "apne2-az4", "cac1-az4", "euw3-az2", "use1-az3", "usw1-az2"]
   link_subnet_ids        = [for subnet in data.aws_subnet.default : subnet.id if !contains(local.zones_without_vpc_link, subnet.availability_zone_id)]
 }
 
-# Every option of the module. Further down are the neighbours of its destinations, and the
-# certificate of its domain.
+# Two APIs: one with routes, a VPC link and a domain of its own, and one with a contract, which takes
+# the link and the domain of the first. Further down are the neighbours of their destinations, and
+# the certificate of the domain.
 module "api" {
   source = "../../"
 
@@ -16,7 +31,7 @@ module "api" {
   # A link into the default VPC, for the private destinations.
   vpc_link = { vpc_id = data.aws_vpc.default.id, subnet_ids = local.link_subnet_ids }
 
-  integrations = {
+  integrations = merge({
     # The whole function fits in, and its timeout is compared with the wait of the API.
     orders = { lambda = aws_lambda_function.this["orders"] }
 
@@ -71,7 +86,15 @@ module "api" {
         }
       }
     }
-  }
+    }, {
+    for subtype, names in local.other_actions : subtype => {
+      service = {
+        subtype    = subtype
+        role_arn   = aws_iam_role.queue.arn
+        parameters = { for name in names : name => "$request.header.x-${lower(name)}" }
+      }
+    }
+  })
 
   # The token of a login, which the API checks by itself, and a function of your own.
   authorizers = {
@@ -94,7 +117,7 @@ module "api" {
     }
   }
 
-  routes = {
+  routes = merge({
     "GET /health"          = { integration = "orders", authorization = "public" }
     "GET /orders"          = { integration = "orders", authorization = "iam", throttling = { rate_limit = 5, burst_limit = 10 } }
     "GET /orders/{id}"     = { integration = "live", authorization = "iam" }
@@ -110,7 +133,9 @@ module "api" {
 
     # $default takes the preflight of a browser too, and is not public.
     "OPTIONS /{proxy+}" = { integration = "orders", authorization = "public" }
-  }
+    }, {
+    for subtype in keys(local.other_actions) : "POST /actions/${subtype}" => { integration = subtype, authorization = "iam" }
+  })
 
   # A page of the shop may call the API, with its cookies.
   cors = {
@@ -158,12 +183,20 @@ module "unlogged_api" {
   integrations = {
     orders  = { lambda = aws_lambda_function.this["orders"] }
     reports = { lambda = aws_lambda_function.this["reports"] }
-    portal  = { service_discovery = { arn = aws_service_discovery_service.portal.arn } }
+    # Only the instances with this attribute.
+    portal = { service_discovery = { arn = "${aws_service_discovery_service.portal.arn}?stage=prod" } }
   }
 
-  # The scheme of this name, in the security of the operations of the contract.
+  # The scheme of this name, in the security of the operations of the contract. Its token comes in a
+  # header of its own.
   authorizers = {
-    login = { jwt = { issuer = "https://token.actions.githubusercontent.com", audience = ["${var.name_prefix}complete"] } }
+    login = {
+      jwt = {
+        issuer          = "https://token.actions.githubusercontent.com"
+        audience        = ["${var.name_prefix}complete"]
+        identity_source = "$request.header.x-token"
+      }
+    }
   }
 
   contract = {
