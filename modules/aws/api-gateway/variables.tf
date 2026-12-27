@@ -12,6 +12,10 @@ locals {
     "StepFunctions-StartSyncExecution" = ["StateMachineArn"]
     "StepFunctions-StopExecution"      = ["ExecutionArn"]
   }
+
+  # The ARN of a function, of a version or of an alias. The character class leaves out $LATEST, which
+  # AWS refuses as the qualifier of a permission.
+  function_arn = "^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[0-9A-Za-z_-]+(:[0-9A-Za-z_-]+)?$"
 }
 
 variable "name" {
@@ -37,7 +41,7 @@ variable "integrations" {
     Destinations of the routes, by name, with letters, digits, hyphens and underscores, each one with exactly one of `lambda`, `load_balancer`, `service_discovery`, `http` and `service`. Routes that name the same one share its destination, its timeout and its changes to requests and answers. Renaming one of a function deletes its permission and creates another, so the function may refuse the API for a moment. Changing a destination from or to `lambda` or `service`, or the action of a service, recreates the route, which is offline for a moment. `load_balancer` and `service_discovery` are in the private network, and require `vpc_link` or `vpc_link_id`.
 
     - `lambda`: function that the routes invoke. The whole `lambda-function` module fits in it, as in `lambda = module.orders`: what is not listed below is ignored. `name` and the key of the integration have at most 76 characters together.
-      - `arn`: ARN of the function, of one of its versions or of one of its aliases.
+      - `arn`: ARN of the function, of one of its versions or of one of its aliases. One that ends in `:$LATEST` is refused, because AWS takes no permission for it: the ARN of the function already runs `$LATEST`.
       - `permission`: whether the module lets the API invoke the function. Set to false for a function of another account, whose owner writes the permission, with `<execution_arn>/*/*` as `source_arn`. Defaults to true.
       - `payload_format_version`: format of the event that the function receives, `2.0` or `1.0`. Defaults to `2.0`.
       - `timeout`: timeout of the function, in seconds. With it, `plan` warns when the function may run longer than the API waits for its answer.
@@ -105,9 +109,9 @@ variable "integrations" {
 
   validation {
     condition = alltrue([
-      for integration in var.integrations : integration.lambda == null ? true : can(regex("^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[0-9A-Za-z_-]+(:(\\$LATEST|[0-9A-Za-z_-]+))?$", integration.lambda.arn))
+      for integration in var.integrations : integration.lambda == null ? true : can(regex(local.function_arn, integration.lambda.arn))
     ])
-    error_message = "integrations[*].lambda.arn must be the ARN of a function, of one of its versions or of one of its aliases, such as \"arn:aws:lambda:us-east-1:123456789012:function:orders\"."
+    error_message = "integrations[*].lambda.arn must be the ARN of a function, of one of its versions or of one of its aliases, such as \"arn:aws:lambda:us-east-1:123456789012:function:orders\". Not with \":$LATEST\", which AWS refuses in a permission: the ARN of the function already runs it."
   }
 
   validation {
@@ -557,7 +561,7 @@ variable "authorizers" {
       - `audience`: values of which the `aud` of the token, or its `client_id`, must be one.
       - `identity_source`: where the token is in the request. Defaults to `$request.header.Authorization`.
     - `lambda`: function of your own that decides. The whole `lambda-function` module fits in it, as in `lambda = module.authorizer`: what is not listed below is ignored. `name` and the key of the authorizer have at most 76 characters together.
-      - `arn`: ARN of the function, of one of its versions or of one of its aliases.
+      - `arn`: ARN of the function, of one of its versions or of one of its aliases. One that ends in `:$LATEST` is refused, because AWS takes no permission for it: the ARN of the function already runs `$LATEST`.
       - `permission`: whether the module lets the API invoke the function as this authorizer. Set to false for a function of another account, whose owner writes the permission, with `<execution_arn>/authorizers/<ID in authorizer_ids>` as `source_arn`. Defaults to true.
       - `identity_sources`: values of the request that the function decides by, such as `$request.header.x-api-key`. API Gateway refuses a request without one of them, without calling the function. Defaults to `["$request.header.Authorization"]`.
       - `cache_ttl_in_seconds`: how long an answer is kept for the same `identity_sources`, up to 3600 seconds. With it, the module adds `$context.routeKey` to them, so that a yes to one route is not a yes to the others. Defaults to 0, which asks the function about every request.
@@ -614,9 +618,9 @@ variable "authorizers" {
 
   validation {
     condition = alltrue([
-      for authorizer in var.authorizers : authorizer.lambda == null ? true : can(regex("^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[0-9A-Za-z_-]+(:(\\$LATEST|[0-9A-Za-z_-]+))?$", authorizer.lambda.arn))
+      for authorizer in var.authorizers : authorizer.lambda == null ? true : can(regex(local.function_arn, authorizer.lambda.arn))
     ])
-    error_message = "authorizers[*].lambda.arn must be the ARN of a function, of one of its versions or of one of its aliases, such as \"arn:aws:lambda:us-east-1:123456789012:function:authorizer\"."
+    error_message = "authorizers[*].lambda.arn must be the ARN of a function, of one of its versions or of one of its aliases, such as \"arn:aws:lambda:us-east-1:123456789012:function:authorizer\". Not with \":$LATEST\", which AWS refuses in a permission: the ARN of the function already runs it."
   }
 
   # As in integrations: the statement_id of the permission of the function takes 100 characters.

@@ -70,20 +70,20 @@ run "lets_the_api_invoke_each_named_function_once" {
   }
 }
 
-run "permits_a_version_and_the_latest_one" {
+run "permits_a_version_by_its_qualifier" {
   command = plan
 
   variables {
     integrations = {
       orders = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders:3" } }
-      live   = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders:$LATEST" } }
+      live   = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders:12" } }
     }
   }
 
   assert {
     condition = (
       aws_lambda_permission.integration["orders"].qualifier == "3" &&
-      aws_lambda_permission.integration["live"].qualifier == "$LATEST"
+      aws_lambda_permission.integration["live"].qualifier == "12"
     )
     error_message = "A version must be permitted by its qualifier."
   }
@@ -256,6 +256,22 @@ run "refuses_a_key_that_overflows_the_statement_id" {
     }
     routes = {
       "GET /orders" = { integration = "orders-012345678901234567890123456789012345678901234567890123456789012345", authorization = "iam" }
+    }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+# AWS takes no permission for it, and would only say so at the apply.
+run "refuses_the_arn_of_latest_by_name" {
+  command = plan
+
+  variables {
+    integrations = {
+      orders = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders:$LATEST" } }
+    }
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
     }
   }
 

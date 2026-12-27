@@ -530,3 +530,18 @@ run "refuses_scopes_on_a_route_of_a_function_authorizer" {
 
   expect_failures = [var.routes]
 }
+
+run "refuses_the_arn_of_latest_by_name_in_an_authorizer" {
+  command = plan
+
+  variables {
+    authorizers = {
+      company = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:authorizer:$LATEST" } }
+    }
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
+  }
+
+  expect_failures = [var.authorizers]
+}
