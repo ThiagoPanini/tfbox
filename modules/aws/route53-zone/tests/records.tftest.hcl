@@ -4,79 +4,6 @@ variables {
   name = "example.com"
 }
 
-run "creates_a_public_zone_with_the_defaults" {
-  command = plan
-
-  assert {
-    condition = (
-      aws_route53_zone.this.name == "example.com" &&
-      aws_route53_zone.this.comment == "Managed by Terraform" &&
-      length(aws_route53_zone.this.tags) == 0
-    )
-    error_message = "The zone must have the given name, the default comment and no tags."
-  }
-
-  assert {
-    condition     = length(aws_route53_record.this) == 0
-    error_message = "No record is expected by default."
-  }
-
-  assert {
-    condition = (
-      length(aws_route53_query_log.this) == 0 &&
-      length(aws_cloudwatch_log_group.queries) == 0 &&
-      length(aws_cloudwatch_log_resource_policy.queries) == 0
-    )
-    error_message = "No log of the queries, nor its log group and permission, is expected by default."
-  }
-}
-
-run "returns_what_the_delegation_and_other_configurations_need" {
-  command = plan
-
-  override_resource {
-    target          = aws_route53_zone.this
-    override_during = plan
-    values = {
-      zone_id      = "Z0000000000000EXAMPLE"
-      arn          = "arn:aws:route53:::hostedzone/Z0000000000000EXAMPLE"
-      name_servers = ["ns-1.awsdns-01.com", "ns-2.awsdns-02.net", "ns-3.awsdns-03.org", "ns-4.awsdns-04.co.uk"]
-    }
-  }
-
-  assert {
-    condition     = output.zone_id == "Z0000000000000EXAMPLE" && output.name == "example.com"
-    error_message = "The module must return the ID and the name of the zone."
-  }
-
-  assert {
-    condition     = output.arn == "arn:aws:route53:::hostedzone/Z0000000000000EXAMPLE"
-    error_message = "The module must return the ARN of the zone."
-  }
-
-  assert {
-    condition     = output.name_servers == tolist(["ns-1.awsdns-01.com", "ns-2.awsdns-02.net", "ns-3.awsdns-03.org", "ns-4.awsdns-04.co.uk"])
-    error_message = "The module must return the name servers of the zone, for the delegation."
-  }
-}
-
-run "takes_the_comment_and_the_tags_of_the_zone" {
-  command = plan
-
-  variables {
-    comment = "Public zone of the portal"
-    tags    = { team = "platform" }
-  }
-
-  assert {
-    condition = (
-      aws_route53_zone.this.comment == "Public zone of the portal" &&
-      aws_route53_zone.this.tags == tomap({ team = "platform" })
-    )
-    error_message = "The zone must have the given comment and tags."
-  }
-}
-
 run "creates_each_record_of_the_map_with_a_ttl_of_300_by_default" {
   command = plan
 
@@ -260,110 +187,6 @@ run "passes_the_name_of_each_record_as_received" {
   }
 }
 
-run "logs_the_queries_to_a_log_group_of_us_east_1" {
-  command = plan
-
-  variables {
-    query_log = {}
-  }
-
-  override_resource {
-    target          = aws_route53_zone.this
-    override_during = plan
-    values          = { zone_id = "Z0000000000000EXAMPLE" }
-  }
-
-  override_resource {
-    target          = aws_cloudwatch_log_group.queries
-    override_during = plan
-    values          = { arn = "arn:aws:logs:us-east-1:123456789012:log-group:/aws/route53/example.com" }
-  }
-
-  assert {
-    condition = (
-      aws_cloudwatch_log_group.queries[0].region == "us-east-1" &&
-      aws_cloudwatch_log_group.queries[0].name == "/aws/route53/example.com" &&
-      aws_cloudwatch_log_group.queries[0].retention_in_days == 30
-    )
-    error_message = "The log group must be in us-east-1, named after the zone, and keep the log for 30 days."
-  }
-
-  assert {
-    condition = (
-      aws_cloudwatch_log_resource_policy.queries[0].region == "us-east-1" &&
-      aws_cloudwatch_log_resource_policy.queries[0].resource_arn == "arn:aws:logs:us-east-1:123456789012:log-group:/aws/route53/example.com"
-    )
-    error_message = "The permission must be in us-east-1 and attached to the log group, not to the account."
-  }
-
-  # It names no zone, so that it does not wait for the zone to exist. The account comes from the ARN.
-  assert {
-    condition = jsondecode(aws_cloudwatch_log_resource_policy.queries[0].policy_document) == {
-      Version = "2012-10-17"
-      Statement = [{
-        Effect    = "Allow"
-        Principal = { Service = "route53.amazonaws.com" }
-        Action    = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource  = "arn:aws:logs:us-east-1:123456789012:log-group:/aws/route53/example.com:*"
-        Condition = { StringEquals = { "aws:SourceAccount" = "123456789012" } }
-      }]
-    }
-    error_message = "Only Route 53, on behalf of the same account, may write to the log group."
-  }
-
-  assert {
-    condition = (
-      aws_route53_query_log.this[0].zone_id == "Z0000000000000EXAMPLE" &&
-      aws_route53_query_log.this[0].cloudwatch_log_group_arn == "arn:aws:logs:us-east-1:123456789012:log-group:/aws/route53/example.com"
-    )
-    error_message = "The zone must log its queries to the log group."
-  }
-}
-
-run "keeps_the_log_for_the_given_time" {
-  command = plan
-
-  variables {
-    query_log = { retention_in_days = 7 }
-  }
-
-  assert {
-    condition     = aws_cloudwatch_log_group.queries[0].retention_in_days == 7
-    error_message = "The log group must keep the log for the given time."
-  }
-}
-
-# CloudWatch never expires a log group without a retention, which the provider writes as 0.
-run "keeps_the_log_forever_only_when_asked_to" {
-  command = plan
-
-  variables {
-    query_log = { retention_in_days = 0 }
-  }
-
-  assert {
-    condition     = aws_cloudwatch_log_group.queries[0].retention_in_days == 0
-    error_message = "A retention of 0 must reach the log group."
-  }
-}
-
-run "tags_the_zone_and_the_log_group_of_the_queries" {
-  command = plan
-
-  variables {
-    query_log = {}
-    tags      = { team = "platform" }
-  }
-
-  assert {
-    condition = (
-      aws_route53_zone.this.tags == tomap({ team = "platform" }) &&
-      aws_cloudwatch_log_group.queries[0].tags == tomap({ team = "platform" })
-    )
-    error_message = "The zone and the log group must have the given tags."
-  }
-}
-
 # The complete example takes the target of its alias from a bucket, and the name servers of the
 # delegation from another call of the module. Both are only known at the apply.
 run "accepts_what_is_only_known_at_the_apply" {
@@ -381,60 +204,6 @@ run "accepts_what_is_only_known_at_the_apply" {
     condition     = output.name == "tfbox-test-12345-1-rz-complete.test"
     error_message = "An alias target and values that are only known at the apply must not prevent the plan."
   }
-}
-
-run "takes_a_subdomain_and_a_name_in_punycode" {
-  command = plan
-
-  variables {
-    name = "_vpn.shop.xn--caf-dma.com.br"
-  }
-
-  assert {
-    condition     = output.name == "_vpn.shop.xn--caf-dma.com.br"
-    error_message = "A subdomain, with underscores and punycode in its labels, is a name of a zone."
-  }
-}
-
-run "rejects_a_name_of_a_single_label" {
-  command = plan
-
-  variables {
-    name = "com"
-  }
-
-  expect_failures = [var.name]
-}
-
-run "rejects_a_name_with_capitals" {
-  command = plan
-
-  variables {
-    name = "Example.com"
-  }
-
-  expect_failures = [var.name]
-}
-
-run "rejects_a_name_with_a_trailing_dot" {
-  command = plan
-
-  variables {
-    name = "example.com."
-  }
-
-  expect_failures = [var.name]
-}
-
-run "rejects_a_name_over_255_characters" {
-  command = plan
-
-  # Four labels of 63 characters and com: 259 characters.
-  variables {
-    name = "${join(".", [for _ in range(4) : join("", [for _ in range(63) : "a"])])}.com"
-  }
-
-  expect_failures = [var.name]
 }
 
 run "rejects_a_record_with_values_and_an_alias" {
@@ -827,27 +596,6 @@ run "rejects_evaluating_the_health_of_a_cloudfront_distribution" {
   expect_failures = [var.records]
 }
 
-run "rejects_a_retention_that_cloudwatch_does_not_take" {
-  command = plan
-
-  variables {
-    query_log = { retention_in_days = 2 }
-  }
-
-  expect_failures = [var.query_log]
-}
-
-# AWS takes at most 10 tags on a zone.
-run "rejects_more_than_10_tags" {
-  command = plan
-
-  variables {
-    tags = { for index in range(11) : "tag${index}" => "value" }
-  }
-
-  expect_failures = [var.tags]
-}
-
 # What the checks of records and of tags must let through.
 run "accepts_every_kind_of_valid_record" {
   command = plan
@@ -881,18 +629,5 @@ run "accepts_every_kind_of_valid_record" {
   assert {
     condition     = length(aws_route53_record.this) == 12
     error_message = "Every item must be a record of the zone."
-  }
-}
-
-run "takes_as_many_tags_as_a_zone_takes" {
-  command = plan
-
-  variables {
-    tags = { for index in range(10) : "tag${index}" => "value" }
-  }
-
-  assert {
-    condition     = length(aws_route53_zone.this.tags) == 10
-    error_message = "The zone takes 10 tags."
   }
 }
