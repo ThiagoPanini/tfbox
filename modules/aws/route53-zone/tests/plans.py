@@ -121,4 +121,15 @@ CASES = {
         call(*UNKNOWN, ("zz_root", 'name = "@", type = "A", values = ["192.0.2.10"]')),
         refused="must be the full name of a record of the zone",
     ),
+    # A single name that is only known at the apply must not hide that two other items are one record,
+    # www.example.test and WWW.example.test. here. Their names come from the zone, which validate does
+    # not know: a mistake that it already sees stops it before the plan of the other refused cases.
+    "repeated_record_beside_a_name_known_only_at_the_apply": case(
+        call(
+            ("named", 'name = "${module.CASE.zone_id}.example.test", type = "A", values = ["192.0.2.10"]'),
+            ("www", 'name = "www.${module.CASE.name}", type = "A", values = ["192.0.2.10"]'),
+            ("zz_www", 'name = "WWW.${module.CASE.name}.", type = "A", values = ["192.0.2.11"]'),
+        ),
+        refused="must not be the same in two items",
+    ),
 }

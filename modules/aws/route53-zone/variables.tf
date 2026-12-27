@@ -76,11 +76,15 @@ variable "records" {
     error_message = "records[*].name must have labels of up to 63 letters, digits, hyphens and underscores, separated by dots. A * is only taken as the whole first label, and not in an NS item. Write a name with accents in punycode."
   }
 
-  # The provider ignores the case and the trailing dot of a name.
+  # The provider ignores the case and the trailing dot of a name. Each pair of items is compared on
+  # its own: distinct() answers nothing about the whole list with a single unknown name in it.
   validation {
-    condition = length(var.records) == length(distinct([
-      for r in var.records : jsonencode([try(lower(trimsuffix(r.name, ".")), r.name), r.type])
-    ]))
+    condition = !anytrue([
+      for key, r in var.records : anytrue([
+        for other_key, other in var.records :
+        try(key != other_key && r.type == other.type && lower(trimsuffix(r.name, ".")) == lower(trimsuffix(other.name, ".")), false)
+      ])
+    ])
     error_message = "records[*].name and records[*].type must not be the same in two items, whatever the case and the trailing dot of the name: put all the values of one name and type in the values of a single item."
   }
 
