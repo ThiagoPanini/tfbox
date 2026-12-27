@@ -105,17 +105,22 @@ Resources:
               - !Sub arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:delivery-destination:tfbox-test-*
           - Sid: CreateDeliveries
             Effect: Allow
-            Action:
-              - logs:CreateDelivery
-              - logs:TagResource
+            Action: logs:CreateDelivery
+            Resource: !Sub arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:delivery:*
+            Condition:
+              StringLikeIfExists:
+                aws:RequestTag/Name: tfbox-test-*
+          - Sid: TagDeliveries
+            Effect: Allow
+            Action: logs:TagResource
             Resource: !Sub arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:delivery:*
             Condition:
               StringLike:
                 aws:RequestTag/Name: tfbox-test-*
               ForAnyValue:StringEquals:
                 aws:TagKeys: Name
-              "Null":
-                aws:ResourceTag/Name: "true"
+              StringLikeIfExists:
+                aws:ResourceTag/Name: tfbox-test-*
           - Sid: ChangeDeliveries
             Effect: Allow
             Action:
