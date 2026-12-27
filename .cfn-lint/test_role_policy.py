@@ -187,9 +187,12 @@ ALLOWED_BY_CONDITION = (
     # It takes no resource, and shows the ARN and the tags of all that has a tag in the
     # region. A distribution is global, and found in us-east-1.
     (r"tag:GetResources", r"\*", {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}),
-    # A delivery has only an id in its ARN, and no key tells its creation apart: one
-    # that has a name already is refused.
-    (r"logs:(CreateDelivery|TagResource)", r".+:delivery:\*", GIVES_THE_NAME | {"Null": {"aws:ResourceTag/Name": "true"}}),
+    # AWS also checks the creation of a delivery against its source and its destination,
+    # which are of the tests by name, and it denied the creation under the conditions below.
+    (r"logs:CreateDelivery", r".+:delivery:\*", {"StringLikeIfExists": {"aws:RequestTag/Name": "tfbox-test-*"}}),
+    # A delivery has only an id in its ARN, and no key tells its creation apart: one with
+    # a name of its own is refused.
+    (r"logs:TagResource", r".+:delivery:\*", GIVES_THE_NAME | {"StringLikeIfExists": {"aws:ResourceTag/Name": "tfbox-test-*"}}),
 )
 
 

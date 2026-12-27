@@ -8,7 +8,10 @@ joins with && or || (rule 9 of docs/module-standard.md).
 
 So the runs go again without expect_failures, where Terraform tells which validation refused
 the values. They go once with the validations as they are, and then with one condition of
-each validation taken out at a time: if no run changes its answer, no test needs it.
+each validation taken out at a time: if no run changes its answer, no test needs it. A round
+does this to several validations, but never to two where one reads the variable of the other:
+Terraform skips a validation that reads a refused variable, and one answer would hide the
+other or pass for it.
 
 Only the variables go into the copy of the module, with the locals that the validations use.
 Without resources there is no provider to start, and a round takes a second or two.
@@ -29,6 +32,7 @@ from pathlib import Path
 VALIDATION = re.compile(r"^  validation \{\n.*?^    condition\s*= (.*?)\n    error_message.*?^  \}\n", re.M | re.S)
 LOCALS = re.compile(r"^locals \{\n(.*?)^\}\n", re.M | re.S)
 LOCAL = re.compile(r"^  (\w+)\s*=.*?(?=^  (?:\w|#)|\Z)", re.M | re.S)
+VARIABLE = re.compile(r'^variable "([^"]+)" \{\n.*?^\}\n', re.M | re.S)
 RUN = re.compile(r'^run "([^"]+)" \{\n(.*?)^\}\n', re.M | re.S)
 EXPECTATION = re.compile(r"^  expect_failures\s*= \[[^\]]*\bvar\.", re.M)
 VARIABLES = r"variables \{(?:\}|\n.*?^%s\})\n"
@@ -81,46 +85,68 @@ def without(condition, operand):
     return f"{condition[:start]}{left}({neutral} ({bare})){right}{condition[end:]}"
 
 
-def used_locals():
-    """The locals that the validations use, and the ones that those use."""
-    defined = {}
-    for text in sources.values():
-        for block in LOCALS.finditer(text):
-            defined |= {local[1]: local[0] for local in LOCAL.finditer(block[1])}
-    pending = [validation[1] for text in sources.values() for validation in VALIDATION.finditer(text)]
-    used = {}
+# The definition of each local, and the validations of each variable.
+definitions, rules = {}, {}
+for text in sources.values():
+    for block in LOCALS.finditer(text):
+        definitions |= {("local", local[1]): local[0] for local in LOCAL.finditer(block[1])}
+    for block in VARIABLE.finditer(text):
+        rules["var", block[1]] = "".join(validation[0] for validation in VALIDATION.finditer(block[0]))
+
+
+def read_by(*texts):
+    """The variables and locals that the texts read, and the ones that those need."""
+    found, pending = {}, [*texts]
     while pending:
-        for name in re.findall(r"\blocal\.(\w+)", pending.pop()):
-            if name in defined and name not in used:
-                used[name] = defined[name]
-                pending.append(defined[name])
-    return "locals {\n" + "".join(used.values()) + "}\n"
+        for reference in re.findall(r"\b(var|local)\.(\w+)", pending.pop()):
+            if reference not in found:
+                found[reference] = definitions.get(reference) or rules.get(reference, "")
+                pending.append(found[reference])
+    return found
 
 
 # The variable and the condition of each validation, by the place that Terraform tells.
 validations = {}
 for name, text in sources.items():
-    for block in re.finditer(r'^variable "([^"]+)" \{\n.*?^\}\n', text, re.M | re.S):
+    for block in VARIABLE.finditer(text):
         for validation in VALIDATION.finditer(block[0]):
             place = f"{name}:{line_of(text, block.start() + validation.start())}"
             validations[place] = (block[1], validation[1], operands(validation[1]))
 
 
-def configuration(position):
-    """The files with the variables. With a position, each validation loses its operand there."""
+def rounds():
+    """Which operand each round takes out of which validations."""
+    behind = {variable: read_by(rules["var", variable]) for variable, _, _ in validations.values()}
+    planned = []
+    for place, (variable, _, found) in validations.items():
+        for operand in found:
+            for taken in planned:
+                others = {validations[other][0] for other in taken} - {variable}
+                if place not in taken and not any(
+                    ("var", other) in behind[variable] or ("var", variable) in behind[other] for other in others
+                ):
+                    break
+            else:
+                planned.append(taken := {})
+            taken[place] = operand
+    return planned
+
+
+def configuration(taken):
+    """The files with the variables, where some validations lose an operand."""
     files = {}
     for name, text in sources.items():
         kept = ["\n"] * text.count("\n")
-        for block in re.finditer(r'^variable "[^"]+" \{\n.*?^\}\n', text, re.M | re.S):
+        for block in VARIABLE.finditer(text):
             body, offset = block[0], line_of(text, block.start())
             for validation in reversed([*VALIDATION.finditer(body)]):
-                _, condition, found = validations[f"{name}:{offset + body.count(chr(10), 0, validation.start())}"]
-                if position is not None and position < len(found):
-                    body = body[: validation.start(1)] + without(condition, found[position]) + body[validation.end(1) :]
+                if operand := taken.get(f"{name}:{offset + body.count(chr(10), 0, validation.start())}"):
+                    body = body[: validation.start(1)] + without(validation[1], operand) + body[validation.end(1) :]
             lines = body.splitlines(keepends=True)
             kept[offset - 1 : offset - 1 + len(lines)] = lines
         files[name] = "".join(kept)
-    return files | {"used_locals.tf": used_locals()}
+    used = read_by(*rules.values())
+    return files | {"used_locals.tf": "locals {\n" + "".join(used[name] for name in used if name in definitions) + "}\n"}
 
 
 # The runs of each test file with only their values, and the ones that expect a refusal.
@@ -143,7 +169,7 @@ for path in sorted(module.glob("tests/*.tftest.hcl")):
         tests[path.name] = "\n".join([shared[0] if shared else "", *runs])
 
 
-def refusals(position=None):
+def refusals(taken):
     """Which validations refuse the values of each run, and what else goes wrong in it."""
     refused = {}
     with tempfile.TemporaryDirectory() as directory:
@@ -151,7 +177,7 @@ def refusals(position=None):
         # Some values are paths of files that the tests have.
         ignored = shutil.ignore_patterns(".terraform*", "examples", "*.tf", "*.tftest.hcl")
         shutil.copytree(module, copy, ignore=ignored)
-        for name, text in configuration(position).items():
+        for name, text in configuration(taken).items():
             (copy / name).write_text(text)
         for name, text in tests.items():
             (copy / "tests" / name).write_text(text)
@@ -167,7 +193,7 @@ def refusals(position=None):
         refusal = f"{diagnostic['summary']}: {diagnostic['detail']}"
         if rule := re.search(r"validation rule at ([^:]+:\d+)", diagnostic["detail"]):
             refusal = rule[1]
-        elif position is not None and (at := diagnostic.get("range")):
+        elif taken and (at := diagnostic.get("range")):
             # Without a guard, such as x != null, the condition that comes after it fails.
             line = at["start"]["line"]
             before = [place for place in validations if place.startswith(f"{at['filename']}:") and int(place.rpartition(":")[2]) <= line]
@@ -176,10 +202,9 @@ def refusals(position=None):
     return refused
 
 
-rounds = max((len(found) for _, _, found in validations.values()), default=0)
+planned = rounds()
 with ThreadPoolExecutor(2) as pool:
-    answers = pool.map(refusals, [None, *range(rounds)])
-    refused, *without_operand = answers
+    refused, *answers = pool.map(refusals, [{}, *planned])
 
 problems = []
 for run, broken in refused.items():
@@ -194,11 +219,12 @@ for place, (variable, condition, found) in validations.items():
     if not any(refused.get(run) == {place} for run in expectations):
         problems.append(f"{module}/{place}: no run breaks this validation of {variable} alone (rule 9)")
         continue
-    for (start, end, _), answer in zip(found, without_operand):
+    for operand in found:
+        answer = next(answer for taken, answer in zip(planned, answers) if taken.get(place) == operand)
         changed = (run for run in refused.keys() | answer.keys() if (place in refused.get(run, ())) != (place in answer.get(run, ())))
         if not any(changed):
-            operand = " ".join(condition[start:end].split())
-            problems.append(f"{module}/{place}: no run of {variable} needs this condition: {operand} (rule 9)")
+            text = " ".join(condition[slice(*operand[:2])].split())
+            problems.append(f"{module}/{place}: no run of {variable} needs this condition: {text} (rule 9)")
 
 total = sum(len(found) for _, _, found in validations.values())
 print(f"validations: {len(validations)}, conditions in them: {total}, runs that break one: {len(expectations)}")

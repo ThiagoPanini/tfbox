@@ -329,10 +329,12 @@ expect_refused "list of the distributions in another case" ListCloudFrontAndLogD
 expect_refused "resources of any region found by tag" FindDistributionsByTag "$no_condition" \
   "tag:GetResources on *"
 
-expect_refused "log delivery created without the tag of the tests" CreateDeliveries \
-  '{/StringLike:$/d;/aws:RequestTag\/Name:/d}' "logs:CreateDelivery on $logs:delivery:*"
-expect_refused "tag written on a delivery that has a name" CreateDeliveries \
-  '{/"Null":$/,/aws:ResourceTag\/Name:/d}' "logs:TagResource on $logs:delivery:*"
+expect_refused "log delivery created with any tag" CreateDeliveries \
+  's|aws:RequestTag/Name: tfbox-test-\*$|aws:RequestTag/Name: "*"|' "logs:CreateDelivery on $logs:delivery:*"
+expect_refused "tag written on a delivery without the tag of the tests" TagDeliveries \
+  '{/StringLike:$/d;/aws:RequestTag\/Name:/d}' "logs:TagResource on $logs:delivery:*"
+expect_refused "tag written on a delivery with a name of its own" TagDeliveries \
+  's|aws:ResourceTag/Name: tfbox-test-\*$|aws:ResourceTag/Name: "*"|' "logs:TagResource on $logs:delivery:*"
 expect_refused "delivery of someone else deleted" ChangeDeliveries "$no_condition" \
   "logs:DeleteDelivery on $logs:delivery:*"
 expect_refused "any log group of CloudFront" TestAccessLogs \

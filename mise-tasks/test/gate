@@ -22,6 +22,74 @@ locals {
 }
 TF
 
+# Terraform skips the validation of source_name when it refuses copy_of, and each condition of both
+# has a run that proves it.
+cp -R tests/gate/module "$work/related-variables"
+cat >>"$work/related-variables/variables.tf" <<'TF'
+
+variable "source_name" {
+  description = "Where the messages come from, unless this is a copy."
+  type        = string
+  default     = "orders"
+
+  validation {
+    condition     = var.source_name != null || var.copy_of != null
+    error_message = "source_name must be set, unless copy_of is."
+  }
+}
+
+variable "copy_of" {
+  description = "The queue to copy."
+  type        = string
+  default     = null
+
+  validation {
+    condition     = var.copy_of == null || var.name != "original"
+    error_message = "The original cannot be a copy."
+  }
+}
+TF
+cat >>"$work/related-variables/tests/unit.tftest.hcl" <<'TF'
+
+run "takes_a_copy_without_a_source" {
+  command = plan
+
+  variables {
+    source_name = null
+    copy_of     = "original"
+  }
+}
+
+run "takes_the_original" {
+  command = plan
+
+  variables {
+    name = "original"
+  }
+}
+
+run "rejects_neither_a_source_nor_a_copy" {
+  command = plan
+
+  variables {
+    source_name = null
+  }
+
+  expect_failures = [var.source_name]
+}
+
+run "rejects_a_copy_called_original" {
+  command = plan
+
+  variables {
+    name    = "original"
+    copy_of = "payments"
+  }
+
+  expect_failures = [var.copy_of]
+}
+TF
+
 names=()
 runs=()
 messages=()
@@ -436,6 +504,66 @@ run "rejects_a_long_tag" {
 }
 TF
 
+# Without the maximum of batch_limit, its run gives a limit that batch_size refuses: a refusal
+# that says nothing about the minimum of batch_size.
+defect condition-credited-to-another-variable validations 'no run of batch_size needs this condition: var.batch_size >= 1 (rule 9)'
+cat >>"$copy/variables.tf" <<'TF'
+
+variable "batch_limit" {
+  description = "Limit of batch_size."
+  type        = number
+  default     = 5
+
+  validation {
+    condition     = var.batch_limit >= 1 && var.batch_limit <= 9
+    error_message = "The limit must be from 1 to 9."
+  }
+}
+
+variable "batch_size" {
+  description = "Messages in a batch."
+  type        = number
+  default     = 1
+
+  validation {
+    condition     = var.batch_size >= 1 && var.batch_size <= var.batch_limit
+    error_message = "The size must be from 1 to the limit."
+  }
+}
+TF
+cat >>"$copy/tests/unit.tftest.hcl" <<'TF'
+
+run "rejects_a_limit_of_zero" {
+  command = plan
+
+  variables {
+    batch_limit = 0
+  }
+
+  expect_failures = [var.batch_limit]
+}
+
+run "rejects_a_limit_of_10" {
+  command = plan
+
+  variables {
+    batch_limit = 10
+  }
+
+  expect_failures = [var.batch_limit]
+}
+
+run "rejects_a_size_above_the_limit" {
+  command = plan
+
+  variables {
+    batch_size = 6
+  }
+
+  expect_failures = [var.batch_size]
+}
+TF
+
 defect two-validations-at-once validations 'run "rejects_a_long_name" must break one validation, and breaks: variables.tf:18; variables.tf:5 (rule 9)'
 sed -i -e 's/^    name = join.*/&\n    dead_letter_queue = { message_retention_seconds = 59 }/' \
   -e 's/\[var.name\]/[var.name, var.dead_letter_queue]/' "$copy/tests/unit.tftest.hcl"
@@ -597,6 +725,13 @@ for run in format lint standard security unit plans validations example; do
     fail "correct module: the gate must run check:$run"
   fi
 done
+
+if mise run check:validations "$work/related-variables" >"$output" 2>&1; then
+  echo "ok   variables that read each other: validations"
+else
+  cat "$output" >&2
+  fail "variables that read each other: check:validations must pass"
+fi
 
 if mise run check "$work/no-tests" >"$output" 2>&1; then
   fail "defective module: the gate must exit with an error"
