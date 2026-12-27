@@ -27,6 +27,8 @@ aws-cli = "2.44.7"
 python = "3.14.11"
 uv = "0.14.0"
 "pypi:cfn-lint" = "1.64.0"
+# Only test:ci runs it, on the JavaScript that a module generates.
+node = "26.15.1"
 
 [env]
 CHECKPOINT_DISABLE = "1"
