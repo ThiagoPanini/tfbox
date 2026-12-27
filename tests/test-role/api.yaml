@@ -1,0 +1,148 @@
+AWSTemplateFormatVersion: "2010-09-09"
+
+# The statements of the policy of the API that ask for an exception of the lint, in a
+# template that nobody applies. mise-tasks/test/test-role breaks copies of it to prove
+# that each exception asks for what confines it. The condition of a statement comes
+# last in it.
+
+Description: Throwaway policy that uses each exception of the lint for API Gateway, ACM and Cloud Map.
+
+Resources:
+  TestRoleApiPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: tfbox-ci-test-api-policy
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: CreateTestApis
+            Effect: Allow
+            Action: apigateway:POST
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/apis
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/vpclinks
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnames
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          - Sid: TagTestApisOnCreation
+            Effect: Allow
+            Action:
+              - apigateway:POST
+              - apigateway:PUT
+            Resource: !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/tags/*
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          - Sid: AttachCertificates
+            Effect: Allow
+            Action: apigateway:AddCertificateToDomain
+            Resource: !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnames
+          - Sid: ChangeTestApis
+            Effect: Allow
+            Action:
+              - apigateway:GET
+              - apigateway:POST
+              - apigateway:PUT
+              - apigateway:PATCH
+              - apigateway:DELETE
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/apis/*
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/vpclinks/*
+            Condition:
+              StringLike:
+                aws:ResourceTag/Name: tfbox-test-*
+          - Sid: ReadApiCollections
+            Effect: Allow
+            Action: apigateway:GET
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/apis
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/vpclinks
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnames
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/tags/*
+          - Sid: ImportTestCertificates
+            Effect: Allow
+            Action: acm:ImportCertificate
+            Resource: !Sub arn:${AWS::Partition}:acm:ca-central-1:${AWS::AccountId}:certificate/*
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          - Sid: TagCertificatesOnImport
+            Effect: Allow
+            Action: acm:AddTagsToCertificate
+            Resource: !Sub arn:${AWS::Partition}:acm:ca-central-1:${AWS::AccountId}:certificate/*
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+              StringEqualsIfExists:
+                acm:CertificateKeyPairOrigin: CUSTOMER_PROVIDED
+              "Null":
+                aws:ResourceTag/Name: "true"
+          - Sid: ChangeTestCertificates
+            Effect: Allow
+            Action:
+              - acm:DeleteCertificate
+              - acm:GetCertificate
+            Resource: !Sub arn:${AWS::Partition}:acm:ca-central-1:${AWS::AccountId}:certificate/*
+            Condition:
+              StringLike:
+                aws:ResourceTag/Name: tfbox-test-*
+          - Sid: DeliverAccessLogs
+            Effect: Allow
+            Action:
+              - logs:CreateLogDelivery
+              - logs:GetLogDelivery
+              - logs:UpdateLogDelivery
+              - logs:DeleteLogDelivery
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: ca-central-1
+          - Sid: ReadDiscovery
+            Effect: Allow
+            Action: servicediscovery:GetOperation
+            Resource: "*"
+          - Sid: CreateTestNamespaces
+            Effect: Allow
+            Action:
+              - servicediscovery:CreatePrivateDnsNamespace
+              - servicediscovery:TagResource
+            Resource: "*"
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          - Sid: CreateDiscoveryServices
+            Effect: Allow
+            Action: servicediscovery:CreateService
+            Resource: !Sub arn:${AWS::Partition}:servicediscovery:ca-central-1:${AWS::AccountId}:service/*
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          - Sid: ChangeTestDiscovery
+            Effect: Allow
+            Action:
+              - servicediscovery:CreateService
+              - servicediscovery:DeleteNamespace
+              - servicediscovery:DeleteService
+              - servicediscovery:GetNamespace
+              - servicediscovery:GetService
+              - servicediscovery:UpdatePrivateDnsNamespace
+              - servicediscovery:UpdateService
+            Resource:
+              - !Sub arn:${AWS::Partition}:servicediscovery:ca-central-1:${AWS::AccountId}:namespace/*
+              - !Sub arn:${AWS::Partition}:servicediscovery:ca-central-1:${AWS::AccountId}:service/*
+            Condition:
+              StringLike:
+                aws:ResourceTag/Name: tfbox-test-*
