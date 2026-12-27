@@ -695,7 +695,7 @@ variable "cors" {
 
 variable "throttling" {
   description = <<-EOT
-    Limit of the requests of each route without its own in `routes` or in `contract`. It is not a limit of the whole API: with several routes, each one takes up to this much, within the quota that all APIs of the account share in the region. AWS applies it as a target, not as a guarantee, and answers 429 above it.
+    Limit of the requests of each route without its own in `routes` or in `contract`. It is not a limit of the whole API: with several routes, each one takes up to this much, within the quota that all APIs of the account share in the region: 10,000 requests a second in most regions, unless AWS raised it. AWS applies it as a target, not as a guarantee, and answers 429 above it.
 
     - `rate_limit`: requests a second. Defaults to 1000.
     - `burst_limit`: requests of a burst above the rate. Defaults to 500.
