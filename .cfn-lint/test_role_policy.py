@@ -28,6 +28,17 @@ ALLOWED = (
     # Without the token there is no login in the registry. It opens nothing that the
     # rest of the policy does not allow.
     (r"ecr:GetAuthorizationToken", r"\*"),
+    # A zone, a change and a query logging config of Route 53 have only an id in
+    # their ARN, and a zone takes no condition by tag, so these reach every zone of
+    # the account. AWS only deletes one that has nothing but its NS and SOA records.
+    # A change of records is not here: see ALLOWED_BY_CONDITION.
+    (r"route53:(GetHostedZone|DeleteHostedZone|ChangeTagsForResource)", r"arn:aws:route53:::hostedzone/\*"),
+    (r"route53:CreateHostedZone", r"\*"),
+    (r"route53:GetChange", r"arn:aws:route53:::change/\*"),
+    (r"route53:(Create|Get|Delete)QueryLoggingConfig", r"\*"),
+    # A resource policy of CloudWatch Logs takes no resource and no condition. Route 53
+    # needs one to write the log of the queries of a zone.
+    (r"logs:(Put|Delete)ResourcePolicy", r"\*"),
 )
 # A security group and a scalable target have no name in their ARN, and are
 # confined by the Name tag, as AWS documents it: asked for in the creation, looked
@@ -38,9 +49,17 @@ GIVES_THE_NAME = {
     "ForAnyValue:StringEquals": {"aws:TagKeys": "Name"},
 }
 HAS_THE_NAME = {"StringLike": {"aws:ResourceTag/Name": "tfbox-test-*"}}
-# What an Allow may give by tag, as triples of action, resource and the condition
-# that the statement must have.
-ALLOWED_BY_TAG = (
+# A zone has only an id in its ARN too, and takes no condition by tag. What confines a
+# change of records is their names: every test zone ends in .test, a domain reserved
+# for tests, which no real public zone uses. ForAllValues also holds for a request
+# without the names, so Null refuses that one.
+CHANGES_TEST_RECORDS = {
+    "Null": {"route53:ChangeResourceRecordSetsNormalizedRecordNames": "false"},
+    "ForAllValues:StringLike": {"route53:ChangeResourceRecordSetsNormalizedRecordNames": "*tfbox-test-*.test"},
+}
+# What an Allow may give only under a condition, by a tag or by the name of a record,
+# as triples of action, resource and the condition that the statement must have.
+ALLOWED_BY_CONDITION = (
     (r"ec2:CreateSecurityGroup", r".+:security-group/\*", GIVES_THE_NAME),
     # AWS also checks the creation against the VPC, without the tags of the request.
     # This gives nothing by itself: the check against the group is still there.
@@ -60,6 +79,7 @@ ALLOWED_BY_TAG = (
     (r"application-autoscaling:TagResource", r".+:scalable-target/\$\{\*\}", {}),
     # No wildcard, which could include an action that writes tags.
     (r"(ec2|application-autoscaling):(?!Create|(?i:\w*tag))[A-Za-z]+", r".+", HAS_THE_NAME),
+    (r"route53:ChangeResourceRecordSets", r"arn:aws:route53:::hostedzone/\*", CHANGES_TEST_RECORDS),
 )
 
 
@@ -79,7 +99,7 @@ def requires(condition, required):
 def is_confined(action, arn, condition):
     return any(re.fullmatch(a, action) and re.fullmatch(r, arn) for a, r in ALLOWED) or any(
         re.fullmatch(a, action) and re.fullmatch(r, arn) and requires(condition, required)
-        for a, r, required in ALLOWED_BY_TAG
+        for a, r, required in ALLOWED_BY_CONDITION
     )
 
 
