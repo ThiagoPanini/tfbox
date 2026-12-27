@@ -194,14 +194,20 @@ def of_tests(identifiers):
     return [identifier for identifier in identifiers if name_of(identifier).startswith(PREFIX)]
 
 
-def every_page(operation, **options):
-    """Every item of a listing of API Gateway whose pages the CLI does not follow."""
-    page = aws("apigatewayv2", operation, **options)
+def every_item(read, cursor, option):
+    """Every item of a listing whose pages the CLI does not follow. read gives the page that its options ask for, and a
+    page names the next one in cursor, which read takes back as option."""
+    page = read()
     items = page.get("Items", [])
-    while page.get("NextToken"):
-        page = aws("apigatewayv2", operation, next_token=page["NextToken"], **options)
+    while page.get(cursor):
+        page = read(**{option: page[cursor]})
         items += page.get("Items", [])
     return items
+
+
+def every_page(operation, **options):
+    """Every item of a listing of API Gateway whose pages the CLI does not follow."""
+    return every_item(lambda **page: aws("apigatewayv2", operation, **options, **page), "NextToken", "next_token")
 
 
 def named_for_tests(resources, id_key):
@@ -352,13 +358,12 @@ def delete_distribution(identifier):
 
 
 def every_cloudfront_item(operation, listing, **options):
-    """Every item of a listing of CloudFront whose pages the CLI does not follow."""
-    page = aws("cloudfront", operation, **options).get(listing, {})
-    items = page.get("Items", [])
-    while page.get("NextMarker"):
-        page = aws("cloudfront", operation, marker=page["NextMarker"], **options).get(listing, {})
-        items += page.get("Items", [])
-    return items
+    """Every item of a listing of CloudFront whose pages the CLI does not follow. Each page comes under listing."""
+
+    def read(**page):
+        return aws("cloudfront", operation, **options, **page).get(listing, {})
+
+    return every_item(read, "NextMarker", "marker")
 
 
 def vpc_origins():
