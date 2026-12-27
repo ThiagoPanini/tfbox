@@ -280,6 +280,18 @@ run "rejects_a_period_at_the_end" {
   expect_failures = [var.subject_alternative_names]
 }
 
+run "rejects_a_name_of_254_characters" {
+  command = plan
+
+  variables {
+    # Within the limit of each label, of 63 characters.
+    subject_alternative_names = [join(".", concat([for _ in range(121) : "a"], ["examples.com"]))]
+    zone_ids                  = {}
+  }
+
+  expect_failures = [var.subject_alternative_names]
+}
+
 run "rejects_too_many_names" {
   command = plan
 
