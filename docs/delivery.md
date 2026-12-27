@@ -22,7 +22,7 @@ Entre nele com a ferramenta `EnterWorktree`, pelo `path`, rode `mise run setup` 
 
 Um trabalho sem spec, como uma retrospectiva, usa a `feature/harness`, do passo 2.
 
-Antes do primeiro ticket, leia todos eles e peça ao mantenedor, numa só mensagem, os passos que só ele faz. A sessão da AWS (`aws login --profile tfbox`), que vale por até 12 horas, entra aqui. Só espera a revisão o passo que aplica algo escrito nesta spec, como o papel de teste.
+Antes do primeiro ticket, leia todos eles e peça ao mantenedor, numa só mensagem, os passos que só ele faz. A sessão da AWS (`aws login --profile tfbox`) entra aqui: ela dura no máximo 12 horas e pode vencer bem antes. Só espera a revisão o passo que aplica algo escrito nesta spec, como o papel de teste.
 
 **Se ele pediu uma execução sem acompanhamento, nada espera por ele.** A sessão da AWS já vem aberta: confira que ela responde. Na dúvida, decida pela spec e pelo padrão de módulo, registre no ticket e siga. O que só ele pode decidir vai para um comentário na spec.
 
@@ -43,6 +43,7 @@ git push -u origin HEAD:refs/heads/feature/harness
 - **Push recusado**: outra sessão chegou antes. Volte a esperar e, na sua vez, rode `git rebase origin/main` e o gate antes de tentar de novo.
 - **O papel vem antes da limpeza**: [reaplique-o](aws-test-role.md#aplicar-e-reaplicar) antes do push que leva a limpeza nova, porque ela lista os tipos novos em toda execução.
 - **O PR** sai com `gh pr create --head feature/harness` e segue o passo 4. No merge, leve a `main` para a branch da spec com `git merge origin/main`, e apague o worktree e a branch local.
+- **Serviço novo no papel**: depois do merge, integre o ticket do núcleo do módulo, faça o push e espere o apply real dele antes de integrar os outros. A AWS pede permissões que a referência de autorização não lista, e só o apply as mostra, enquanto a sessão ainda está aberta.
 - **Uma permissão que falte depois** volta por aqui, num PR pequeno. Com o papel reaplicado, rode de novo o apply que falhou, sem esperar o merge: `gh run rerun <id> --failed`. Já um conserto na limpeza pode ir na branch da spec.
 - **Branch parada**, sem commit nem execução da CI há mais de 2 horas: a sessão dona caiu. Termine o PR dela e siga com o seu.
 
@@ -74,7 +75,7 @@ Os gates da máquina esperam uns pelos outros, mesmo em worktrees e sessões dif
 
 ### Com subagentes
 
-Um subagente que implementa recebe o número do ticket, o caminho do worktree e este passo. A sessão principal integra, faz o push e escreve nas issues. Ponha no prompt o que nenhum documento mostra:
+Um subagente que implementa recebe o número do ticket, o caminho do worktree e este passo, e da spec lê só as seções que o ticket cita. A sessão principal integra, faz o push e escreve nas issues. Ponha no prompt o que nenhum documento mostra:
 
 - Rascunhos ficam em `~/.cache/tfbox-worktrees/`, porque o `/tmp` pode ser memória e sumir numa queda.
 - O `terraform-ls` é do editor do mantenedor, e continua rodando mesmo que ocupe muita memória.

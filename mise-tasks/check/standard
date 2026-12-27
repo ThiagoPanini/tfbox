@@ -31,6 +31,17 @@ JUSTIFIED_EXCEPTION = re.compile(
 )
 TOOL_FILES = re.compile(r"\.trivyignore.*|trivy\.ya?ml|\.tflint\.hcl|\.shellcheckrc")
 
+ZONE_ID = r'"[a-z]{3,5}\d-az\d+"'
+# A whole string that names a zone, as "ca-central-1a" or "cac1-az1".
+ZONE = re.compile(rf'"[a-z]{{2}}(-gov)?-[a-z]+-\d[a-z]"|{ZONE_ID}')
+# The zones that an example may write are the ones to leave out, by their IDs, which mean the same
+# zone in every account: in the argument of the data source that does that, or in a list of its
+# own, right under the comment that says where it comes from.
+ZONE_IDS = rf"\[[\s,]*(?:{ZONE_ID}[\s,]*)*\]"
+ZONES_LEFT_OUT = re.compile(
+    rf"^[ \t]*(exclude_zone_ids|#.{{20,}}\n[ \t]*zones_without_\w+)[ \t]*=[ \t]*{ZONE_IDS}", re.M
+)
+
 module = Path(os.environ["usage_module"])
 files = {
     str(path.relative_to(module)): path
@@ -216,6 +227,17 @@ def check_region():
             report(name, "must not set the region, which comes from the environment (rule 1)")
 
 
+def check_zones():
+    """A zone is of one region, and an example runs where the environment says."""
+    for name, text in texts.items():
+        if name.startswith("examples/") and ZONE.search(without_comments(ZONES_LEFT_OUT.sub("", text))):
+            report(
+                name,
+                "must not fix an availability zone: read the zones of the region. Only the ones to leave out are written, "
+                'as IDs, in "exclude_zone_ids" or in a "zones_without_<what>" list under a comment that says why (rule 1)',
+            )
+
+
 def check_locks():
     """An object locked in the COMPLIANCE mode holds its bucket in the account until the date, and
     not even the root user deletes it. IAM cannot refuse this mode in the default of a bucket."""
@@ -247,6 +269,7 @@ check_versions()
 check_unit_tests()
 check_nulls()
 check_region()
+check_zones()
 check_locks()
 check_exceptions()
 

@@ -84,7 +84,12 @@ def wait_for_checks(run, interval):
 
 def examples_of(job):
     """What each example of an apply created, and which resource took longer."""
-    log = output_of("gh", "run", "view", "--job", str(job["databaseId"]), "--log")
+    module = job["name"].removeprefix("apply / ")
+    try:
+        log = output_of("gh", "run", "view", "--job", str(job["databaseId"]), "--log")
+    except subprocess.CalledProcessError:
+        # It fails at times, and the rest of the summary does not depend on it.
+        return [f"{module}: GitHub did not give the log of its apply, so what it created is not told"]
     created, slowest = {}, {}
     for example, text in re.findall(r"\[(basic|complete)\] (.*)", log):
         if match := re.match(r"Apply complete! Resources: (\d+) added", text):
@@ -92,7 +97,6 @@ def examples_of(job):
         if match := re.match(r"(\S+): Creation complete after (?:(\d+)m)?(\d+)s", text):
             took = 60 * int(match[2] or 0) + int(match[3])
             slowest[example] = max(slowest.get(example, (0, "")), (took, match[1]))
-    module = job["name"].removeprefix("apply / ")
     return [
         f"{module} {example}: {count} created, {slowest[example][1]} in {slowest[example][0]}s, second plan empty"
         for example, count in sorted(created.items())

@@ -95,7 +95,7 @@ def call(*names, zones='"example.com" = "Z1"', more=""):
 
 NAMES = ("example.com", "*.example.com", "www.example.com")
 BEFORE = issued(*NAMES)
-OTHER_CERTIFICATE = {CERTIFICATE: "replace", WAIT: "replace"}
+OTHER_CERTIFICATE = {CERTIFICATE: "create_then_delete", WAIT: "replace"}
 SAME_RECORDS = {record("example.com"): "update", record("www.example.com"): "update"}
 
 CASES = {
