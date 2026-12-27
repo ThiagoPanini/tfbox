@@ -49,16 +49,17 @@ jobs:
     # fails, and so that a cancelled run still cleans what it created.
     if: >-
       always()
-      && github.ref == 'refs/heads/feature/improving-modules'
+      && startsWith(github.ref, 'refs/heads/feature/')
       && needs.changes.result == 'success'
       && needs.changes.outputs.modules != '[]'
     permissions:
       actions: read
       contents: read
       id-token: write
-    # One run at a time, and never cancelled by a push. Only the newest one waits.
+    # One run at a time, whatever its branch, and never cancelled by a push: the others wait in line.
     concurrency:
       group: aws-test
+      queue: max
     uses: ./.github/workflows/apply.yml
     with:
       modules: ${{ needs.changes.outputs.modules }}

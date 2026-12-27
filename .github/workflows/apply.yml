@@ -23,6 +23,8 @@ on:
 # asking for it again here would be a deadlock.
 concurrency:
   group: ${{ github.event_name == 'workflow_dispatch' && 'aws-test' || format('apply-{0}', github.run_id) }}
+  # Without it, a cleanup run by hand would cancel every apply that waits.
+  queue: max
 
 permissions:
   contents: read

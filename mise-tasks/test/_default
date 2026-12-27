@@ -11,7 +11,7 @@ set -euo pipefail
 # ones of the other locks taken here, or mise would refuse theirs.
 
 status=0
-mise run --continue-on-error --output summary test:ci ::: test:github-settings &
+mise run --continue-on-error --output summary test:ci ::: test:github-settings ::: test:test-role &
 light=$!
 # One after the other: each of them already runs four Terraforms at a time, and eight
 # need more memory than an ordinary machine has.

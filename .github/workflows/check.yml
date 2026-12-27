@@ -43,7 +43,8 @@ jobs:
         run: >-
           mise run --continue-on-error --output summary
           check:lock ::: check:scripts ::: check:test-role ::: check:module-codes
-          ::: check:commits ::: check:secrets origin/main..HEAD ::: test:github-settings
+          ::: check:commits ::: check:secrets origin/main..HEAD
+          ::: test:github-settings ::: test:test-role
 
   harness:
     if: inputs.harness

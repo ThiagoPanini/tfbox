@@ -4,9 +4,9 @@ A CI do tfbox prova os módulos com apply real usando o papel `tfbox-ci-test-rol
 
 ## Aplicar e reaplicar
 
-Aplique uma vez e reaplique quando um PR mudar `infra/test-role/`, o que acontece quando um módulo exige um serviço ou uma permissão nova.
+Aplique uma vez e reaplique quando mudar `infra/test-role/`, o que acontece quando um módulo exige um serviço ou uma permissão nova. Essa mudança vai pela `feature/harness` ([passo 2 da entrega](delivery.md#2-entregar-antes-o-que-é-de-todas-as-specs)). O roteiro só aceita a ponta dela, ou a da `main` quando ela não existe: o papel é um só para todas as specs, e lido de outra branch ele perderia o que uma delas acabou de ganhar.
 
-**O agente reaplica** com o commit já no remoto e a sessão que o mantenedor abre com `aws login --profile tfbox`:
+**O agente reaplica** do worktree da `feature/harness`, com o commit já no remoto e a sessão que o mantenedor abre com `aws login --profile tfbox`:
 
 ```bash
 set -o pipefail; AWS_PROFILE=tfbox REF=$(git rev-parse HEAD) infra/test-role/apply.sh 2>&1 | sed -E 's/[0-9]{12}/<conta>/g'
@@ -16,7 +16,7 @@ Ele avisa antes, mostrando o diff de `infra/test-role/`. O `sed` deixa o ID da c
 
 **O mantenedor aplica** pelo CloudShell. O roteiro vem de uma branch em que agentes escrevem e roda com credenciais de administrador, então leia antes e aplique exatamente o commit que leu:
 
-1. Leia `infra/test-role/` no commit que vai aplicar. Numa reaplicação, leia o diff em [`main...feature/improving-modules`](https://github.com/ThiagoPanini/tfbox/compare/main...feature/improving-modules).
+1. Leia `infra/test-role/` no commit que vai aplicar. Numa reaplicação, leia o diff em [`main...feature/harness`](https://github.com/ThiagoPanini/tfbox/compare/main...feature/harness).
 2. No CloudShell da conta, com um usuário que administre IAM e CloudFormation, rode trocando `<sha>` por esse commit:
 
 ```bash
@@ -73,7 +73,7 @@ Uma regra o IAM não cobra: **nenhum exemplo inicia uma tarefa ECS**. O serviço
 
 ## Pedir uma permissão nova
 
-Se a CI falhar com `AccessDenied`, a correção é no template, nunca no teste.
+Se a CI falhar com `AccessDenied`, a correção é no template, pela `feature/harness`, nunca no teste.
 
 Antes de escrever a permissão, confira as fontes:
 
@@ -111,7 +111,7 @@ Para um serviço novo:
 - No IAM, além de roles e políticas, envia, lê, marca com tag e apaga certificados de servidor. A chave privada entra no envio, e a AWS não a devolve. No ACM, não faz nada: o ARN de um certificado de lá é um identificador aleatório, e o papel alcançaria os que não são de teste.
 - Toda role que ele cria leva o boundary, que ele não consegue remover. As exceções são duas service-linked roles, as únicas desse tipo que ele pode criar: a do ECS e a do Application Auto Scaling para o ECS. As permissões delas são fixadas pela AWS, e só o serviço de cada uma a assume. A do [Elastic Load Balancing](#service-linked-role-do-elastic-load-balancing) e a do [Contributor Insights do DynamoDB](#service-linked-role-do-contributor-insights-do-dynamodb) são criadas à parte. Só passa roles de teste, e só ao Lambda e às tarefas do ECS.
 - Não altera a si mesmo, as próprias políticas nem o boundary.
-- Só é assumido por este repositório, pelo environment `aws-test`, que só aceita a branch `feature/improving-modules`.
+- Só é assumido por este repositório, pelo environment `aws-test`, que só aceita as branches `feature/*`.
 
 **Nenhum contêiner de teste roda, mas não é o IAM que garante isso.** O IAM não limita quantas tarefas um serviço pede, e o auto scaling pode aumentá-las com a própria role. A garantia vem de duas coisas: os exemplos pedem zero tarefas, e uma tarefa de teste não teria IP público nem outra rota para a internet, de onde vem a imagem. Sem a imagem, o contêiner não começa.
 
@@ -123,15 +123,15 @@ Antes de mudar a limpeza, ou se ela reprovar, leia o comentário de abertura de 
 
 A limpeza não apaga o backup de sistema do DynamoDB. A AWS cria um quando uma tabela com backup contínuo é apagada, guarda-o por 35 dias, sem custo, e o apaga sozinha. Não é sobra.
 
-Uma execução que não aplica nada não toca a AWS, nem para limpar. Para limpar à mão, com a branch de trabalho no remoto, que é a única que recebe credenciais:
+Uma execução que não aplica nada não toca a AWS, nem para limpar. Para limpar à mão, use qualquer branch `feature/` que esteja no remoto, porque só elas recebem credenciais. A limpeza espera a vez, atrás dos applies em andamento:
 
 ```bash
-gh workflow run apply.yml --ref feature/improving-modules
+gh workflow run apply.yml --ref <branch>
 ```
 
 ## Limites conhecidos
 
-O IAM não fecha estes pontos. Quem controla o código que roda na branch de trabalho controla o que o papel faz.
+O IAM não fecha estes pontos. Quem controla o código que roda numa branch `feature/` controla o que o papel faz.
 
 - `ca-central-1` é reservada aos testes: **não crie nada nela**. Listagens não aceitam restrição por prefixo, e a limpeza depende delas, então o papel enxerga o que existir na região, inclusive as variáveis de ambiente das funções Lambda (`lambda:ListFunctions`) e das task definitions (`ecs:DescribeTaskDefinition`), e o nome de todo cluster, serviço, repositório, alarme, load balancer e target group.
 - **A região não pode ganhar NAT, gateway nem endpoint de VPC.** O internet gateway que a VPC padrão já tem só atende quem tem IP público. Qualquer outra saída deixaria uma tarefa de teste puxar a imagem e rodar.

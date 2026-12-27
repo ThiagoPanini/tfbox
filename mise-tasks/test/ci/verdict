@@ -6,7 +6,7 @@ set -euo pipefail
 
 . tests/ci/lib.sh
 
-export GITHUB_REF_NAME=feature/improving-modules
+export GITHUB_REF_NAME=feature/spec-1
 
 # The needs context of the aggregator job, from the two outputs of the changes
 # job, its result, the ones of the jobs repository, harness and modules, in

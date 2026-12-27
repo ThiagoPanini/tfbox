@@ -39,6 +39,9 @@ expect passes "aws/alpha complete: 2 created, module.a.aws_x.this in 65s, second
 new_run "real apply that takes too long" "success 1 apply / pending" "success 1 apply / aws/alpha" "success 1 apply / cleanup"
 expect passes "real apply: 3min06s, OVER the 3min that ADR-0001 allows" ci/watch
 
+new_run "real apply of a hosted zone" "success 1 apply / pending" "success 1 apply / aws/route53-zone" "success 1 apply / cleanup"
+expect passes "real apply: 3min06s, of the 4min that ADR-0001 allows" ci/watch
+
 new_run "real apply of a load balancer" "success 1 apply / aws/load-balancer" "success 1 check / aws/beta" "success 1 apply / cleanup"
 expect passes "real apply: 3min06s, of the 6min that ADR-0001 allows" ci/watch
 
@@ -67,11 +70,11 @@ expect passes "checks over" ci/watch
 output=$(<"$FAKE_GITHUB/run-51")
 expect_absent running
 
-# And here twice, or the apply would still be running.
+# And here too: the apply that was waiting is only running by then.
 new_run "checks over while the apply waits for its turn" "success 1 check / aws/alpha" "queued 1 apply / pending"
 expect passes "checks over" ci/watch
 output=$(<"$FAKE_GITHUB/run-51")
-expect_absent running
+expect_absent queued
 
 new_run "check that failed" "failure 1 check / aws/alpha" "skipped 1 check / harness" "running 1 apply / pending"
 expect fails "did not succeed: check / aws/alpha" ci/watch
