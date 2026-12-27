@@ -4,8 +4,8 @@ AWSTemplateFormatVersion: "2010-09-09"
 #
 # Contract with the CI: resources are prefixed `tfbox-test-`, in their name or in
 # their Name tag, and every role created by a test carries the
-# `tfbox-ci-test-boundary` policy. They live in ca-central-1, except for Route 53,
-# which is global, and the log of its queries, which only exists in us-east-1.
+# `tfbox-ci-test-boundary` policy. They live in ca-central-1, except for Route 53
+# and CloudFront, which are global, and their logs, which only exist in us-east-1.
 # IAM cannot limit how many tasks a service runs. The examples ask for none, and a
 # task would have no way out to pull an image: it gets no public IP, and a service
 # only goes to the subnets of the default VPC, which has no NAT, no endpoint and no
@@ -18,6 +18,9 @@ AWSTemplateFormatVersion: "2010-09-09"
 # and can delete one that has no records of its own. It creates a public zone by
 # itself, and a private one only through an AWS service, as Cloud Map creates the
 # zone of a namespace.
+# A distribution has only an id in its ARN too, and is confined by its Name tag. The
+# role does not list them. An origin access control and a response headers policy take
+# no condition, so it reads and deletes every one of the account.
 # ca-central-1 is reserved for tests: listings and the default event bus expose
 # whatever else lives in it.
 # How to apply and reapply: docs/aws-test-role.md.
@@ -173,7 +176,7 @@ Resources:
           # Listing has no resource level permission. The cleanup by prefix needs
           # it, and therefore sees metadata of the whole account. The examples also
           # look up the default VPC, where the role builds no network: what it does
-          # with networks of its own is in the last policy.
+          # with networks of its own is in TestRoleNetworkPolicy.
           - Sid: List
             Effect: Allow
             Action:
@@ -216,15 +219,18 @@ Resources:
             Resource: "*"
 
           # What the role can never do.
-          # IAM and Route 53 are global, and IAM counts a request to Route 53 as one of
-          # us-east-1, where the log of its queries also lives. The logs have their own
-          # denial, DenyLogsOfOtherRegions, in the second policy.
+          # IAM, Route 53 and CloudFront are global, and IAM counts a request to the last
+          # two as one of us-east-1, where their logs also live. The tagging API finds the
+          # distributions there, and the policy of CloudFront keeps it to that region. The
+          # logs have their own denial, DenyLogsOfOtherRegions, in the second policy.
           - Sid: DenyOtherRegions
             Effect: Deny
             NotAction:
               - iam:*
               - route53:*
+              - cloudfront:*
               - logs:*
+              - tag:GetResources
             Resource: "*"
             Condition:
               StringNotEquals:
@@ -972,6 +978,150 @@ Resources:
               - ec2:CreateVpcEndpoint
             Resource: !Sub arn:${AWS::Partition}:ec2:ca-central-1:${AWS::AccountId}:vpc/${DefaultVpcId}
 
+  # What a distribution needs, with its functions, VPC origin and access log. CloudFront
+  # is global, IAM counts a request to it as one of us-east-1, and it only delivers its
+  # access log through that region. The denials of the first policy also apply to it.
+  TestRoleCloudFrontPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: tfbox-ci-test-cloudfront-policy
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # Of these, only a function has its name in the ARN. The others are confined by
+          # their Name tag, as a security group is: the creation must carry it, a later
+          # action looks for it, and nothing writes a tag again.
+          - Sid: CreateCloudFrontResources
+            Effect: Allow
+            Action:
+              - cloudfront:CreateDistribution
+              - cloudfront:CreateVpcOrigin
+              - cloudfront:CreateFunction
+              - cloudfront:CreateKeyValueStore
+            Resource: "*"
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          # AWS checks the tag of a new one apart, on an asterisk in the place of its id. To
+          # IAM, ${*} is that asterisk and not a wildcard: one that exists gets no tag.
+          - Sid: TagOnCreation
+            Effect: Allow
+            Action: cloudfront:TagResource
+            Resource:
+              - !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${!*}
+              - !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:vpcorigin/${!*}
+              - !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:key-value-store/${!*}
+          - Sid: TestFunctionsAndStores
+            Effect: Allow
+            Action: cloudfront:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:function/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:key-value-store/tfbox-test-*
+          - Sid: ChangeTestDistributions
+            Effect: Allow
+            Action:
+              - cloudfront:GetDistribution
+              - cloudfront:UpdateDistribution
+              - cloudfront:DeleteDistribution
+              - cloudfront:AllowVendedLogDeliveryForResource
+              - cloudfront:GetVpcOrigin
+              - cloudfront:DeleteVpcOrigin
+              - cloudfront:DescribeKeyValueStore
+              - cloudfront:DeleteKeyValueStore
+            Resource: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:*
+            Condition:
+              StringLike:
+                aws:ResourceTag/Name: tfbox-test-*
+          # Neither takes a tag or a condition, so these reach every one of the account. AWS
+          # refuses to delete one that a distribution uses.
+          - Sid: CreateOriginAccessControlsAndHeadersPolicies
+            Effect: Allow
+            Action:
+              - cloudfront:CreateOriginAccessControl
+              - cloudfront:CreateResponseHeadersPolicy
+            Resource: "*"
+          - Sid: ReadAndDeleteOriginAccessControls
+            Effect: Allow
+            Action:
+              - cloudfront:GetOriginAccessControl
+              - cloudfront:DeleteOriginAccessControl
+            Resource: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:origin-access-control/*
+          - Sid: ReadAndDeleteHeadersPolicies
+            Effect: Allow
+            Action:
+              - cloudfront:GetResponseHeadersPolicy
+              - cloudfront:DeleteResponseHeadersPolicy
+            Resource: !Sub arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:response-headers-policy/*
+          # Not cloudfront:ListDistributions, which shows the headers that every distribution
+          # of the account sends to its origins, where a secret usually goes. A VPC origin
+          # also reads the internet gateways, which ReadNetworks of the networks gives.
+          - Sid: ListCloudFrontAndLogDeliveries
+            Effect: Allow
+            Action:
+              - cloudfront:ListFunctions
+              - cloudfront:ListKeyValueStores
+              - cloudfront:ListOriginAccessControls
+              - cloudfront:ListResponseHeadersPolicies
+              - cloudfront:ListVpcOrigins
+              - cloudfront:ListTagsForResource
+              - logs:DescribeDeliveries
+              - logs:DescribeDeliverySources
+              - logs:DescribeDeliveryDestinations
+              - logs:DescribeConfigurationTemplates
+              - logs:ListTagsForResource
+            Resource: "*"
+          # How a distribution is found without the list of them. It shows the ARN and the
+          # tags of all that has a tag in the region.
+          - Sid: FindDistributionsByTag
+            Effect: Allow
+            Action: tag:GetResources
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: us-east-1
+          - Sid: TestAccessLogs
+            Effect: Allow
+            Action: logs:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:log-group:/aws/cloudfront/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:delivery-source:tfbox-test-*
+              - !Sub arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:delivery-destination:tfbox-test-*
+          # A delivery has only an id in its ARN. No key tells its creation apart, and one
+          # that has a name already is refused.
+          - Sid: CreateDeliveries
+            Effect: Allow
+            Action:
+              - logs:CreateDelivery
+              - logs:TagResource
+            Resource: !Sub arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:delivery:*
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+              "Null":
+                aws:ResourceTag/Name: "true"
+          - Sid: ChangeDeliveries
+            Effect: Allow
+            Action:
+              - logs:GetDelivery
+              - logs:DeleteDelivery
+            Resource: !Sub arn:${AWS::Partition}:logs:us-east-1:${AWS::AccountId}:delivery:*
+            Condition:
+              StringLike:
+                aws:ResourceTag/Name: tfbox-test-*
+          # The first VPC origin of an account makes CloudFront create this role on behalf of
+          # the caller. As the one of ECS, it carries no boundary.
+          - Sid: CreateVpcOriginServiceLinkedRole
+            Effect: Allow
+            Action: iam:CreateServiceLinkedRole
+            Resource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/aws-service-role/vpcorigin.cloudfront.amazonaws.com/AWSServiceRoleForCloudFrontVPCOrigin
+            Condition:
+              StringEquals:
+                iam:AWSServiceName: vpcorigin.cloudfront.amazonaws.com
+
   TestRole:
     Type: AWS::IAM::Role
     Properties:
@@ -981,6 +1131,7 @@ Resources:
         - !Ref TestRoleOptionalPolicy
         - !Ref TestRoleApiPolicy
         - !Ref TestRoleNetworkPolicy
+        - !Ref TestRoleCloudFrontPolicy
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:
