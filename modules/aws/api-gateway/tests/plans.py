@@ -566,7 +566,7 @@ CASES = {
     "link_subnets_changed": case(
         link_call(subnets='["subnet-a", "subnet-c"]'),
         link_api(),
-        {"aws_apigatewayv2_vpc_link.this[0]": "replace", "aws_apigatewayv2_integration.this[\"ANY /app/{proxy+}\"]": "update"},
+        {"aws_apigatewayv2_vpc_link.this[0]": "create_then_delete", "aws_apigatewayv2_integration.this[\"ANY /app/{proxy+}\"]": "update"},
     ),
     "authorizer_changes_kind": case(
         call(f'authorizers = {{ login = {{ lambda = {{ arn = "{AUTHORIZER_FUNCTION}" }} }} }}', get="login"),

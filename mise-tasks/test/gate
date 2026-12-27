@@ -216,6 +216,43 @@ TF
 defect region-of-a-one-line-provider standard 'tests/unit.tftest.hcl: must not set the region'
 printf '\nprovider "aws" { region = "ca-central-1" }\n' >>"$copy/tests/unit.tftest.hcl"
 
+defect fixed-zone standard 'examples/basic/main.tf: must not fix an availability zone'
+printf '\nlocals {\n  zones = ["ca-central-1a", "ca-central-1b"]\n}\n' >>"$copy/examples/basic/main.tf"
+
+# The list says which zones to leave out, and the comment above it why.
+defect fixed-zone-without-a-reason standard 'examples/complete/main.tf: must not fix an availability zone'
+printf '\nlocals {\n  zones_without_vpc_link = ["cac1-az4"]\n}\n' >>"$copy/examples/complete/main.tf"
+
+# A name is a different zone in each account, so a list of names leaves out the wrong one.
+defect fixed-zone-left-out-by-name standard 'examples/complete/main.tf: must not fix an availability zone'
+cat >>"$copy/examples/complete/main.tf" <<'TF'
+
+locals {
+  # A VPC link is not taken in every zone of the region.
+  zones_without_vpc_link = ["ca-central-1a"]
+}
+TF
+
+defect zones-left-out standard '] passed'
+cat >>"$copy/examples/complete/main.tf" <<'TF'
+
+locals {
+  # A VPC link is not taken in every zone of the region.
+  zones_without_vpc_link = [
+    "cac1-az4",
+    "use1-az3",
+  ]
+}
+TF
+
+defect zones-left-out-of-the-data-source standard '] passed'
+cat >>"$copy/examples/complete/main.tf" <<'TF'
+
+data "aws_availability_zones" "available" {
+  exclude_zone_ids = ["cac1-az4"]
+}
+TF
+
 defect irreversible-lock standard 'examples/complete/main.tf: must not use the COMPLIANCE mode of Object Lock'
 cat >>"$copy/examples/complete/main.tf" <<'TF'
 
@@ -299,6 +336,18 @@ sed -i 's/"name": "CASE",/&\n    "sensitive_attributes": ["name"],/' "$copy/test
 
 defect plan-without-the-change plans 'renamed: expected aws_sqs_queue.this replace, and the plan has no change'
 sed -i '0,/= var.name$/s//= "renamed"/' "$copy/main.tf"
+
+# The queue is deleted before the new one is created, unless the module says otherwise.
+expects_the_new_one_first() {
+  sed -i 's/{QUEUE: "replace"}/{QUEUE: "create_then_delete"}/' "$copy/tests/plans.py"
+}
+
+defect replacement-in-the-other-order plans 'renamed: expected aws_sqs_queue.this create_then_delete, and the plan has aws_sqs_queue.this delete_then_create'
+expects_the_new_one_first
+
+defect replacement-in-the-expected-order plans '] passed'
+expects_the_new_one_first
+sed -i '0,/= var.region$/s//&\n\n  lifecycle {\n    create_before_destroy = true\n  }/' "$copy/main.tf"
 
 defect refusal-that-does-not-come plans "long_name: must be refused with 'at most 76 characters', and got: no error"
 sed -i 's/<= 76/<= 80/' "$copy/variables.tf"
