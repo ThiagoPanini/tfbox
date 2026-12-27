@@ -1,3 +1,10 @@
+# A VPC link is not taken in every zone. These are the ones left out of the table of
+# https://docs.aws.amazon.com/apigateway/latest/developerguide/http-api-vpc-links.html
+locals {
+  zones_without_vpc_link = ["ape1-az1", "apne1-az3", "apne2-az4", "cac1-az4", "euw3-az2", "use1-az3", "usw1-az2"]
+  link_subnet_ids        = [for subnet in data.aws_subnet.default : subnet.id if !contains(local.zones_without_vpc_link, subnet.availability_zone_id)]
+}
+
 # Every option of the module. Further down are the neighbours of its destinations, and the
 # certificate of its domain.
 module "api" {
@@ -7,7 +14,7 @@ module "api" {
   description = "Orders of a shop"
 
   # A link into the default VPC, for the private destinations.
-  vpc_link = { vpc_id = data.aws_vpc.default.id, subnet_ids = data.aws_subnets.link.ids }
+  vpc_link = { vpc_id = data.aws_vpc.default.id, subnet_ids = local.link_subnet_ids }
 
   integrations = {
     # The whole function fits in, and its timeout is compared with the wait of the API.
@@ -229,7 +236,7 @@ resource "aws_lambda_function" "this" {
 }
 
 resource "aws_lambda_alias" "live" {
-  name             = "live"
+  name             = "${var.name_prefix}live"
   function_name    = aws_lambda_function.this["orders"].function_name
   function_version = "$LATEST"
 }
@@ -266,17 +273,17 @@ data "aws_vpc" "default" {
   default = true
 }
 
-# Subnets of the zones of ca-central-1 that take a VPC link. In another region, name two that do.
-data "aws_subnets" "link" {
+data "aws_subnets" "default" {
   filter {
     name   = "vpc-id"
     values = [data.aws_vpc.default.id]
   }
+}
 
-  filter {
-    name   = "availability-zone-id"
-    values = ["cac1-az1", "cac1-az2"]
-  }
+data "aws_subnet" "default" {
+  for_each = toset(data.aws_subnets.default.ids)
+
+  id = each.value
 }
 
 resource "aws_security_group" "load_balancer" {
@@ -293,7 +300,7 @@ resource "aws_lb" "main" {
   name                       = "${var.name_prefix}app"
   internal                   = true
   load_balancer_type         = "application"
-  subnets                    = data.aws_subnets.link.ids
+  subnets                    = local.link_subnet_ids
   security_groups            = [aws_security_group.load_balancer.id]
   drop_invalid_header_fields = true
 }

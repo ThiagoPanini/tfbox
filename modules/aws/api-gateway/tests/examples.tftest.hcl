@@ -19,7 +19,7 @@ run "accepts_what_is_only_known_at_the_apply" {
   }
 
   override_data {
-    target = data.aws_subnets.link
+    target = data.aws_subnets.default
     values = { ids = ["subnet-a", "subnet-b"] }
   }
 
