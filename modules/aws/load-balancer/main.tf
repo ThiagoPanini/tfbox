@@ -81,6 +81,51 @@
  * traffic go from the load balancer to its tasks. The rule that lets the clients in
  * to the load balancer is yours, in `security_group` or in a group that you give it.
  *
+ * An HTTP API of the `api-gateway` module can be that client. It reaches the load
+ * balancer, which stays internal, through a VPC link that it creates, and it writes the
+ * rule that lets it in, so `ingress_rules` stays empty. The certificate of the HTTPS
+ * listener must be from a public authority: with a self-signed one, or with one from a
+ * private authority, the `apply` succeeds and the requests fail. This is the load
+ * balancer of that case, with the API in front of the `orders` service:
+ *
+ * ```hcl
+ * module "load_balancer" {
+ *   source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/load-balancer/vX.Y.Z"
+ *
+ *   name       = "main"
+ *   type       = "application"
+ *   subnet_ids = var.subnet_ids
+ *   https      = { certificate_arn = var.certificate_arn } # from a public authority
+ *
+ *   # No rule of yours: the API writes the one that lets it in.
+ *   security_group = {
+ *     vpc_id        = var.vpc_id
+ *     ingress_rules = {}
+ *   }
+ * }
+ *
+ * module "api" {
+ *   source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/api-gateway/vX.Y.Z"
+ *
+ *   name     = "shop"
+ *   vpc_link = { vpc_id = var.vpc_id, subnet_ids = var.subnet_ids }
+ *
+ *   integrations = {
+ *     orders = {
+ *       load_balancer = {
+ *         listener_arn   = module.load_balancer.https_listener_arn
+ *         server_name    = "orders.example.com" # a name on the certificate
+ *         security_group = { id = module.load_balancer.security_group_id }
+ *       }
+ *     }
+ *   }
+ *
+ *   routes = {
+ *     "ANY /orders/{proxy+}" = { integration = "orders", authorization = "iam" }
+ *   }
+ * }
+ * ```
+ *
  * Changing `name`, `type` or `internal` recreates the load balancer, with another DNS
  * name. So does taking a subnet out of a Network Load Balancer, or changing one of its
  * fixed addresses. When services of the same configuration use the load balancer,
