@@ -17,6 +17,7 @@ Terraform modules for AWS, secure by default and versioned one by one. Every ver
 | [`lambda-function`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95lambda%E2%80%92function) | Lambda function from a directory of code, with its log group and an optional schedule |
 | [`lambda-layer`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95lambda%E2%80%92layer) | Lambda layer from a list of Python requirements |
 | [`load-balancer`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95load%E2%80%92balancer) | Application or Network Load Balancer for several services to share, with HTTPS, the redirect from HTTP and, optionally, a security group, logs and fixed addresses |
+| [`route53-zone`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95route53%E2%80%92zone) | Public Route 53 zone of a domain or of a subdomain, with its records and, optionally, the log of its DNS queries |
 | [`sns-topic`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95sns%E2%80%92topic) | SNS topic, standard or FIFO, with its subscriptions |
 | [`sqs-queue`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95sqs%E2%80%92queue) | SQS queue, standard or FIFO, with an optional dead-letter queue |
 
