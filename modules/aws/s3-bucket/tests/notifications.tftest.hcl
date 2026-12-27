@@ -389,6 +389,58 @@ run "refuses_an_event_inside_another" {
   expect_failures = [var.notifications]
 }
 
+run "refuses_an_event_inside_another_in_a_longer_prefix" {
+  command = plan
+
+  variables {
+    notifications = {
+      one = { prefix = "images/", queue = { arn = "arn:aws:sqs:ca-central-1:123456789012:jobs" } }
+      two = { prefix = "images/raw/", events = ["s3:ObjectCreated:Put"], queue = { arn = "arn:aws:sqs:ca-central-1:123456789012:audit" } }
+    }
+  }
+
+  expect_failures = [var.notifications]
+}
+
+run "refuses_an_event_inside_another_in_a_shorter_prefix" {
+  command = plan
+
+  variables {
+    notifications = {
+      one = { prefix = "images/", events = ["s3:ObjectCreated:Put"], queue = { arn = "arn:aws:sqs:ca-central-1:123456789012:jobs" } }
+      two = { prefix = "images/raw/", queue = { arn = "arn:aws:sqs:ca-central-1:123456789012:audit" } }
+    }
+  }
+
+  expect_failures = [var.notifications]
+}
+
+run "refuses_an_event_inside_another_in_a_longer_suffix" {
+  command = plan
+
+  variables {
+    notifications = {
+      one = { suffix = ".jpg", queue = { arn = "arn:aws:sqs:ca-central-1:123456789012:jobs" } }
+      two = { suffix = "-small.jpg", events = ["s3:ObjectCreated:Put"], queue = { arn = "arn:aws:sqs:ca-central-1:123456789012:audit" } }
+    }
+  }
+
+  expect_failures = [var.notifications]
+}
+
+run "refuses_an_event_inside_another_in_a_shorter_suffix" {
+  command = plan
+
+  variables {
+    notifications = {
+      one = { suffix = ".jpg", events = ["s3:ObjectCreated:Put"], queue = { arn = "arn:aws:sqs:ca-central-1:123456789012:jobs" } }
+      two = { suffix = "-small.jpg", queue = { arn = "arn:aws:sqs:ca-central-1:123456789012:audit" } }
+    }
+  }
+
+  expect_failures = [var.notifications]
+}
+
 run "refuses_the_same_event_twice" {
   command = plan
 
@@ -400,4 +452,20 @@ run "refuses_the_same_event_twice" {
   }
 
   expect_failures = [var.notifications]
+}
+
+run "takes_two_events_where_one_name_starts_the_other" {
+  command = plan
+
+  variables {
+    notifications = {
+      one = { events = ["s3:ObjectRemoved:Delete"], queue = { arn = "arn:aws:sqs:ca-central-1:123456789012:jobs" } }
+      two = { events = ["s3:ObjectRemoved:DeleteMarkerCreated"], queue = { arn = "arn:aws:sqs:ca-central-1:123456789012:audit" } }
+    }
+  }
+
+  assert {
+    condition     = length(aws_s3_bucket_notification.this[0].queue) == 2
+    error_message = "Only an event with a wildcard covers the ones that start like it."
+  }
 }

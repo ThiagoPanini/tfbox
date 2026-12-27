@@ -312,11 +312,31 @@ run "refuses_a_fraction_of_a_day_for_the_old_versions" {
   expect_failures = [var.versioning]
 }
 
+run "refuses_a_negative_period_for_the_old_versions" {
+  command = plan
+
+  variables {
+    versioning = { noncurrent_retention_days = -1 }
+  }
+
+  expect_failures = [var.versioning]
+}
+
 run "refuses_a_negative_period_for_the_incomplete_uploads" {
   command = plan
 
   variables {
     incomplete_upload_retention_days = -1
+  }
+
+  expect_failures = [var.incomplete_upload_retention_days]
+}
+
+run "refuses_a_fraction_of_a_day_for_the_incomplete_uploads" {
+  command = plan
+
+  variables {
+    incomplete_upload_retention_days = 1.5
   }
 
   expect_failures = [var.incomplete_upload_retention_days]
@@ -432,6 +452,16 @@ run "refuses_a_negative_day_of_transition" {
   expect_failures = [var.lifecycle_rules]
 }
 
+run "refuses_a_fraction_of_a_day_of_transition" {
+  command = plan
+
+  variables {
+    lifecycle_rules = { cool = { prefix = "a/", transitions = { GLACIER_IR = 1.5 } } }
+  }
+
+  expect_failures = [var.lifecycle_rules]
+}
+
 run "refuses_a_transition_without_days" {
   command = plan
 
@@ -447,6 +477,16 @@ run "refuses_to_move_an_old_version_on_the_day_it_is_replaced" {
 
   variables {
     lifecycle_rules = { cool = { prefix = "a/", noncurrent_versions = { transitions = { GLACIER_IR = 0 } } } }
+  }
+
+  expect_failures = [var.lifecycle_rules]
+}
+
+run "refuses_to_move_an_old_version_after_a_fraction_of_a_day" {
+  command = plan
+
+  variables {
+    lifecycle_rules = { cool = { prefix = "a/", noncurrent_versions = { transitions = { GLACIER_IR = 1.5 } } } }
   }
 
   expect_failures = [var.lifecycle_rules]
@@ -544,6 +584,28 @@ run "refuses_to_keep_more_than_100_versions" {
   expect_failures = [var.lifecycle_rules]
 }
 
+run "refuses_to_keep_no_version" {
+  command = plan
+
+  variables {
+    versioning      = { noncurrent_retention_days = 0 }
+    lifecycle_rules = { db = { prefix = "db/", noncurrent_versions = { expire_after_days = 30, keep_newest = 0 } } }
+  }
+
+  expect_failures = [var.lifecycle_rules]
+}
+
+run "refuses_to_keep_a_fraction_of_a_version" {
+  command = plan
+
+  variables {
+    versioning      = { noncurrent_retention_days = 0 }
+    lifecycle_rules = { db = { prefix = "db/", noncurrent_versions = { expire_after_days = 30, keep_newest = 1.5 } } }
+  }
+
+  expect_failures = [var.lifecycle_rules]
+}
+
 run "refuses_sizes_that_no_object_has" {
   command = plan
 
@@ -559,6 +621,36 @@ run "refuses_a_negative_size" {
 
   variables {
     lifecycle_rules = { odd = { larger_than_bytes = -1, expire_after_days = 1 } }
+  }
+
+  expect_failures = [var.lifecycle_rules]
+}
+
+run "refuses_a_fraction_of_a_byte_as_the_smallest_size" {
+  command = plan
+
+  variables {
+    lifecycle_rules = { odd = { larger_than_bytes = 1.5, expire_after_days = 1 } }
+  }
+
+  expect_failures = [var.lifecycle_rules]
+}
+
+run "refuses_a_fraction_of_a_byte_as_the_largest_size" {
+  command = plan
+
+  variables {
+    lifecycle_rules = { odd = { smaller_than_bytes = 1.5, expire_after_days = 1 } }
+  }
+
+  expect_failures = [var.lifecycle_rules]
+}
+
+run "refuses_a_rule_for_objects_smaller_than_nothing" {
+  command = plan
+
+  variables {
+    lifecycle_rules = { odd = { smaller_than_bytes = 0, expire_after_days = 1 } }
   }
 
   expect_failures = [var.lifecycle_rules]

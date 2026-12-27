@@ -50,6 +50,19 @@ run "locks_the_objects_in_compliance_mode" {
   }
 }
 
+run "locks_the_objects_in_compliance_mode_for_days" {
+  command = plan
+
+  variables {
+    object_lock = { mode = "COMPLIANCE", days = 30 }
+  }
+
+  assert {
+    condition     = aws_s3_bucket_object_lock_configuration.this[0].rule[0].default_retention[0].mode == "COMPLIANCE" && aws_s3_bucket_object_lock_configuration.this[0].rule[0].default_retention[0].days == 30
+    error_message = "The mode must take a period in days too."
+  }
+}
+
 run "turns_the_lock_on_with_no_period" {
   command = plan
 
@@ -125,6 +138,56 @@ run "refuses_a_lock_longer_than_s3_takes" {
 
   variables {
     object_lock = { days = 36501 }
+  }
+
+  expect_failures = [var.object_lock]
+}
+
+run "refuses_a_lock_of_no_days" {
+  command = plan
+
+  variables {
+    object_lock = { days = 0 }
+  }
+
+  expect_failures = [var.object_lock]
+}
+
+run "refuses_a_lock_of_a_fraction_of_a_day" {
+  command = plan
+
+  variables {
+    object_lock = { days = 1.5 }
+  }
+
+  expect_failures = [var.object_lock]
+}
+
+run "refuses_a_lock_of_no_years" {
+  command = plan
+
+  variables {
+    object_lock = { years = 0 }
+  }
+
+  expect_failures = [var.object_lock]
+}
+
+run "refuses_a_lock_of_a_fraction_of_a_year" {
+  command = plan
+
+  variables {
+    object_lock = { years = 1.5 }
+  }
+
+  expect_failures = [var.object_lock]
+}
+
+run "refuses_a_lock_of_more_than_100_years" {
+  command = plan
+
+  variables {
+    object_lock = { years = 101 }
   }
 
   expect_failures = [var.object_lock]

@@ -244,6 +244,18 @@ run "refuses_a_document_with_both_json_and_file" {
   expect_failures = [var.access_policies]
 }
 
+run "refuses_a_document_with_neither_json_nor_file" {
+  command = plan
+
+  variables {
+    access_policies = {
+      partner = {}
+    }
+  }
+
+  expect_failures = [var.access_policies]
+}
+
 run "refuses_a_document_that_is_not_a_policy" {
   command = plan
 
