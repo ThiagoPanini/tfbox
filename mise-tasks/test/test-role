@@ -261,4 +261,59 @@ expect_lint fails "interfaces of every resource in a policy of the role" \
 expect_refused "another read of EC2 on every resource" ReadNetworkOfAFunction \
   's/ec2:GetSecurityGroupsForVpc$/ec2:GetConsoleOutput/' "ec2:GetConsoleOutput on *"
 
+# --- CloudFront ---
+
+fixture=tests/test-role/cloudfront.yaml
+cloudfront=arn:aws:cloudfront::123456789012
+logs=arn:aws:logs:us-east-1:123456789012
+service_roles=arn:aws:iam::123456789012:role/aws-service-role
+
+expect_lint passes "statements of CloudFront" "TestRoleCloudFrontPolicy:" ""
+
+expect_refused "distribution created without the tag of the tests" CreateCloudFrontResources "$no_condition" \
+  "cloudfront:CreateDistribution on *"
+# AWS checks the tag of a creation on the asterisk of ${*}, and no other.
+expect_refused "tag written on a distribution that exists" TagOnCreation \
+  's|distribution/[$]{![*]}$|distribution/*|' "cloudfront:TagResource on $cloudfront:distribution/*"
+expect_refused "tag written on a VPC origin that exists" TagOnCreation \
+  's|vpcorigin/[$]{![*]}$|vpcorigin/*|' "cloudfront:TagResource on $cloudfront:vpcorigin/*"
+expect_refused "tag removed on creation" TagOnCreation 's/cloudfront:TagResource$/cloudfront:UntagResource/' \
+  "cloudfront:UntagResource on $cloudfront:distribution/\${*}"
+expect_refused "change of any distribution" ChangeTestDistributions "$no_condition" \
+  "cloudfront:UpdateDistribution on $cloudfront:*"
+
+expect_refused "change of an origin access control" ReadAndDeleteOriginAccessControls \
+  's/cloudfront:GetOriginAccessControl$/cloudfront:UpdateOriginAccessControl/' \
+  "cloudfront:UpdateOriginAccessControl on $cloudfront:origin-access-control/*"
+expect_refused "change of a response headers policy" ReadAndDeleteHeadersPolicies \
+  's/cloudfront:GetResponseHeadersPolicy$/cloudfront:UpdateResponseHeadersPolicy/' \
+  "cloudfront:UpdateResponseHeadersPolicy on $cloudfront:response-headers-policy/*"
+expect_refused "cache policy created" CreateOriginAccessControlsAndHeadersPolicies \
+  's/cloudfront:CreateResponseHeadersPolicy$/cloudfront:CreateCachePolicy/' "cloudfront:CreateCachePolicy on *"
+
+# A list of distributions shows the headers that each one sends to its origins.
+expect_refused "list of the distributions" ListCloudFrontAndLogDeliveries \
+  's/cloudfront:ListFunctions$/cloudfront:ListDistributions/' "cloudfront:ListDistributions on *"
+expect_refused "list of the distributions of a web ACL" ListCloudFrontAndLogDeliveries \
+  's/cloudfront:ListFunctions$/cloudfront:ListDistributionsByWebACLId/' \
+  "cloudfront:ListDistributionsByWebACLId on *"
+# IAM takes the name of an action in any case.
+expect_refused "list of the distributions in another case" ListCloudFrontAndLogDeliveries \
+  's/cloudfront:ListFunctions$/cloudfront:Listdistributions/' "cloudfront:Listdistributions on *"
+expect_refused "resources of any region found by tag" FindDistributionsByTag "$no_condition" \
+  "tag:GetResources on *"
+
+expect_refused "log delivery created without the tag of the tests" CreateDeliveries \
+  '{/StringLike:$/d;/aws:RequestTag\/Name:/d}' "logs:CreateDelivery on $logs:delivery:*"
+expect_refused "tag written on a delivery that has a name" CreateDeliveries \
+  '{/"Null":$/,/aws:ResourceTag\/Name:/d}' "logs:TagResource on $logs:delivery:*"
+expect_refused "delivery of someone else deleted" ChangeDeliveries "$no_condition" \
+  "logs:DeleteDelivery on $logs:delivery:*"
+expect_refused "any log group of CloudFront" TestAccessLogs \
+  's|:log-group:/aws/cloudfront/tfbox-test-\*$|:log-group:/aws/cloudfront/*|' \
+  "logs:* on $logs:log-group:/aws/cloudfront/*"
+expect_refused "another service-linked role of CloudFront" CreateVpcOriginServiceLinkedRole \
+  's|/vpcorigin[.]cloudfront[.]amazonaws[.]com/.*$|/logger.cloudfront.amazonaws.com/AWSServiceRoleForCloudFrontLogger|' \
+  "iam:CreateServiceLinkedRole on $service_roles/logger.cloudfront.amazonaws.com/AWSServiceRoleForCloudFrontLogger"
+
 exit "$status"
