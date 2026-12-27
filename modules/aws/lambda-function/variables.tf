@@ -171,8 +171,76 @@ variable "schedule" {
   }
 }
 
+variable "vpc" {
+  description = <<-EOT
+    Network of yours that the function runs in, to reach what only answers there, such as a private database. Null runs it outside of any.
+
+    - `subnet_ids`: subnets of the function, at least one. Take private ones, in two or more Availability Zones.
+    - `security_group_ids`: IDs of existing security groups of the function. Defaults to none. The function needs at least one, unless `security_group` is set.
+    - `security_group`: security group that the module creates for this function alone, or null to create none. The function uses it along with the ones of `security_group_ids`. It has the name of the function, which no other group of the VPC may have, and no ingress rules, because nothing connects to a function.
+    - `security_group.vpc_id`: ID of the VPC of the subnets.
+    - `security_group.egress_rules`: where the function may connect to. Set to `{}` to let nothing out.
+
+    A rule is identified in the state by its key. To rename a key, use `terraform state mv` first: AWS refuses a rule equal to one that the group already has. Each rule has exactly one of the last four attributes:
+
+    - `description`: what the rule is for.
+    - `ip_protocol`: `tcp`, `udp`, `icmp`, `icmpv6`, the number of another protocol, or `-1` for all of them.
+    - `from_port`: first port, or the type with ICMP. Leave it out with `-1`.
+    - `to_port`: last port, included, or the code with ICMP. Leave it out with `-1`.
+    - `cidr_ipv4`: range of IPv4 addresses, such as `10.0.0.0/16`.
+    - `cidr_ipv6`: range of IPv6 addresses, such as `fd00:1234::/32`.
+    - `prefix_list_id`: ID of a prefix list, such as the one AWS keeps with the addresses of S3 in the region.
+    - `referenced_security_group_id`: ID of another security group, for the resources that use it.
+
+    Before you set it:
+
+    - The function loses its access to the internet, even in a public subnet. To get it back, its subnets need a route to a NAT gateway. To reach only AWS services, a VPC endpoint of each one also does.
+    - The role needs the AWS managed policy `AWSLambdaVPCAccessExecutionRole`, such as through `existing_policy_arns` of the `iam-role` module. Without it, the apply keeps trying for up to 10 minutes, and then fails.
+    - Joining a network takes a few minutes, and the function only answers after that.
+    - With `security_group`, deleting the function, taking it out of the network or moving it to another VPC waits until AWS lets go of the old group, which takes long. Terraform gives up after 45 minutes, and the next apply finishes.
+    - With only `security_group_ids`, that apply does not wait. What waits is a later deletion of one of the subnets or of those groups.
+    - After 14 days without a call, the first one fails, and the function gets ready again by itself. It matters for a task that runs once a month.
+  EOT
+  type = object({
+    subnet_ids         = list(string)
+    security_group_ids = optional(list(string), [])
+    security_group = optional(object({
+      vpc_id = string
+      egress_rules = map(object({
+        description                  = optional(string)
+        ip_protocol                  = string
+        from_port                    = optional(number)
+        to_port                      = optional(number)
+        cidr_ipv4                    = optional(string)
+        cidr_ipv6                    = optional(string)
+        prefix_list_id               = optional(string)
+        referenced_security_group_id = optional(string)
+      }))
+    }))
+  })
+  default = null
+
+  validation {
+    condition     = var.vpc == null ? true : try(length(var.vpc.subnet_ids) >= 1, false)
+    error_message = "vpc.subnet_ids must have at least one subnet."
+  }
+
+  validation {
+    condition     = var.vpc == null ? true : length(var.vpc.security_group_ids) >= 1 || var.vpc.security_group != null
+    error_message = "vpc.security_group_ids must have at least one security group, unless vpc.security_group is set."
+  }
+
+  validation {
+    condition = var.vpc == null ? true : var.vpc.security_group == null ? true : try(alltrue([
+      for rule in var.vpc.security_group.egress_rules :
+      length(compact([rule.cidr_ipv4, rule.cidr_ipv6, rule.prefix_list_id, rule.referenced_security_group_id])) == 1
+    ]), false)
+    error_message = "vpc.security_group.egress_rules[*] must have exactly one of cidr_ipv4, cidr_ipv6, prefix_list_id and referenced_security_group_id."
+  }
+}
+
 variable "tags" {
-  description = "Tags of the function, of its log group and of its schedule."
+  description = "Tags of the function, of its log group, of its schedule and of its security group."
   type        = map(string)
   default     = {}
   nullable    = false

@@ -28,9 +28,9 @@ Num que altera só o `api-gateway`, ele também é de 6 minutos: o exemplo `comp
 
 Num que altera só o `route53-zone`, ele é de 4 minutos. O provider espera pelo menos 15 segundos a cada escrita no Route 53, e a estimativa, feita antes do primeiro apply, vai de 175 a 205 segundos.
 
-Num que altera só o `vpc`, ele é de 8 minutos. O exemplo `complete` cria um NAT, que leva cerca de 1min46s para ficar pronto, e endpoints de interface, cerca de 30 segundos, e a limpeza espera o NAT sair para soltar o endereço dele. A estimativa do estágio, feita antes do primeiro apply, é de 6 minutos, e de 7 no pior caso. Cada apply custa cerca de US$ 0,20.
+Num que altera só o `vpc`, ele é de 8 minutos. O exemplo `complete` cria um NAT, que leva cerca de 1min46s para ficar pronto, e endpoints de interface, cerca de 30 segundos, e a limpeza espera o NAT sair para soltar o endereço dele. A estimativa do estágio, feita antes do primeiro apply, era de 6 minutos, e de 7 no pior caso. Em 2026-12-27, o primeiro apply criou o NAT em 2min5s, o job do módulo levou 2min44s, e o estágio, junto com o `lambda-function`, 6min13s, dos quais 2min57s na limpeza. Cada apply custa cerca de US$ 0,20.
 
-Num que altera só o `lambda-function`, ele passa a ser de 5 minutos: o exemplo `complete` põe a função na VPC, e a AWS leva alguns minutos para criar as interfaces de rede dela. É uma estimativa, feita antes do primeiro apply nessa forma, e o tempo medido entra aqui.
+Num que altera só o `lambda-function`, ele passa a ser de 5 minutos: o exemplo `complete` põe a função na VPC, e a AWS leva alguns minutos para criar as interfaces de rede dela. Em 2026-12-27, o primeiro apply nessa forma criou a função na rede em 2min27s, e o job do módulo levou 3min4s. O limite não baixa, porque o estágio soma a isso a limpeza.
 
 O `ecs-service` precisa de mais por causa da limpeza: o exemplo dele tem um listener TLS num Network Load Balancer, e a AWS segura o certificado por cerca de 3min30s depois de o load balancer ser apagado. Em 2026-12-26, com os nove módulos em paralelo, o estágio levou 8min17s. A alternativa era tirar esse listener do apply real, o que perderia a prova e deixaria o estágio em cerca de 6 minutos, ainda no limite.
 
