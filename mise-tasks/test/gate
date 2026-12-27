@@ -205,6 +205,17 @@ provider "aws" {
 }
 TF
 
+defect region-of-a-test-provider standard 'tests/unit.tftest.hcl: must not set the region'
+cat >>"$copy/tests/unit.tftest.hcl" <<'TF'
+
+provider "aws" {
+  region = "ca-central-1"
+}
+TF
+
+defect region-of-a-one-line-provider standard 'tests/unit.tftest.hcl: must not set the region'
+printf '\nprovider "aws" { region = "ca-central-1" }\n' >>"$copy/tests/unit.tftest.hcl"
+
 defect example-without-prefix standard 'examples/basic/variables.tf: must declare name_prefix'
 sed -i 's/name_prefix/prefix/' "$copy/examples/basic/"*.tf
 
