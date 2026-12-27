@@ -106,21 +106,17 @@ ALLOWED_BY_CONDITION = (
     # A permission and not a request, without a condition key: AWS asks for it when a
     # domain name is created with a certificate.
     (r"apigateway:AddCertificateToDomain", r".+::/domainnames", {}),
+    # AWS checks the tags of a creation apart, on the collection. It is a permission and
+    # not a request: the POST of the creation is what confines it.
+    (r"apigateway:TagResource", r".+::/(apis/\*/stages|vpclinks|domainnames)", {}),
     (r"apigateway:(GET|POST|PUT|PATCH|DELETE)", r".+::/(apis|vpclinks)/\*", HAS_THE_NAME),
     (r"apigateway:GET", r".+::/(apis|vpclinks|domainnames|tags/\*)", {}),
-    # A certificate has only a random id in its ARN. ACM authorizes the tags of an
-    # import as a tag added to a certificate, and no key tells it from a later one:
-    # one that has a name already is refused, and so is one that ACM issued.
+    # A certificate has only a random id in its ARN.
     (r"acm:ImportCertificate", r".+:certificate/\*", GIVES_THE_NAME),
-    (
-        r"acm:AddTagsToCertificate",
-        r".+:certificate/\*",
-        GIVES_THE_NAME
-        | {
-            "StringEqualsIfExists": {"acm:CertificateKeyPairOrigin": "CUSTOMER_PROVIDED"},
-            "Null": {"aws:ResourceTag/Name": "true"},
-        },
-    ),
+    # AWS checks the tags of an import apart, on an asterisk in the place of the id. To
+    # IAM, ${*} is that asterisk and not a wildcard, so this gives no tag to a
+    # certificate that exists.
+    (r"acm:AddTagsToCertificate", r".+:certificate/\$\{\*\}", {}),
     (r"acm:(DeleteCertificate|GetCertificate)", r".+:certificate/\*", HAS_THE_NAME),
     # Cloud Map takes no resource to create a namespace or to write a tag, so the role
     # can write the tag of the tests on one that is not of the tests. A service is

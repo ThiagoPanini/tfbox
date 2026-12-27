@@ -216,6 +216,26 @@ TF
 defect region-of-a-one-line-provider standard 'tests/unit.tftest.hcl: must not set the region'
 printf '\nprovider "aws" { region = "ca-central-1" }\n' >>"$copy/tests/unit.tftest.hcl"
 
+defect irreversible-lock standard 'examples/complete/main.tf: must not use the COMPLIANCE mode of Object Lock'
+cat >>"$copy/examples/complete/main.tf" <<'TF'
+
+resource "aws_s3_bucket_object_lock_configuration" "locked" {
+  bucket = "${var.name_prefix}locked"
+
+  rule {
+    default_retention {
+      mode = "COMPLIANCE"
+      days = 1
+    }
+  }
+}
+TF
+
+# A unit test creates nothing, and a comment may say why the mode is out.
+defect lock-mode-out-of-the-examples standard '] passed'
+echo '# Not COMPLIANCE, which would hold the bucket.' >>"$copy/examples/complete/main.tf"
+sed -i '0,/^  name = "orders"$/s//&\n  tags = { lock = "COMPLIANCE" }/' "$copy/tests/unit.tftest.hcl"
+
 defect example-without-prefix standard 'examples/basic/variables.tf: must declare name_prefix'
 sed -i 's/name_prefix/prefix/' "$copy/examples/basic/"*.tf
 

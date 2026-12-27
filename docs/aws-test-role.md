@@ -78,13 +78,17 @@ O que foge disto recebe `AccessDenied`:
 - Um load balancer e um target group levam `name`, nunca `name_prefix`: no provider ele tem no máximo 6 caracteres, e o prefixo de teste não cabe.
 - Roles, políticas e certificados de servidor não usam `path`.
 - Toda role leva o permissions boundary `tfbox-ci-test-boundary`, cujo ARN a CI entrega em `TF_VAR_permissions_boundary_arn`.
-- Só o EventBridge, o SNS e o API Gateway recebem permissão para invocar uma função, e o EventBridge só tem como alvo recursos de teste.
+- Só o EventBridge, o SNS, o API Gateway e o S3 recebem permissão para invocar uma função, e o EventBridge só tem como alvo recursos de teste.
+- Nenhum exemplo grava objeto num bucket. A trava de objetos só aparece no modo `GOVERNANCE`, por 1 dia e num bucket sem objetos. O modo `COMPLIANCE`, que ninguém desfaz, é recusado por `check:standard`.
 - Um serviço ECS não tem IP público.
 - Um load balancer é interno.
 - O certificado de um listener é um certificado de servidor do IAM (`aws_iam_server_certificate`). O do domínio de uma API é importado no ACM (`aws_acm_certificate`), porque o API Gateway só aceita certificado de lá.
 - A rede é a VPC padrão da região, lida por data sources.
 
-Uma regra o IAM não cobra: **nenhum exemplo inicia uma tarefa ECS**. O serviço pede zero tarefas, e a escala dele tem mínimo zero, porque com mínimo 1 o Application Auto Scaling iniciaria uma em segundos. A opção que exige uma tarefa fica fora do apply real, pelo motivo de fronteira de segurança do [padrão de módulo](module-standard.md#testes).
+Duas regras o IAM não cobra:
+
+- **Nenhum exemplo inicia uma tarefa ECS.** O serviço pede zero tarefas, e a escala dele tem mínimo zero, porque com mínimo 1 o Application Auto Scaling iniciaria uma em segundos. A opção que exige uma tarefa fica fora do apply real, pelo motivo de fronteira de segurança do [padrão de módulo](module-standard.md#testes).
+- **Nenhuma política de exemplo nega exclusão.** Uma política de bucket que nega `s3:DeleteBucket` ou `s3:DeleteObject*` a todos vale também para a limpeza, e o bucket fica na conta.
 
 ## Pedir uma permissão nova
 
@@ -117,7 +121,7 @@ Para um serviço novo:
 - Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch, EventBridge, ECS, ECR, EC2, Application Auto Scaling, Elastic Load Balancing, S3, IAM, API Gateway, ACM e Cloud Map. As exceções ao prefixo e à região são o Route 53 e o log de consultas dele, nos dois itens seguintes.
 - No Route 53, que é global e que o IAM avalia como `us-east-1`, cria, lê, marca com tag e apaga zonas públicas, liga o log de consultas delas e só muda registro cujo nome casa com `*tfbox-test-*.test`. Só cria zona privada por meio de um serviço da AWS (`aws:ViaAWSService`), como o Cloud Map faz com a de um namespace. Não muda o comentário, a recuperação acelerada nem o DNSSEC de uma zona, e não registra nem transfere domínio. O que ele alcança numa zona de verdade está em ["Limites conhecidos"](#zonas-do-route-53).
 - No CloudWatch Logs em `us-east-1`, cria, altera e apaga os log groups `/aws/route53/tfbox-test-*`. Nessa região e em `ca-central-1`, cria, troca e apaga as políticas de recurso de log da conta. Em outra região, não age sobre logs.
-- O que não tem nome no ARN e aceita condição por tag é confinado pela tag `Name`: ele só cria com ela e só age sobre o que a leva. Não remove tags. Num security group e num alvo de escala, também não as altera depois da criação. No API Gateway, no Cloud Map e no ACM, a AWS não distingue a tag da criação da posterior, e o que isso abre está nos [limites conhecidos](#limites-conhecidos).
+- O que não tem nome no ARN e aceita condição por tag é confinado pela tag `Name`: ele só cria com ela e só age sobre o que a leva. Não remove tags. Num security group, num alvo de escala e num certificado, também não as altera depois da criação. No API Gateway e no Cloud Map, a AWS não distingue a tag da criação da posterior, e o que isso abre está nos [limites conhecidos](#limites-conhecidos).
 - Não chama as APIs que leem mensagens, itens de tabela, eventos de log ou objetos de bucket, nem as que invocam função. Não cria chave KMS.
 - No ECS, cria, altera e apaga clusters, serviços e task definitions. Não roda task avulsa, não inicia task, não abre sessão num contêiner e não cria serviço com IP público nem pelo Express Mode, que escolhe a rede sozinho.
 - No ECR, cria e apaga repositórios e envia imagens. Não altera a política de um repositório, que o abriria a outra conta.
@@ -125,12 +129,12 @@ Para um serviço novo:
 - No Application Auto Scaling, registra e apaga alvos e políticas de escala. No CloudWatch, além dos log groups, cria e apaga alarmes, inclusive os que a AWS cria para o target tracking de um cluster de teste.
 - No Elastic Load Balancing, cria, altera, marca com tag e apaga Application e Network Load Balancers, listeners, regras e target groups. Um listener e uma regra não têm nome próprio: o ARN deles leva o do load balancer, e é nele que a AWS confere a criação. Por isso ele não consegue criar nenhum dos dois num load balancer de fora dos testes.
 - Não cria load balancer com endereço público. A negação vale para todo pedido que não diga que o load balancer é interno, porque sem isso a AWS o faz público.
-- No S3, cria e apaga buckets, lê e escreve a política e as configurações deles, e grava, lista e apaga objetos e versões. Não lê o conteúdo de um objeto.
+- No S3, cria e apaga buckets, lê e escreve a política e as configurações deles, e lista e apaga objetos e versões. Não grava objeto, não põe trava num que exista e não lê o conteúdo de nenhum. Assim nenhum objeto travado prende um bucket na conta.
 - No IAM, além de roles e políticas, envia, lê, marca com tag e apaga certificados de servidor. A chave privada entra no envio, e a AWS não a devolve.
-- No API Gateway, cria APIs do `apigatewayv2` (HTTP e WebSocket), pontes para a rede privada e domínios. Muda e apaga as APIs e as pontes com a tag de teste, e os domínios cujo nome começa com o prefixo. Para o log de acesso, cria, muda e apaga entregas de log, só em `ca-central-1`. Não cria REST API e não chama API.
-- No ACM, importa certificados com a tag de teste, e lê e apaga os que a levam. Lista e descreve todos os da região. Não pede certificado ao ACM, não exporta chave privada, não marca um certificado que o próprio ACM emitiu e não reimporta um que existe, porque a reimportação não leva tags.
+- No API Gateway, cria APIs do `apigatewayv2` (HTTP e WebSocket), pontes para a rede privada e domínios. Muda e apaga as APIs e as pontes com a tag de teste, e os domínios cujo nome começa com o prefixo. Para o log de acesso, cria, muda e apaga entregas de log, só em `ca-central-1`. Um stage, uma ponte e um domínio nascem marcados, e a AWS confere isso à parte, em `apigateway:TagResource`, na coleção. Não cria REST API e não chama API.
+- No ACM, importa certificados com a tag de teste, e lê e apaga os que a levam. Lista e descreve todos os da região. Não pede certificado ao ACM, não exporta chave privada, só marca um certificado na importação e não reimporta um que existe, porque a reimportação não leva tags.
 - No Cloud Map, cria namespaces de DNS privado e serviços de descoberta com a tag de teste, e muda e apaga os que a levam. Não registra nem tira instância: quem registra é o ECS, pela role dele. Lista as de um serviço, porque o provider as lista antes de apagar um serviço com `force_destroy`.
-- Toda role que ele cria leva o boundary, que ele não consegue remover. As exceções são duas service-linked roles, as únicas desse tipo que ele pode criar: a do ECS e a do Application Auto Scaling para o ECS. As permissões delas são fixadas pela AWS, e só o serviço de cada uma a assume. A do [Elastic Load Balancing](#service-linked-role-do-elastic-load-balancing), a do [Contributor Insights do DynamoDB](#service-linked-role-do-contributor-insights-do-dynamodb) e a do [API Gateway](#service-linked-role-do-api-gateway) são criadas à parte. Só passa roles de teste, e só ao Lambda, às tarefas do ECS e ao API Gateway.
+- Toda role que ele cria leva o boundary, que ele não consegue remover. As exceções são duas service-linked roles, as únicas desse tipo que ele pode criar: a do ECS e a do Application Auto Scaling para o ECS. As permissões delas são fixadas pela AWS, e só o serviço de cada uma a assume. A do [Elastic Load Balancing](#service-linked-role-do-elastic-load-balancing), a do [Contributor Insights do DynamoDB](#service-linked-role-do-contributor-insights-do-dynamodb) e a do [API Gateway](#service-linked-role-do-api-gateway) são criadas à parte. Só passa roles de teste, e só ao Lambda, às tarefas do ECS, ao API Gateway e ao S3.
 - Não altera a si mesmo, as próprias políticas nem o boundary.
 - Só é assumido por este repositório, pelo environment `aws-test`, que só aceita as branches `feature/*`.
 
@@ -161,6 +165,8 @@ O IAM não fecha estes pontos. Quem controla o código que roda numa branch `fea
 - No Application Auto Scaling, a mesma ação cria e muda um alvo de escala, e a política não distingue os dois casos. O papel não registra sobre um alvo que tenha outro `Name`, mas poderia mudar os limites de um de fora que não tivesse essa tag. Adotá-lo, não: pela documentação, a tag do registro é só para a criação, e a ação que marca um alvo que já existe é negada. A política também não confere para qual serviço um alvo aponta, nem o que um alarme de teste aciona.
 - Nenhuma ação que cria um listener ou uma regra é conferida contra o target group de destino, e a política não olha os security groups nem as subnets de um load balancer. Um load balancer de teste poderia encaminhar para um target group de fora dos testes, se a região tivesse um.
 - O ARN de um bucket não leva a conta nem a região. O papel alcançaria um bucket `tfbox-test-*` de outra conta que o deixasse entrar. O nome também é único entre todas as contas: se alguém já o usa, a criação falha.
+- O S3 pode chamar uma função de teste, e o IAM não exige `source_arn` em `lambda:AddPermission`: um exemplo que o omitisse abriria a função aos avisos de qualquer bucket, inclusive de outra conta.
+- O IAM também não olha o modo de trava que um bucket dá por padrão aos objetos. Só o `check:standard` barra o `COMPLIANCE`. Como o papel não grava objeto, o estrago possível é um serviço da AWS entregar um log num bucket travado.
 - O IAM é global: o papel lista todas as roles da conta, com a política de confiança de cada uma, todas as políticas e todos os certificados de servidor, sem a chave. A listagem do S3 também mostra o nome dos buckets de todas as regiões.
 - Uma regra de teste do EventBridge pode casar com **qualquer evento do barramento padrão da região de teste** e entregá-lo a uma função de teste, que tem saída para a internet. O IAM não distingue regra agendada de regra por padrão de evento. Ao trocar de região, evite `us-east-1`, `us-east-2`, `us-west-2`, `eu-north-1` e `ap-southeast-2`, que recebem eventos globais, de login no console ou cópias do AWS Health.
 - Nos próprios recursos de teste, as negações de leitura e invocação têm volta: uma política de fila ou de bucket libera a leitura a outro principal, e um agendamento, uma assinatura SNS ou uma rota de API dispara a função.
@@ -193,6 +199,5 @@ Com os três, o papel também alcança o que segue, em `ca-central-1`:
 | --- | --- |
 | Pôr a tag de teste em qualquer API, domínio ou ponte e, depois, mudar ou apagar uma API do `apigatewayv2` ou uma ponte | `/tags/*` não tem chave de recurso. O domínio continua confinado pelo nome |
 | Fazer o mesmo com um namespace ou um serviço do Cloud Map. A zona de um namespace sai com ele | `TagResource` só aceita `*` |
-| Fazer o mesmo com um certificado **importado** que não tenha a tag `Name` | O ACM não distingue a tag da importação da posterior |
 | Mudar ou apagar entregas de log e gravar políticas de log | As ações só aceitam `*` |
 | Deixar uma API de outra conta chamar uma função de teste | O IAM não exige `source_arn` em `lambda:AddPermission` |
