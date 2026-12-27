@@ -1,7 +1,12 @@
 variable "name" {
-  description = "Domain or subdomain of the zone, such as `example.com`, in lowercase and without the trailing dot. Changing it would create another zone, which Terraform refuses."
+  description = "Domain or subdomain of the zone, such as `example.com`, in lowercase and without the trailing dot. Write a name with accents in punycode. Changing it would create another zone, which Terraform refuses."
   type        = string
   nullable    = false
+
+  validation {
+    condition     = length(var.name) <= 255 && can(regex("^([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", var.name))
+    error_message = "name must be a domain or subdomain of two labels or more, such as \"example.com\", in lowercase, without the trailing dot and of at most 255 characters. Each label takes up to 63 letters, digits, hyphens and, except the last one, underscores, and no hyphen at its start or end. Write a name with accents in punycode."
+  }
 }
 
 variable "comment" {
@@ -15,11 +20,11 @@ variable "records" {
   description = <<-EOT
     Records of the domain. The key is yours and only identifies the item: renaming it deletes the record and creates it again, unless you add a `moved` block.
 
-    - `name`: full name of the record, such as `www.example.com`, or the name of the zone for its root. A wildcard starts with `*.`.
-    - `type`: record type, such as `A`, `AAAA`, `CNAME`, `MX`, `TXT`, `CAA` or `NS`. All the values of one name and type go in one item.
+    - `name`: full name of the record, such as `www.example.com`, or the name of the zone for its root. `@` and names relative to the zone are not taken. A wildcard starts with `*.`. Write a name with accents in punycode.
+    - `type`: record type, such as `A`, `AAAA`, `CNAME`, `MX`, `TXT`, `CAA` or `NS`. All the values of one name and type go in one item. A `CNAME` cannot be at the root of the zone, where an alias of type `A` does its job, nor share its name with another type. The `NS` and `SOA` records of the root belong to AWS.
     - `ttl`: seconds that resolvers keep the answer, 300 by default. An alias takes none.
-    - `values`: values of the record, as Route 53 writes them, such as `10 mail.example.com` for MX and `0 issue "amazon.com"` for CAA. Write each TXT value without quotes and in one piece: the module splits it into strings of 255 characters and quotes them. Give either `values` or `alias`.
-    - `alias`: AWS resource that the record points at, in place of `values`. `dns_name` and `zone_id` take the outputs of the same names of the `load-balancer` module, and an `A` record is enough for it, which only has IPv4 addresses. `evaluate_target_health` is false by default. Terraform may create an alias before the item of `records` that it points at: to send `www` to the root, use a `CNAME` record.
+    - `values`: values of the record, as Route 53 writes them, such as `10 mail.example.com` for MX and `0 issue "amazon.com"` for CAA. An `A` item takes IPv4 addresses, an `AAAA` item IPv6 ones, and a `CNAME` item a single name. Write each TXT value without quotes, in one piece and of at most 4000 characters: the module splits it into strings of 255 characters and quotes them. A line break in a TXT value is lost: the value is split there too, and whoever reads the record joins the two sides with nothing in between. Give either `values` or `alias`.
+    - `alias`: AWS resource that the record points at, in place of `values`. `dns_name` and `zone_id` take the outputs of the same names of the `load-balancer` module, and an `A` record is enough for it, which only has IPv4 addresses. `evaluate_target_health` is false by default, and has to stay false for a CloudFront distribution. Terraform may create an alias before the item of `records` that it points at: to send `www` to the root, use a `CNAME` record.
   EOT
   type = map(object({
     name   = string
@@ -34,18 +39,120 @@ variable "records" {
   }))
   default  = {}
   nullable = false
+
+  # The checks of records ask whether some item breaks them, with anytrue, and not whether all items
+  # pass, with alltrue: alltrue answers nothing once it meets a value that is only known at the
+  # apply, and the mistakes of the items after it would only stop the apply.
+  validation {
+    condition     = !anytrue([for r in var.records : (r.values != null) == (r.alias != null)])
+    error_message = "records[*] must have either values or alias: values for what the record answers, or alias to point it at an AWS resource."
+  }
+
+  validation {
+    condition     = !anytrue([for r in var.records : r.alias != null && r.ttl != null])
+    error_message = "records[*].ttl must be left out with records[*].alias, because an alias takes the TTL of the resource that it points at."
+  }
+
+  validation {
+    condition     = !anytrue([for r in var.records : try(r.ttl < 0 || r.ttl > 2147483647 || floor(r.ttl) != r.ttl, false)])
+    error_message = "records[*].ttl must be a whole number of seconds from 0 to 2147483647, or be left out for 300."
+  }
+
+  # The provider takes a name of another domain, and adds the zone to the end of it.
+  validation {
+    condition = !anytrue([
+      for r in var.records :
+      try(lower(trimsuffix(r.name, ".")) != var.name && !endswith(lower(trimsuffix(r.name, ".")), ".${var.name}"), false)
+    ])
+    error_message = "records[*].name must be the full name of a record of the zone: ${var.name} for its root, or a name that ends with .${var.name}. Neither @ nor a name relative to the zone, such as www, is taken."
+  }
+
+  # @ is left to the check above, whose message says what to write for the root.
+  validation {
+    condition = !anytrue([
+      for r in var.records :
+      r.name != "@" && (!can(regex("^(\\*\\.)?([A-Za-z0-9_-]{1,63}\\.)*[A-Za-z0-9_-]{1,63}\\.?$", r.name)) || r.type == "NS" && startswith(r.name, "*"))
+    ])
+    error_message = "records[*].name must have labels of up to 63 letters, digits, hyphens and underscores, separated by dots. A * is only taken as the whole first label, and not in an NS item. Write a name with accents in punycode."
+  }
+
+  # The provider ignores the case and the trailing dot of a name.
+  validation {
+    condition = length(var.records) == length(distinct([
+      for r in var.records : jsonencode([try(lower(trimsuffix(r.name, ".")), r.name), r.type])
+    ]))
+    error_message = "records[*].name and records[*].type must not be the same in two items, whatever the case and the trailing dot of the name: put all the values of one name and type in the values of a single item."
+  }
+
+  validation {
+    condition     = !anytrue([for r in var.records : try(r.type == "CNAME" && lower(trimsuffix(r.name, ".")) == var.name, false)])
+    error_message = "records[*].type must not be CNAME at the root of the zone, ${var.name}, where DNS takes none. To point the root at an AWS resource, use alias with type A."
+  }
+
+  validation {
+    condition = !anytrue([
+      for cname in var.records : cname.type == "CNAME" && anytrue([
+        for r in var.records : try(r.type != "CNAME" && lower(trimsuffix(r.name, ".")) == lower(trimsuffix(cname.name, ".")), false)
+      ])
+    ])
+    error_message = "records[*].type must not be CNAME on a name that has an item of another type, because DNS takes no other record beside a CNAME."
+  }
+
+  validation {
+    condition     = !anytrue([for r in var.records : r.type == "CNAME" && try(length(r.values) > 1, false)])
+    error_message = "records[*].values of a CNAME item must have a single value: the one name that it points at."
+  }
+
+  validation {
+    condition     = !anytrue([for r in var.records : try(contains(["NS", "SOA"], r.type) && lower(trimsuffix(r.name, ".")) == var.name, false)])
+    error_message = "records[*].type must not be NS or SOA at the root of the zone, ${var.name}: AWS creates those two records with the zone. Only a name below the root takes an NS item, which delegates it."
+  }
+
+  validation {
+    condition     = !anytrue([for r in var.records : try(length(r.values) == 0 || anytrue([for value in r.values : value == null]), false)])
+    error_message = "records[*].values must have one value or more, and none of them null."
+  }
+
+  validation {
+    condition     = !anytrue([for r in var.records : r.type == "TXT" && try(anytrue([for value in r.values : strcontains(value, "\"") || length(value) > 4000]), false)])
+    error_message = "records[*].values of a TXT item must have no quotes and at most 4000 characters each. Write each text as it is, in one piece: the module splits it into strings of 255 characters and puts the quotes."
+  }
+
+  validation {
+    condition     = !anytrue([for r in var.records : r.type == "A" && try(anytrue([for value in r.values : !can(cidrnetmask("${value}/32"))]), false)])
+    error_message = "records[*].values of an A item must be IPv4 addresses, such as 192.0.2.10. An IPv6 address goes in an AAAA item, and an AWS resource in alias."
+  }
+
+  validation {
+    condition     = !anytrue([for r in var.records : r.type == "AAAA" && try(anytrue([for value in r.values : !can(cidrhost("${value}/128", 0))]), false)])
+    error_message = "records[*].values of an AAAA item must be IPv6 addresses, such as 2001:db8::1. An IPv4 address goes in an A item."
+  }
+
+  # Z2FDTNDATAQYW2 is the zone of every CloudFront distribution.
+  validation {
+    condition     = !anytrue([for r in var.records : try(r.alias.zone_id == "Z2FDTNDATAQYW2" && r.alias.evaluate_target_health, false)])
+    error_message = "records[*].alias.evaluate_target_health must be false, or left out, for an alias to a CloudFront distribution, whose health Route 53 cannot evaluate."
+  }
 }
 
 variable "query_log" {
   description = <<-EOT
     Log of the DNS queries that the zone receives, in CloudWatch Logs, or null to keep none. The module creates the log group `/aws/route53/<name>` in us-east-1, the only region that Route 53 writes to, and the permission for Route 53 to write to it. No provider of us-east-1 is needed.
 
-    - `retention_in_days`: days CloudWatch keeps the log, 30 by default. Set to 0 to keep it forever.
+    - `retention_in_days`: days CloudWatch keeps the log, 30 by default. It takes 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653 days, and 0 keeps the log forever.
   EOT
   type = object({
     retention_in_days = optional(number, 30)
   })
   default = null
+
+  validation {
+    condition = var.query_log == null ? true : contains(
+      [0, 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653],
+      var.query_log.retention_in_days
+    )
+    error_message = "query_log.retention_in_days must be 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653, or 0 to keep the log forever."
+  }
 }
 
 variable "tags" {
@@ -53,4 +160,9 @@ variable "tags" {
   type        = map(string)
   default     = {}
   nullable    = false
+
+  validation {
+    condition     = length(var.tags) <= 10
+    error_message = "tags must have at most 10 entries, which is what AWS takes on a zone, where the default_tags of the provider count too."
+  }
 }

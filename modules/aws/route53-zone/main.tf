@@ -30,6 +30,11 @@
  * }
  * ```
  *
+ * What the provider takes and would leave wrong, or what AWS would only refuse halfway through
+ * the apply, stops the plan: a name of another domain, `@` for the root, two items for one name
+ * and type, a CNAME at the root or an IPv6 address in an A record. A value that is only known at
+ * the apply is checked there.
+ *
  * For the applications behind a load balancer, one wildcard record, such as
  * `*.apps.example.com`, as an alias to the load balancer, serves them all. A new application
  * only declares its address in the `ecs-service` module, and the zone does not change. The

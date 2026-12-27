@@ -2,7 +2,8 @@
 
 The simulated provider of the unit tests plans everything as new, and neither normalizes a name nor
 knows what a change recreates. When one of these cases turns red after a new version of the provider,
-see whether the module still needs what it guards.
+see whether the module still needs what it guards. The last cases are about values that are only known
+at the apply, which a unit test cannot pass to the module.
 """
 
 ZONE_ID = "Z0000000000000EXAMPLE"
@@ -59,6 +60,20 @@ def www(name="www.example.test", kind="A", values='["192.0.2.10"]'):
     return "www", f'name = "{name}", type = "{kind}", values = {values}'
 
 
+# Records with what only the apply tells, one for each thing that the checks of records look at.
+# The values come from the zone of the same case.
+UNKNOWN = (
+    ("address", 'name = "a.example.test", type = "A", values = [module.CASE.zone_id]'),
+    ("address_ipv6", 'name = "a.example.test", type = "AAAA", values = [module.CASE.zone_id]'),
+    ("text", 'name = "a.example.test", type = "TXT", values = [module.CASE.zone_id]'),
+    ("alias", 'name = "b.example.test", type = "A", alias = { dns_name = module.CASE.arn, '
+        "zone_id = module.CASE.zone_id, evaluate_target_health = true }"),
+    ("canonical", 'name = "c.example.test", type = "CNAME", values = [module.CASE.zone_id]'),
+    ("delegation", 'name = "child.example.test", type = "NS", values = module.CASE.name_servers'),
+    ("named", 'name = "${module.CASE.zone_id}.example.test", type = "A", values = ["192.0.2.10"]'),
+)
+
+
 CASES = {
     "unchanged": case(call(www()), {ZONE: zone(), WWW: record()}),
     # The provider ignores the case and the trailing dot, which ACM writes.
@@ -74,5 +89,15 @@ CASES = {
         call(www(kind="CNAME", values='["example.test"]')),
         {ZONE: zone(), WWW: record()},
         {WWW: "update"},
+    ),
+    # No check refuses what it cannot see yet.
+    "values_known_only_at_the_apply": case(
+        call(*UNKNOWN),
+        changes={ZONE: "create"} | {f'aws_route53_record.this["{key}"]': "create" for key, _ in UNKNOWN},
+    ),
+    # And what it cannot see does not hide the mistake of another item, here the @ of the last one.
+    "mistake_beside_values_known_only_at_the_apply": case(
+        call(*UNKNOWN, ("zz_root", 'name = "@", type = "A", values = ["192.0.2.10"]')),
+        refused="must be the full name of a record of the zone",
     ),
 }
