@@ -205,6 +205,17 @@ provider "aws" {
 }
 TF
 
+defect region-of-a-test-provider standard 'tests/unit.tftest.hcl: must not set the region'
+cat >>"$copy/tests/unit.tftest.hcl" <<'TF'
+
+provider "aws" {
+  region = "ca-central-1"
+}
+TF
+
+defect region-of-a-one-line-provider standard 'tests/unit.tftest.hcl: must not set the region'
+printf '\nprovider "aws" { region = "ca-central-1" }\n' >>"$copy/tests/unit.tftest.hcl"
+
 defect example-without-prefix standard 'examples/basic/variables.tf: must declare name_prefix'
 sed -i 's/name_prefix/prefix/' "$copy/examples/basic/"*.tf
 
@@ -261,6 +272,10 @@ sed -i 's/^  required_providers {$/&\n    random = {\n      source  = "hashicorp
 
 defect plan-with-a-change plans 'unchanged: expected no change, and the plan has aws_sqs_queue.this update'
 sed -i '0,/sqs_managed_sse_enabled = true/s//sqs_managed_sse_enabled = false/' "$copy/main.tf"
+
+# The marks of the state are read: one on an attribute that is not sensitive is a change.
+defect plan-with-a-marked-state plans 'unchanged: expected no change, and the plan has aws_sqs_queue.this update'
+sed -i 's/"name": "CASE",/&\n    "sensitive_attributes": ["name"],/' "$copy/tests/plans.py"
 
 defect plan-without-the-change plans 'renamed: expected aws_sqs_queue.this replace, and the plan has no change'
 sed -i '0,/= var.name$/s//= "renamed"/' "$copy/main.tf"

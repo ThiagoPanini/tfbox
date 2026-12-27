@@ -31,6 +31,20 @@ run "derived_names_start_with_the_queue_name" {
   }
 }
 
+# A unit test sets the region of the module: only a provider may not.
+run "takes_another_region" {
+  command = plan
+
+  variables {
+    region = "us-east-1"
+  }
+
+  assert {
+    condition     = aws_sqs_queue.this.region == "us-east-1"
+    error_message = "The queue must be in the region asked for."
+  }
+}
+
 run "rejects_a_long_name" {
   command = plan
 
