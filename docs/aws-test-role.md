@@ -25,7 +25,7 @@ sha=<sha>; curl -fsSL https://raw.githubusercontent.com/ThiagoPanini/tfbox/$sha/
 
 O roteiro cria ou atualiza a stack `tfbox-ci-test-role`, registrada em `sa-east-1`, reaproveita o provedor OIDC do GitHub se a conta já tiver um e termina mostrando o ARN do papel e o comando `gh secret set` que o grava como `AWS_TEST_ROLE_ARN` no environment `aws-test`. Rode esse comando num terminal fora da sessão do agente, para o ARN não entrar na conversa.
 
-A região da stack não é a dos testes. A stack só tem recursos do IAM, que é global, e mudá-la de região criaria uma segunda stack com os mesmos nomes. A região em que o papel age está no template.
+A região da stack não é a dos testes. A stack só tem recursos do IAM, que é global, e mudá-la de região criaria uma segunda stack com os mesmos nomes. As regiões em que o papel age estão no template.
 
 Rodar de novo sem mudança não altera nada.
 
@@ -57,8 +57,9 @@ As permissões dela também são fixadas pela AWS, e ela fica na conta: nem a st
 
 O que foge disto recebe `AccessDenied`:
 
-- A região é `ca-central-1`, que a CI entrega em `AWS_REGION`.
+- A região é `ca-central-1`, que a CI entrega em `AWS_REGION`. Só fogem dela o Route 53, que é global, e o log das consultas dele, que a AWS só aceita em `us-east-1`.
 - Todo nome começa com `tfbox-test-`, inclusive o que o módulo deriva: `<nome>-trigger`, e não `trigger-<nome>`.
+- Toda zona de teste do Route 53 começa com o prefixo e termina em `.test`, domínio reservado a testes, como em `"${var.name_prefix}basic.test"`. O papel só muda registro cujo nome casa com `*tfbox-test-*.test`, e não cria zona privada.
 - Um security group ou um alvo de escala não tem nome no ARN, só um identificador. Ele leva a tag `Name`, escrita assim, com um valor que começa com `tfbox-test-`. A tag vai na criação e não muda depois. Regra de security group não leva tag.
 - Um load balancer e um target group levam `name`, nunca `name_prefix`: no provider ele tem no máximo 6 caracteres, e o prefixo de teste não cabe.
 - Roles, políticas e certificados de servidor não usam `path`.
@@ -90,16 +91,19 @@ Para um serviço novo:
 
 - acrescente `<serviço>:*` e o ARN com o prefixo `tfbox-test-` à declaração `TestResources`. O que só uma parte opcional de um módulo usa, ou não cabe mais na primeira política, vai na segunda, `TestRoleOptionalPolicy`;
 - se o ARN só leva um identificador, confine pela tag `Name`, como nas declarações de security group: criar só com a tag no pedido, escrever tag só como parte da criação, e agir só sobre o que já a leva. Use uma declaração por tipo de recurso, porque a política permite todo par de ação e recurso de uma declaração;
+- se o ARN só leva um identificador e o recurso não aceita condição por tag, como uma zona do Route 53, procure na referência de autorização uma condição sobre aquilo em que a ação mexe, como o nome do registro em `route53:ChangeResourceRecordSets`. Com `ForAllValues`, exija também `Null`, porque esse operador passa quando a chave não vem no pedido. O que nenhuma condição confina alcança a conta toda: libere só o que o módulo precisar e registre em ["Limites conhecidos"](#limites-conhecidos) o que fica ao alcance;
 - acrescente à declaração `List` a ação de listagem de que a limpeza precisa;
 - acrescente à declaração `DenyDataAccessInvocationAndNewKeys` as ações que leem dados ou executam código;
 - ensine a limpeza, em `mise-tasks/ci/sweep`, a listar e apagar os recursos dele, com o caso em `mise-tasks/test/ci/sweep`, que roda sozinho com `mise run test:ci:sweep`.
 
-`mise run check:test-role` mostra o tamanho de cada política. Ele recusa a que passa do limite do IAM, de 6144 caracteres sem contar espaços, e a que permite algo fora do prefixo, no nome ou na tag `Name`. As exceções (`ALLOWED`) e as formas aceitas de confinar por tag (`ALLOWED_BY_TAG`) estão em `.cfn-lint/test_role_policy.py`, e acrescentar uma é mudar a fronteira de segurança.
+`mise run check:test-role` mostra o tamanho de cada política. Ele recusa a que passa do limite do IAM, de 6144 caracteres sem contar espaços, e a que permite algo fora do prefixo, no nome ou na tag `Name`, sem exceção declarada. As exceções (`ALLOWED`) e as formas aceitas de confinar por uma condição, na tag `Name` ou no nome do registro (`ALLOWED_BY_CONDITION`), estão em `.cfn-lint/test_role_policy.py`, e acrescentar uma é mudar a fronteira de segurança.
 
 ## O que o papel pode e não pode
 
-- Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch, EventBridge, ECS, ECR, EC2, Application Auto Scaling, Elastic Load Balancing, S3 e IAM.
-- O que não tem nome no ARN é confinado pela tag `Name`: ele só cria com ela, só age sobre o que a leva e, depois da criação, não altera nem remove tags.
+- Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch, EventBridge, ECS, ECR, EC2, Application Auto Scaling, Elastic Load Balancing, S3 e IAM. As exceções ao prefixo e à região são o Route 53 e o log de consultas dele, nos dois itens seguintes.
+- No Route 53, que é global e que o IAM avalia como `us-east-1`, cria, lê, marca com tag e apaga zonas públicas, liga o log de consultas delas e só muda registro cujo nome casa com `*tfbox-test-*.test`. Não cria zona privada, não muda o comentário, a recuperação acelerada nem o DNSSEC de uma zona, e não registra nem transfere domínio. O que ele alcança numa zona de verdade está em ["Limites conhecidos"](#zonas-do-route-53).
+- No CloudWatch Logs em `us-east-1`, cria, altera e apaga os log groups `/aws/route53/tfbox-test-*`. Nessa região e em `ca-central-1`, cria, troca e apaga as políticas de recurso de log da conta. Em outra região, não age sobre logs.
+- O que não tem nome no ARN e aceita condição por tag é confinado pela tag `Name`: ele só cria com ela, só age sobre o que a leva e, depois da criação, não altera nem remove tags.
 - Não chama as APIs que leem mensagens, itens de tabela, eventos de log ou objetos de bucket, nem as que invocam função. Não cria chave KMS.
 - No ECS, cria, altera e apaga clusters, serviços e task definitions. Não roda task avulsa, não inicia task, não abre sessão num contêiner e não cria serviço com IP público nem pelo Express Mode, que escolhe a rede sozinho.
 - No ECR, cria e apaga repositórios e envia imagens. Não altera a política de um repositório, que o abriria a outra conta.
@@ -144,3 +148,20 @@ O IAM não fecha estes pontos. Quem controla o código que roda numa branch `fea
 - Uma regra de teste do EventBridge pode casar com **qualquer evento do barramento padrão da região de teste** e entregá-lo a uma função de teste, que tem saída para a internet. O IAM não distingue regra agendada de regra por padrão de evento. Ao trocar de região, evite `us-east-1`, `us-east-2`, `us-west-2`, `eu-north-1` e `ap-southeast-2`, que recebem eventos globais, de login no console ou cópias do AWS Health.
 - Nos próprios recursos de teste, as negações de leitura e invocação têm volta: uma política de fila ou de bucket libera a leitura a outro principal, e um agendamento ou uma assinatura SNS dispara a função.
 - Não crie nada à mão com o prefixo `tfbox-test-`. O papel trata esses recursos como seus, e a limpeza os apaga.
+
+### Zonas do Route 53
+
+O ARN de uma zona só tem um identificador, e ela não aceita condição por tag. Só a mudança de registros é confinada, pelo nome deles. O resto vale para toda zona da conta:
+
+| Pode | Não pode |
+| --- | --- |
+| Ler os registros e as tags de toda zona da conta | Criar, mudar ou apagar um registro real |
+| Escrever e apagar tags de uma zona | Mudar o comentário, a recuperação acelerada ou o DNSSEC |
+| Apagar uma zona que só tenha NS e SOA | Apagar uma zona com qualquer outro registro |
+| Criar uma zona vazia com qualquer nome | Criar zona privada |
+| Ligar e desligar o log de consultas de uma zona | Registrar ou transferir domínio |
+| Trocar políticas de log da conta em `us-east-1` e `ca-central-1` | Ler o conteúdo de um log |
+| Ver o nome dos log groups de `us-east-1` | |
+
+- **Toda zona de verdade precisa de um registro próprio**, além do NS e do SOA que a AWS cria. É o que impede o papel de apagá-la, e uma zona em uso já tem.
+- **Não crie zona de verdade terminada em `.test`.** É o final do nome que separa um registro de teste de um real.
