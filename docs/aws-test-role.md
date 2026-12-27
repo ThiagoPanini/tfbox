@@ -121,6 +121,8 @@ Para um serviço novo:
 
 `mise run check:test-role` mostra o tamanho de cada política. Ele recusa a que passa do limite do IAM, de 6144 caracteres sem contar espaços, e a que permite algo fora do prefixo, no nome ou na tag `Name`, sem exceção declarada. Listar passa em qualquer recurso, menos as distribuições do CloudFront (`cloudfront:ListDistributions*`). As exceções (`ALLOWED`) e as formas aceitas de confinar por uma condição, na tag `Name`, no nome do registro, na região ou na VPC (`ALLOWED_BY_CONDITION`), estão em `.cfn-lint/test_role_policy.py`, e acrescentar uma é mudar a fronteira de segurança. A exceção nova leva, em `mise-tasks/test/test-role`, o caso em que a forma mais larga é recusada, e `mise run test:test-role` o roda.
 
+O `apply.sh` envia o template sem as linhas que são só comentário: com elas, ele passa dos 51.200 bytes que o CloudFormation aceita sem um bucket. `mise run check:test-role` mostra o tamanho enviado, recusa o que passa do limite e recusa o template que, sem essas linhas, não é lido igual.
+
 ## O que o papel pode e não pode
 
 - Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch, EventBridge, ECS, ECR, EC2, Application Auto Scaling, Elastic Load Balancing, S3, IAM, API Gateway, ACM, Cloud Map e CloudFront. As exceções ao prefixo e à região são o Route 53, o CloudFront e o log dos dois, nos três itens seguintes.

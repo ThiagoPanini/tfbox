@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-#MISE description="Run cfn-lint on the CloudFormation template of the AWS test role, and check the size and the reach of its policies"
+#MISE description="Run cfn-lint on the CloudFormation template of the AWS test role, and check what apply.sh sends of it and the size and reach of its policies"
 #MISE hide=true
 #USAGE arg "[template]" help="Template to check; none means the one of the test role"
 set -euo pipefail

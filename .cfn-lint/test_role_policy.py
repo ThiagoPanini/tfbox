@@ -1,13 +1,18 @@
-"""What cfn-lint does not know about the policies of infra/test-role/template.yaml."""
+"""What cfn-lint does not know about infra/test-role/template.yaml: its policies, and how apply.sh sends it."""
 
 import json
 import re
 from itertools import product
+from pathlib import Path
 
+import yaml
+from cfnlint.decode import cfn_yaml
 from cfnlint.rules import CloudFormationLintRule, RuleMatch
 
 # Of a managed policy, without counting whitespace.
 MAX_SIZE = 6144
+# Of a template that cloudformation deploy sends without a bucket, in bytes.
+MAX_SENT = 51200
 ACCOUNT = "123456789012"
 # The logical name of the permissions boundary of the roles of the tests.
 BOUNDARY = "TestRoleBoundary"
@@ -265,3 +270,29 @@ class TestRolePolicies(CloudFormationLintRule):
             policy = cfn.get_resources("AWS::IAM::ManagedPolicy")[node["Ref"]]
             return f"arn:aws:iam::{ACCOUNT}:policy/{policy['Properties']['ManagedPolicyName']}"
         return {key: self.resolve(value, cfn) for key, value in node.items()}
+
+
+class TestRoleTemplateSent(CloudFormationLintRule):
+    id = "E9002"
+    shortdesc = "The template of the test role fits in the call that deploys it, as apply.sh sends it"
+    description = shortdesc
+    tags = ["iam"]
+
+    def match(self, cfn):
+        written = Path(cfn.filename).read_text()
+        # What the sed of apply.sh leaves: all but the lines that only hold a comment.
+        sent = re.sub(r"(?m)^[^\S\n]*#.*\n?", "", written)
+        size = len(sent.encode())
+        print(f"sent by apply.sh: {size} bytes, of {MAX_SENT}")
+        messages = []
+        if size > MAX_SENT:
+            limit = f"more than the {MAX_SENT} that cloudformation deploy takes"
+            messages.append(f"apply.sh sends {size} bytes of the template, {limit}")
+        try:
+            same = cfn_yaml.loads(sent) == cfn_yaml.loads(written)
+        except yaml.YAMLError:
+            same = False
+        if not same:
+            cause = "a line of a value starts with #"
+            messages.append(f"without its comment lines the template is not read the same: {cause}")
+        return [RuleMatch(["Resources"], message) for message in messages]

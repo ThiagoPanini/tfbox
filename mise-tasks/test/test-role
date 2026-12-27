@@ -59,12 +59,13 @@ expect fails "feature/harness lacks commits of main" "$apply"
 # The AWS CLI and the download of the template, for a whole application of the role. The
 # account has no stack and no OIDC provider, and its default VPC and the subnets of it
 # are $FAKE_VPC and $FAKE_SUBNETS, as the CLI prints them as text. Every call of the CLI
-# goes to $CALLS.
+# goes to $CALLS. The download gives $FAKE_TEMPLATE, and the template that a deploy sends
+# is left in $SENT.
 mkdir "$work/account"
 cat >"$work/account/curl" <<'SH'
 #!/bin/sh
 for argument; do
-  [ "$previous" != -o ] || echo template >"$argument"
+  [ "$previous" != -o ] || cp "$FAKE_TEMPLATE" "$argument"
   previous=$argument
 done
 SH
@@ -84,7 +85,12 @@ case "$1 $2 $*" in
   ;;
 "ec2 describe-vpcs "*) echo "$FAKE_VPC" ;;
 "ec2 describe-subnets "*) echo "$FAKE_SUBNETS" ;;
-"cloudformation deploy "*) ;;
+"cloudformation deploy "*)
+  for argument; do
+    [ "$previous" != --template-file ] || cp "$argument" "$SENT"
+    previous=$argument
+  done
+  ;;
 *)
   echo "the fake does not know: $*" >&2
   exit 1
@@ -93,6 +99,7 @@ esac
 SH
 chmod +x "$work/account/curl" "$work/account/aws"
 export CALLS=$work/calls FAKE_VPC FAKE_SUBNETS
+export FAKE_TEMPLATE=$root/infra/test-role/template.yaml SENT=$work/sent.yaml
 # The region of the tests, as the CI knows it.
 region=$(sed -n 's/^  AWS_REGION: //p' .github/workflows/apply.yml)
 
@@ -122,6 +129,25 @@ expect_call "ec2 describe-vpcs --region $region --filters Name=is-default,Values
 expect_call "ec2 describe-subnets --region $region --filters Name=vpc-id,Values=vpc-0dd"
 # The asterisk makes each one match the ID and also the ARN.
 expect_call "DefaultVpcId=vpc-0dd DefaultSubnets=*subnet-0d1,*subnet-0d2"
+
+# A deploy takes no more than 51,200 bytes, which the comments of the template go past.
+name="template sent without its comment lines"
+if sed '/^[[:space:]]*#/d' "$FAKE_TEMPLATE" | cmp -s - "$SENT"; then
+  echo "ok   sent: $name"
+else
+  echo "FAIL sent: $name: the deploy sends another template" >&2
+  status=1
+fi
+
+name="lint that measures what apply.sh sends"
+measured="sent by apply.sh: $(wc -c <"$SENT") bytes"
+if output=$(mise run check:test-role 2>&1) && [[ $output == *"$measured"* ]]; then
+  echo "ok   check:test-role: $name"
+else
+  echo "FAIL check:test-role: $name: expected that it passes with: $measured" >&2
+  echo "$output" >&2
+  status=1
+fi
 
 new_account "account without a default VPC" None ""
 PATH=$work/account:$PATH expect fails "No default VPC in $region." "$apply"
@@ -315,5 +341,18 @@ expect_refused "any log group of CloudFront" TestAccessLogs \
 expect_refused "another service-linked role of CloudFront" CreateVpcOriginServiceLinkedRole \
   's|/vpcorigin[.]cloudfront[.]amazonaws[.]com/.*$|/logger.cloudfront.amazonaws.com/AWSServiceRoleForCloudFrontLogger|' \
   "iam:CreateServiceLinkedRole on $service_roles/logger.cloudfront.amazonaws.com/AWSServiceRoleForCloudFrontLogger"
+
+# --- what apply.sh sends ---
+
+fixture=tests/test-role/api.yaml
+filler=$(printf 'x%.0s' {1..52000})
+# Only the lines that hold nothing but a comment are left out, and do not count.
+expect_lint passes "comment lines that do not count" "sent by apply.sh:" "\$a# $filler"
+expect_lint fails "template too large to send" "more than the 51200 that cloudformation deploy takes" \
+  "\$s/\$/ # $filler/"
+expect_lint fails "line of a value that starts as a comment" "is not read the same" \
+  's/^Description: .*/Description: |\n  A line, and one\n  # that starts as a comment does./'
+expect_lint fails "value that cannot be read without such a line" "is not read the same" \
+  's/^Description: .*/Description: "A line, and one\n  # that starts as a comment does."/'
 
 exit "$status"
