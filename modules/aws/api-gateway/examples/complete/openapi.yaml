@@ -1,0 +1,32 @@
+# The contract of the second API of the example. Its destinations are not here: the call of the
+# module says them.
+openapi: 3.1.0
+info:
+  title: Orders of a shop, for its partners
+  version: 1.0.0
+
+# Of each operation that declares none: only a signed request.
+security:
+  - iam: []
+
+paths:
+  /orders:
+    get:
+      operationId: listOrders
+      responses:
+        "200":
+          description: The orders.
+    post:
+      operationId: createOrder
+      # A token of a login, with this scope.
+      security:
+        - login: [orders/write]
+      responses:
+        "201":
+          description: The order.
+  /reports:
+    get:
+      operationId: getReport
+      responses:
+        "200":
+          description: The report.

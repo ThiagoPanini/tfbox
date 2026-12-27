@@ -149,7 +149,9 @@ run "refuses_a_key_with_other_characters" {
     integrations = {
       "orders.v1" = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders" } }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders.v1", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.integrations]
@@ -192,7 +194,9 @@ run "refuses_a_timeout_of_more_than_30_seconds" {
     integrations = {
       orders = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders" }, timeout_in_seconds = 31 }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.integrations]
@@ -205,7 +209,9 @@ run "refuses_a_timeout_of_less_than_50_milliseconds" {
     integrations = {
       orders = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders" }, timeout_in_seconds = 0.049 }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.integrations]
@@ -218,7 +224,9 @@ run "refuses_a_timeout_with_a_fraction_of_a_millisecond" {
     integrations = {
       orders = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders" }, timeout_in_seconds = 0.0505 }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.integrations]
@@ -232,7 +240,9 @@ run "takes_a_key_that_fills_the_statement_id" {
     integrations = {
       "orders-01234567890123456789012345678901234567890123456789012345678901234" = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders" } }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders-01234567890123456789012345678901234567890123456789012345678901234", authorization = "iam" }
+    }
   }
 }
 
@@ -244,7 +254,9 @@ run "refuses_a_key_that_overflows_the_statement_id" {
     integrations = {
       "orders-012345678901234567890123456789012345678901234567890123456789012345" = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders" } }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders-012345678901234567890123456789012345678901234567890123456789012345", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.integrations]

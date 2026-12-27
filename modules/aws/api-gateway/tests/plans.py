@@ -268,6 +268,23 @@ def call(*lines, destination="orders", function=FUNCTION, get="iam", post="iam")
     )
 
 
+def call_from_contract(get, post):
+    """The same routes as call(), read from the operations of a document."""
+    operations = f'get = {{ security = [{{ {get} = [] }}] }}, post = {{ security = [{{ {post} = [] }}] }}'
+    return "\n".join(
+        (
+            'name = "CASE"',
+            f'integrations = {{ orders = {{ lambda = {{ arn = "{FUNCTION}" }} }} }}',
+            f"authorizers = {{ {LOGIN}, {COMPANY} }}",
+            "contract = {",
+            f'openapi = jsonencode({{ openapi = "3.1.0", paths = {{ "/orders" = {{ {operations} }} }} }})',
+            'integration = "orders"',
+            'operations = { "GET /orders" = { throttling = { rate_limit = 5, burst_limit = 10 } } }',
+            "}",
+        )
+    )
+
+
 CASES = {
     "unchanged": case(call(), api()),
     # https://github.com/hashicorp/terraform-provider-aws/issues/38558
@@ -291,6 +308,8 @@ CASES = {
     "authorizers_unchanged": case(
         call(f"authorizers = {{ {LOGIN}, {COMPANY} }}", get="login", post="company"), api(get="login", post="company")
     ),
+    # A caller that moves from routes to a contract, or back, changes nothing in AWS.
+    "routes_moved_to_a_contract": case(call_from_contract("login", "company"), api(get="login", post="company")),
     # AWS refuses to delete an authorizer that a route still asks, so the route must go before it.
     "authorizer_left_by_its_route": case(
         call(get="iam"),

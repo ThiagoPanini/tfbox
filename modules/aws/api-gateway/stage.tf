@@ -45,7 +45,7 @@ resource "aws_apigatewayv2_stage" "this" {
   }
 
   dynamic "route_settings" {
-    for_each = { for key, route in var.routes : key => route.throttling if route.throttling != null }
+    for_each = { for key, route in local.routes : key => route.throttling if route.throttling != null }
 
     content {
       route_key              = route_settings.key

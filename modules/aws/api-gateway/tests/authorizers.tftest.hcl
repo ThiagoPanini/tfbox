@@ -292,7 +292,9 @@ run "refuses_an_authorizer_key_with_other_characters" {
     authorizers = {
       "company.v1" = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:authorizer" } }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.authorizers]
@@ -305,7 +307,9 @@ run "refuses_an_authorizer_called_public" {
     authorizers = {
       public = { jwt = { issuer = "https://login.example.com", audience = ["shop"] } }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.authorizers]
@@ -318,7 +322,9 @@ run "refuses_an_authorizer_called_iam" {
     authorizers = {
       iam = { jwt = { issuer = "https://login.example.com", audience = ["shop"] } }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.authorizers]
@@ -331,7 +337,9 @@ run "refuses_an_authorizer_of_no_kind" {
     authorizers = {
       login = {}
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.authorizers]
@@ -347,7 +355,9 @@ run "refuses_an_authorizer_of_both_kinds" {
         lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:authorizer" }
       }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.authorizers]
@@ -385,7 +395,9 @@ run "refuses_an_authorizer_arn_that_is_not_of_a_function" {
     authorizers = {
       company = { lambda = { arn = "arn:aws:iam::123456789012:role/authorizer" } }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.authorizers]
@@ -398,7 +410,9 @@ run "takes_an_authorizer_key_that_fills_the_statement_id" {
     authorizers = {
       "company-0123456789012345678901234567890123456789012345678901234567890123" = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:authorizer" } }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
   }
 }
 
@@ -409,7 +423,9 @@ run "refuses_an_authorizer_key_that_overflows_the_statement_id" {
     authorizers = {
       "company-01234567890123456789012345678901234567890123456789012345678901234" = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:authorizer" } }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.authorizers]
@@ -422,7 +438,9 @@ run "refuses_answers_kept_for_more_than_an_hour" {
     authorizers = {
       company = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:authorizer", cache_ttl_in_seconds = 3601 } }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.authorizers]
@@ -435,7 +453,9 @@ run "refuses_to_keep_answers_without_identity_sources" {
     authorizers = {
       company = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:authorizer", cache_ttl_in_seconds = 60, identity_sources = [] } }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.authorizers]
@@ -449,7 +469,9 @@ run "refuses_to_keep_answers_by_the_route_alone" {
     authorizers = {
       company = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:authorizer", cache_ttl_in_seconds = 60, identity_sources = ["$context.routeKey"] } }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.authorizers]
@@ -462,7 +484,9 @@ run "refuses_a_simple_response_of_format_1" {
     authorizers = {
       company = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:authorizer", payload_format_version = "1.0" } }
     }
-    routes = {}
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
   }
 
   expect_failures = [var.authorizers]

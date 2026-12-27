@@ -71,21 +71,37 @@ module "api" {
   }
 }
 
-# Without access logs. None of its routes is public, so the domain below opens nothing.
+# The routes of a contract, in place of routes, and no access logs. None of its operations is
+# public, so the domain below opens nothing.
 module "unlogged_api" {
   source = "../../"
 
   name = "${var.name_prefix}unlogged"
 
   integrations = {
+    orders  = { lambda = aws_lambda_function.this["orders"] }
     reports = { lambda = aws_lambda_function.this["reports"] }
   }
 
-  routes = {
-    "GET /reports" = { integration = "reports", authorization = "iam" }
+  # The scheme of this name, in the security of the operations of the contract.
+  authorizers = {
+    login = { jwt = { issuer = "https://token.actions.githubusercontent.com", audience = ["${var.name_prefix}complete"] } }
+  }
+
+  contract = {
+    openapi     = file("${path.module}/openapi.yaml")
+    integration = "orders"
+
+    # One operation goes elsewhere, with a limit of its own.
+    operations = {
+      getReport = { integration = "reports", throttling = { rate_limit = 2, burst_limit = 5 } }
+    }
   }
 
   access_logs = { enabled = false }
+
+  # Only the domain below reaches it.
+  execute_api_endpoint = false
 
   tags = {
     Name = "${var.name_prefix}unlogged"

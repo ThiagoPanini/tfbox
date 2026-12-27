@@ -74,7 +74,7 @@ variable "integrations" {
 
 variable "routes" {
   description = <<-EOT
-    Routes of the API, by `METHOD /path`, such as `GET /orders/{id}`, or `$default`, which takes every request that no other route takes. The methods are ANY, DELETE, GET, HEAD, OPTIONS, PATCH, POST and PUT. A path may have parameters, such as `{id}`, and end with a greedy one, such as `{proxy+}`. The module creates an integration of AWS for each route, and an API takes at most 300, a quota that AWS does not raise.
+    Routes of the API, by `METHOD /path`, such as `GET /orders/{id}`, or `$default`, which takes every request that no other route takes. Declare them here or in `contract`, and in only one of the two. The methods are ANY, DELETE, GET, HEAD, OPTIONS, PATCH, POST and PUT. A path may have parameters, such as `{id}`, and end with a greedy one, such as `{proxy+}`. The module creates an integration of AWS for each route, and an API takes at most 300, a quota that AWS does not raise.
 
     - `integration`: key of the destination in `integrations`.
     - `authorization`: who may call the route, which every route says: `public`, anyone; `iam`, only requests signed by who is allowed `execute-api:Invoke` on the route; or the key of an authorizer in `authorizers`.
@@ -92,6 +92,11 @@ variable "routes" {
   }))
   default  = {}
   nullable = false
+
+  validation {
+    condition     = var.contract == null ? length(var.routes) > 0 : length(var.routes) == 0
+    error_message = "Declare the routes of the API in routes or in contract: exactly one of the two."
+  }
 
   validation {
     condition     = alltrue([for key in keys(var.routes) : can(regex("^(\\$default|(ANY|DELETE|GET|HEAD|OPTIONS|PATCH|POST|PUT) /\\S*)$", key))])
@@ -128,9 +133,229 @@ variable "routes" {
   }
 }
 
+variable "contract" {
+  description = <<-EOT
+    OpenAPI 3.0 or 3.1 document whose operations become routes, in place of `routes`: exactly one of the two. Each operation of `paths` is a route, `METHOD /path`, and its `security`, or the one at the root of the document when it has none, says who may call it: `[]` leaves the route public, and one scheme, named `iam` or as a key of `authorizers`, is its `authorization`, with the scopes of a `jwt` one. Components, parameters, bodies and responses are not read: the API validates no request against the document. `servers` is ignored.
+
+    The document must be known at `plan`, as a `file()` is, so it cannot take the ARN of a resource of the same configuration: the destinations come from `integrations`. In YAML, of a path written twice, only the last one counts, with no warning.
+
+    - `openapi`: text of the document, in JSON or YAML. An `x-amazon-apigateway-` extension is refused.
+    - `integration`: key of `integrations` that the operations call.
+    - `operations`: what differs for some of the operations, each named by its `operationId` or by `METHOD /path`.
+      - `integration`: key of the destination of the operation, instead of `integration`.
+      - `throttling`: limit of its route, instead of the one of `throttling`, with both numbers: `rate_limit`, requests a second, and `burst_limit`, the burst above it.
+  EOT
+  type = object({
+    openapi     = string
+    integration = optional(string)
+    operations = optional(map(object({
+      integration = optional(string)
+      throttling = optional(object({
+        rate_limit  = number
+        burst_limit = number
+      }))
+    })), {})
+  })
+  default = null
+
+  # A condition cannot read a local made from its own variable, so each one reads the document again,
+  # as local.document does. The operations of the document are the ones local.operations reads.
+  validation {
+    condition     = var.contract == null ? true : can(regex("^3(\\.|$)", try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi)).openapi))
+    error_message = "contract.openapi must be an OpenAPI 3 document, in JSON or YAML, such as one that starts with \"openapi: 3.1.0\"."
+  }
+
+  # A text that cannot be read is left to the validation above.
+  validation {
+    condition = var.contract == null ? true : alltrue([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] :
+      document == null ? true : anytrue(flatten([
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method in try(keys(item), []) : contains(local.http_methods, method)
+        ] if startswith(path, "/")
+      ]))
+    ])
+    error_message = "contract.openapi must have at least one operation in paths."
+  }
+
+  # What is neither an operation nor a field of a path would give no route, without a word.
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          can(regex("^/\\S*$", path)),
+          [
+            for field in try(keys(item), []) :
+            contains(concat(local.http_methods, ["$ref", "description", "parameters", "servers", "summary"]), field) || startswith(field, "x-")
+          ],
+        ] if !startswith(path, "x-")
+      ]
+    ]))
+    error_message = "contract.openapi must have in paths only paths that start with \"/\", without spaces, and in each path only the operations delete, get, head, options, patch, post and put, besides summary, description, servers, parameters and x- extensions."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          can(keys(item)),
+          [for method, operation in try(merge(item, {}), {}) : can(keys(operation)) if contains(local.http_methods, method)],
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must write each path, and each of its operations, as a mapping, such as get: {}: what is written in another form would be lost, with its security."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for field, value in try(merge(item, {}), {}) :
+          field != "$ref" && !(contains(local.http_methods, field) && can(value["$ref"]))
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must write each path and each operation in the document itself: the module follows no $ref, so what the other one declares, such as its security, would be lost. Bundle the document into one file first."
+  }
+
+  # Only a key is an annotation: in JSON, only a key is followed by a colon.
+  validation {
+    condition = var.contract == null ? true : length(regexall(
+      "\"x-amazon-apigateway-[^\"\\\\]*\":",
+      jsonencode(try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)),
+    )) == 0
+    error_message = "contract.openapi has an x-amazon-apigateway- extension, which this module would ignore. For an API whose document carries its integrations, use the api-gateway-rest module. To keep this one, remove the extensions and declare the destinations in integrations."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for name in keys(var.contract.operations) : length(flatten([
+          for path, item in try(merge(document.paths, {}), {}) : [
+            for method, operation in try(merge(item, {}), {}) : method
+            if contains(local.http_methods, method) && (name == "${upper(method)} ${path}" || name == try(operation.operationId, null))
+          ] if startswith(path, "/")
+        ])) == 1
+      ]
+    ]))
+    error_message = "contract.operations must have only keys that are the operationId or the \"METHOD /path\" of one operation of the contract."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) :
+          !(contains(keys(var.contract.operations), "${upper(method)} ${path}") && contains(keys(var.contract.operations), try(operation.operationId, "")))
+          if contains(local.http_methods, method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.operations must name each operation once, by its operationId or by its \"METHOD /path\", and not by both."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for own in [try(var.contract.operations[operation.operationId].integration, var.contract.operations["${upper(method)} ${path}"].integration, null)] :
+            try(var.integrations[own == null ? var.contract.integration : own], null) != null
+          ] if contains(local.http_methods, method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.integration, or contract.operations[*].integration for an operation with its own, must name the destination of every operation, by its key in integrations."
+  }
+
+  # With a limit of 0, the API answers 429 to every request.
+  validation {
+    condition = var.contract == null ? true : alltrue([
+      for operation in var.contract.operations : operation.throttling == null ? true : try(operation.throttling.rate_limit > 0 && operation.throttling.burst_limit > 0, false)
+    ])
+    error_message = "contract.operations[*].throttling.rate_limit and contract.operations[*].throttling.burst_limit must be greater than 0."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : try(operation.security, document.security, null) != null
+          if contains(local.http_methods, method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must declare the security of every operation, on it or at the root of the document: a scheme named iam or as a key of authorizers. To leave a route public on purpose, write security: [] on its operation."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for security in [try(operation.security, document.security, null)] :
+            security == null || jsonencode(security) == "[]" ? true : try(length(security) == 1 && length(keys(security[0])) == 1, false)
+          ] if contains(local.http_methods, method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must have in the security of each operation [] or a list with one scheme, such as [{ iam: [] }]: API Gateway asks one authorizer of a route, and cannot accept either of two."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for requirement in flatten([try(operation.security, document.security, null)]) : [
+              for scheme in try(keys(requirement), []) : contains(concat(["iam"], keys(var.authorizers)), scheme)
+            ]
+          ] if contains(local.http_methods, method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must name in security only iam or a key of authorizers: the name of the scheme is what the route asks, whatever components.securitySchemes says about it."
+  }
+
+  # What is not read as a text would be dropped, and the route would ask for no scope at all.
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for requirement in flatten([try(operation.security, document.security, null)]) : [
+              for scopes in try(values(requirement), []) :
+              try(alltrue([for scope in concat(scopes, []) : length(tostring(scope)) > 0]), false)
+            ]
+          ] if contains(local.http_methods, method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must give each scheme in security its list of scopes, each one a text, such as iam: [] or login: [orders/read]. Mind that [orders: read], with a space, is not a text."
+  }
+
+  # Only a token has scopes.
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for requirement in flatten([try(operation.security, document.security, null)]) : [
+              for scheme, scopes in try(merge(requirement, {}), {}) :
+              !contains(concat(["iam"], [for key, authorizer in var.authorizers : key if authorizer.jwt == null]), scheme)
+              if length(try(compact(flatten([scopes])), [])) > 0
+            ]
+          ] if contains(local.http_methods, method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must give scopes only to the scheme of a jwt authorizer: leave the list of any other one empty, such as iam: []."
+  }
+}
+
 variable "authorizers" {
   description = <<-EOT
-    Authorizers of the routes, by name, with letters, digits, hyphens and underscores, other than `public` and `iam`. A route asks one by naming it in `authorization`, and AWS allows 10 per API, unless it raises the quota. Each one has exactly one of `jwt` and `lambda`.
+    Authorizers of the routes, by name, with letters, digits, hyphens and underscores, other than `public` and `iam`. A route asks one by naming it in `authorization`, or in the `security` of its operation in `contract`, and AWS allows 10 per API, unless it raises the quota. Each one has exactly one of `jwt` and `lambda`.
 
     - `jwt`: checks the token of a login (JWT) from an OpenID Connect or OAuth 2.0 provider, with no function of your own. Only tokens signed with RSA are accepted.
       - `issuer`: URL of who issues the tokens, with `https://`. API Gateway reads its public keys from there, so it must answer on the internet.
@@ -234,7 +459,7 @@ variable "authorizers" {
 
 variable "throttling" {
   description = <<-EOT
-    Limit of the requests of each route without its own in `routes`. It is not a limit of the whole API: with several routes, each one takes up to this much, within the quota that all APIs of the account share in the region. AWS applies it as a target, not as a guarantee, and answers 429 above it.
+    Limit of the requests of each route without its own in `routes` or in `contract`. It is not a limit of the whole API: with several routes, each one takes up to this much, within the quota that all APIs of the account share in the region. AWS applies it as a target, not as a guarantee, and answers 429 above it.
 
     - `rate_limit`: requests a second. Defaults to 1000.
     - `burst_limit`: requests of a burst above the rate. Defaults to 500.
