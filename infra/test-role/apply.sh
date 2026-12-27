@@ -163,10 +163,14 @@ main() {
 
   vpc=$(default_vpc)
   subnets=$(default_subnets "$vpc")
+  # cloudformation deploy takes at most 51,200 bytes of a template without a bucket, and
+  # the comment lines of this one go past that. The lint of the role refuses a template
+  # that does not fit without them, or that is read otherwise (.cfn-lint).
+  sed '/^[[:space:]]*#/d' "$WORKDIR/template.yaml" >"$WORKDIR/sent.yaml"
   # shellcheck disable=SC2310 # cfn is a single command: without set -e it still returns its status
   if ! cfn deploy \
     --stack-name "$STACK" \
-    --template-file "$WORKDIR/template.yaml" \
+    --template-file "$WORKDIR/sent.yaml" \
     --parameter-overrides "CreateOidcProvider=$create_provider" "DefaultVpcId=$vpc" "DefaultSubnets=$subnets" \
     --capabilities CAPABILITY_NAMED_IAM \
     --no-fail-on-empty-changeset; then

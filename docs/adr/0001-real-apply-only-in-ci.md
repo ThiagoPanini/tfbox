@@ -34,6 +34,10 @@ Num que altera só o `lambda-function`, ele passa a ser de 5 minutos: o exemplo 
 
 O `ecs-service` precisa de mais por causa da limpeza: o exemplo dele tem um listener TLS num Network Load Balancer, e a AWS segura o certificado por cerca de 3min30s depois de o load balancer ser apagado. Em 2026-12-26, com os nove módulos em paralelo, o estágio levou 8min17s. A alternativa era tirar esse listener do apply real, o que perderia a prova e deixaria o estágio em cerca de 6 minutos, ainda no limite.
 
+Num que altera só o `cloudfront-distribution`, ele é de 10 minutos. Os exemplos usam `wait_for_deployment = false`, e o apply leva perto de 2 minutos; o resto é da limpeza, que desliga cada distribuição e só a apaga depois de a AWS publicar a mudança, o que leva minutos. A estimativa, feita antes do primeiro apply, vai de 5 a 9 minutos. Por isso a limpeza insiste por até 20 minutos no que sobra, num job de 25, e o job desse módulo vai a 30, e não a 10: a primeira origem em VPC de um load balancer leva até 15 minutos para nascer.
+
+A ligação privada, a origem `load_balancer`, entra no apply real uma única vez, com um Application Load Balancer interno no `examples/complete`, num commit que outro reverte em seguida. Com ela, o estágio passaria de 20 minutos em toda mudança, e é o motivo Tempo do [padrão de módulo](../module-standard.md#testes). Como o teto de 30 minutos é escolhido pelo nome do módulo, essa prova não mexe no `apply.yml`.
+
 O estágio vai da escolha dos módulos, o job `pending`, ao fim da limpeza. `mise run ci:watch` mostra o tempo dele e o limite que vale para os módulos aplicados.
 
 ## Módulo que a CI não aplica

@@ -62,6 +62,9 @@ expect passes "real apply: 3min06s, of the 8min that ADR-0001 allows" ci/watch
 new_run "real apply of a function" "success 1 apply / pending" "success 1 apply / aws/lambda-function" "success 1 apply / cleanup"
 expect passes "real apply: 3min06s, of the 5min that ADR-0001 allows" ci/watch
 
+new_run "real apply of a distribution" "success 1 apply / pending" "success 1 apply / aws/cloudfront-distribution" "success 1 apply / cleanup"
+expect passes "real apply: 3min06s, of the 10min that ADR-0001 allows" ci/watch
+
 new_run "real apply of ecs-service and another" "success 1 apply / aws/alpha" "success 1 apply / aws/ecs-service" "success 1 apply / cleanup"
 expect passes "real apply: 3min06s, of the 10min that ADR-0001 allows" ci/watch
 

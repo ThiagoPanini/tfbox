@@ -1,13 +1,18 @@
-"""What cfn-lint does not know about the policies of infra/test-role/template.yaml."""
+"""What cfn-lint does not know about infra/test-role/template.yaml: its policies, and how apply.sh sends it."""
 
 import json
 import re
 from itertools import product
+from pathlib import Path
 
+import yaml
+from cfnlint.decode import cfn_yaml
 from cfnlint.rules import CloudFormationLintRule, RuleMatch
 
 # Of a managed policy, without counting whitespace.
 MAX_SIZE = 6144
+# Of a template that cloudformation deploy sends without a bucket, in bytes.
+MAX_SENT = 51200
 ACCOUNT = "123456789012"
 # The logical name of the permissions boundary of the roles of the tests.
 BOUNDARY = "TestRoleBoundary"
@@ -31,15 +36,18 @@ NETWORK_CREATIONS = [
 # security boundary of the project.
 ALLOWED = (
     (r".+", r"[^*?]*[:/]tfbox-test-\*"),
-    (r"[a-z0-9-]+:(List|Describe)[A-Za-z]+", r".+"),
+    # Not a list of distributions, which shows the headers that each one sends to its
+    # origins, where a secret usually goes. IAM takes the name of an action in any case.
+    (r"(?!(?i:cloudfront:ListDistributions))[a-z0-9-]+:(List|Describe)[A-Za-z]+", r".+"),
     # A read, which Lambda makes with the permissions of whoever attaches a function.
     (r"ec2:GetSecurityGroupsForVpc", r"\*"),
     (r"iam:GetPolicy(Version)?", r"arn:aws:iam::aws:policy/\*"),
-    # AWS fixes what these two can do, and only its service assumes them.
+    # AWS fixes what these can do, and only the service of each one assumes it.
     (
         r"iam:CreateServiceLinkedRole",
         rf"arn:aws:iam::{ACCOUNT}:role/aws-service-role/(ecs\.amazonaws\.com/AWSServiceRoleForECS\*"
-        r"|ecs\.application-autoscaling\.amazonaws\.com/AWSServiceRoleForApplicationAutoScaling_ECSService)",
+        r"|ecs\.application-autoscaling\.amazonaws\.com/AWSServiceRoleForApplicationAutoScaling_ECSService"
+        r"|vpcorigin\.cloudfront\.amazonaws\.com/AWSServiceRoleForCloudFrontVPCOrigin)",
     ),
     # Neither takes a resource or a condition. The provider deregisters a task
     # definition to delete it or to replace it.
@@ -62,10 +70,17 @@ ALLOWED = (
     # An operation of Cloud Map is known only by its id, and takes no condition. It
     # only reads how a creation, a change or a deletion went.
     (r"servicediscovery:GetOperation", r"\*"),
+    # An origin access control and a response headers policy have only an id in their
+    # ARN, and take no condition, so these reach every one of the account. AWS refuses
+    # to delete one that a distribution uses.
+    (r"cloudfront:Create(OriginAccessControl|ResponseHeadersPolicy)", r"\*"),
+    (r"cloudfront:(Get|Delete)OriginAccessControl", rf"arn:aws:cloudfront::{ACCOUNT}:origin-access-control/\*"),
+    (r"cloudfront:(Get|Delete)ResponseHeadersPolicy", rf"arn:aws:cloudfront::{ACCOUNT}:response-headers-policy/\*"),
 )
 # Some resources have no name in their ARN: a security group, a scalable target, an
-# API, a VPC link, a certificate, and a namespace or a service of Cloud Map. They are
-# confined by the Name tag, as AWS documents it: asked for in the creation, looked at
+# API, a VPC link, a certificate, a namespace or a service of Cloud Map, a
+# distribution, a VPC origin, a KeyValueStore and a log delivery. They are confined
+# by the Name tag, as AWS documents it: asked for in the creation, looked at
 # in every later action, and never written again. Where AWS cannot tell a creation
 # from a later tag, the role can tag what is not of the tests, and the known limits
 # in docs/aws-test-role.md say so. The key of a condition is not case-sensitive, so
@@ -124,7 +139,7 @@ ALLOWED_BY_CONDITION = (
     # Lambda leaves interfaces without a tag. AWS refuses to delete one in use.
     (r"ec2:DeleteNetworkInterface", r".+:network-interface/\*", {"ArnEquals": {"ec2:Vpc": DEFAULT_VPC_ARN}}),
     # No wildcard, which could include an action that writes tags.
-    (r"(ec2|application-autoscaling):(?!Create|(?i:\w*tag))[A-Za-z]+", r".+", HAS_THE_NAME),
+    (r"(ec2|application-autoscaling|cloudfront|logs):(?!Create|(?i:\w*tag))[A-Za-z]+", r".+", HAS_THE_NAME),
     (r"route53:ChangeResourceRecordSets", r"arn:aws:route53:::hostedzone/\*", CHANGES_TEST_RECORDS),
     # A log delivery takes no resource. The log of a service is turned on by one, with
     # the permissions of the caller, in the region of the service. The logs also reach
@@ -162,6 +177,19 @@ ALLOWED_BY_CONDITION = (
     (r"servicediscovery:(CreatePrivateDnsNamespace|TagResource)", r"\*", GIVES_THE_NAME),
     (r"servicediscovery:CreateService", r".+:service/\*", GIVES_THE_NAME),
     (r"servicediscovery:(CreateService|(Delete|Get|Update)[A-Za-z]+)", r".+:(namespace|service)/\*", HAS_THE_NAME),
+    # The creation of what has no ARN before it exists. A function has its name in the
+    # ARN, and later actions look at that.
+    (r"cloudfront:Create(Distribution|VpcOrigin|Function|KeyValueStore)", r"\*", GIVES_THE_NAME),
+    # AWS checks the tag of a new one apart, on an asterisk in the place of its id. To
+    # IAM, ${*} is that asterisk and not a wildcard, so this gives no tag to one that
+    # exists.
+    (r"cloudfront:TagResource", r".+:(distribution|vpcorigin|key-value-store)/\$\{\*\}", {}),
+    # It takes no resource, and shows the ARN and the tags of all that has a tag in the
+    # region. A distribution is global, and found in us-east-1.
+    (r"tag:GetResources", r"\*", {"StringEquals": {"aws:RequestedRegion": "us-east-1"}}),
+    # A delivery has only an id in its ARN, and no key tells its creation apart: one
+    # that has a name already is refused.
+    (r"logs:(CreateDelivery|TagResource)", r".+:delivery:\*", GIVES_THE_NAME | {"Null": {"aws:ResourceTag/Name": "true"}}),
 )
 
 
@@ -242,3 +270,29 @@ class TestRolePolicies(CloudFormationLintRule):
             policy = cfn.get_resources("AWS::IAM::ManagedPolicy")[node["Ref"]]
             return f"arn:aws:iam::{ACCOUNT}:policy/{policy['Properties']['ManagedPolicyName']}"
         return {key: self.resolve(value, cfn) for key, value in node.items()}
+
+
+class TestRoleTemplateSent(CloudFormationLintRule):
+    id = "E9002"
+    shortdesc = "The template of the test role fits in the call that deploys it, as apply.sh sends it"
+    description = shortdesc
+    tags = ["iam"]
+
+    def match(self, cfn):
+        written = Path(cfn.filename).read_text()
+        # What the sed of apply.sh leaves: all but the lines that only hold a comment.
+        sent = re.sub(r"(?m)^[^\S\n]*#.*\n?", "", written)
+        size = len(sent.encode())
+        print(f"sent by apply.sh: {size} bytes, of {MAX_SENT}")
+        messages = []
+        if size > MAX_SENT:
+            limit = f"more than the {MAX_SENT} that cloudformation deploy takes"
+            messages.append(f"apply.sh sends {size} bytes of the template, {limit}")
+        try:
+            same = cfn_yaml.loads(sent) == cfn_yaml.loads(written)
+        except yaml.YAMLError:
+            same = False
+        if not same:
+            cause = "a line of a value starts with #"
+            messages.append(f"without its comment lines the template is not read the same: {cause}")
+        return [RuleMatch(["Resources"], message) for message in messages]

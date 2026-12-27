@@ -17,6 +17,13 @@ Cloud Map only have the name. A certificate of ACM goes by its Name tag, which i
 listing does not have: the tags of every certificate are read, and nothing else of the
 ones that are not from the tests.
 
+A distribution of CloudFront goes by its Name tag. The tagging API of us-east-1 finds
+it, and so does the source of its log, as that API may take a while to show a new one.
+Each one found is checked with list-tags-for-resource, as that API goes on showing the
+deleted ones. The distributions are never listed with list-distributions, which shows
+the headers that each one sends to its origins, where a secret usually goes. A log
+delivery goes by the name of its source, and the rest of CloudFront by name.
+
 It lists and deletes until the listings come back empty: AWS refuses to delete a
 resource that is still being created, and takes a while to delete some of them.
 What is left when the time is up makes it fail.
@@ -25,7 +32,11 @@ What refers to a resource, or writes to it, goes before it. A domain name loses 
 mappings first, and goes before the APIs; an API before the VPC links, functions and
 discovery services that it calls; an ECS service before the discovery service that it
 registers in, and this one before its namespace; a VPC link before its security groups.
-The certificates go last.
+The delivery of a log goes before its source and its destination, and the three before
+the distribution. What only the distribution used goes after it: its VPC origin, which
+goes before the load balancers and the security groups, the CloudFront functions before
+the key value stores that they read, the access controls, the headers policies and, last,
+the log group of the access log, in us-east-1. The certificates go after all the rest.
 
 A flow log goes before the bucket that it writes to. The rest of a network goes after
 the images: an interface left by a function and an endpoint before the security groups
@@ -34,23 +45,32 @@ gateway that it holds, a subnet before its route table, and the VPC last. An int
 gateway is detached first. The group named default and the main route table of a VPC go
 away with it, and AWS refuses to delete them: they are left alone.
 
-For a queue, a load balancer, a target group, a server certificate, a bucket and the
-records of a zone, it is enough that AWS accepts the deletion, which cannot be undone.
-The listings may be behind: SQS may go on listing a queue for a minute.
+For a queue, a load balancer, a target group, a server certificate, a bucket, the
+records of a zone, a distribution, a VPC origin and a key value store, it is enough that
+AWS accepts the deletion, which cannot be undone. The listings may be behind: SQS may go
+on listing a queue for a minute. The role only reads the last three by their tag, which
+goes with them: once one is deleted, reading it is denied, and not "not found".
 
 A scaling policy or target, a load balancer, a server certificate, a bucket or a zone
 that AWS no longer finds counts as deleted, even if it is still listed. So does what
-API Gateway, Cloud Map and ACM no longer find. A policy goes away with its target. Both
-go before the service, because AWS does not say whether it removes the target of a
-deleted one.
+API Gateway, Cloud Map, ACM, CloudFront and the log deliveries no longer find. A
+policy goes away with its target. Both go before the service, because AWS does not say
+whether it removes the target of a deleted one.
 
-A VPC link and a namespace take a while to go away, and are listed until then. The zone
-of a namespace goes with it: of Route 53, only the zones that end in .test are deleted.
-AWS refuses to delete a namespace that has a service, a security group that the network
-interfaces of a VPC link still use, and a certificate in use. ACM may still say that one
-is in use more than 15 minutes after its domain name is deleted. AWS also takes only one
-deletion of a domain name, or of a VPC link, every 30 seconds in the account. All of
-these are tried again. What ACM does not let go of in time is left for the next run.
+A VPC link, a namespace and a VPC origin take a while to go away, the last one about 5
+minutes, and are listed until then. The zone of a namespace goes with it: of Route 53,
+only the zones that end in .test are deleted. AWS refuses to delete a namespace that
+has a service, a security group that the network interfaces of a VPC link still use,
+and a certificate in use. ACM may still say that one is in use more than 15 minutes
+after its domain name is deleted. AWS also takes only one deletion of a domain name,
+or of a VPC link, every 30 seconds in the account. All of these are tried again. What
+ACM does not let go of in time is left for the next run.
+
+AWS only deletes a distribution that is disabled at every edge, which takes minutes.
+It is disabled with its whole configuration put back, with nothing else of it changed,
+and every change and deletion in CloudFront takes the ETag of the last read. Until
+then AWS refuses to delete it, and what it uses, as in use: all of these are tried
+again.
 
 A NAT gateway takes about a minute to go, and until then it holds its address, its
 subnet and the internet gateway of its VPC: those deletions are tried again. EC2 answers
@@ -124,11 +144,15 @@ from functools import partial
 from itertools import batched
 
 PREFIX = "tfbox-test-"
-# The log group of the queries of a zone is this and its name. Route 53 only writes in one region.
+# The one region where Route 53 and CloudFront write their logs, and where the tagging API finds the tags
+# of what is global.
+GLOBAL_REGION = "us-east-1"
+# The log group of the queries of a zone is this and its name.
 QUERY_LOG_PREFIX = "/aws/route53/"
-QUERY_LOG_REGION = "us-east-1"
 # The description of the network interface of a function is this and its name, and some suffix.
 INTERFACE_OF_FUNCTION = "AWS Lambda VPC ENI-"
+# The log group of the access log of a distribution is this and the name that the module takes.
+ACCESS_LOG_PREFIX = "/aws/cloudfront/"
 # Unless asked for the others, ACM only lists the certificates of an RSA key of up to 2048 bits.
 KEY_TYPES = "RSA_1024,RSA_2048,RSA_3072,RSA_4096,EC_prime256v1,EC_secp384r1,EC_secp521r1"
 
@@ -147,7 +171,7 @@ def aws(service, operation, stdin=None, /, **options):
     for option, value in options.items():
         command += [f"--{option.replace('_', '-')}", *(value if isinstance(value, list) else [value])]
     environment = {**os.environ, "AWS_MAX_ATTEMPTS": "10"}
-    # The listings follow the pages by themselves, but the ones that every_page reads.
+    # The listings follow the pages by themselves, but the ones that every_page and every_cloudfront_item read.
     result = subprocess.run(command, input=stdin, capture_output=True, text=True, env=environment)
     if result.returncode != 0:
         raise AwsError(without_account(result.stderr.strip()))
@@ -170,14 +194,20 @@ def of_tests(identifiers):
     return [identifier for identifier in identifiers if name_of(identifier).startswith(PREFIX)]
 
 
-def every_page(operation, **options):
-    """Every item of a listing of API Gateway whose pages the CLI does not follow."""
-    page = aws("apigatewayv2", operation, **options)
+def every_item(read, cursor, option):
+    """Every item of a listing whose pages the CLI does not follow. read gives the page that its options ask for, and a
+    page names the next one in cursor, which read takes back as option."""
+    page = read()
     items = page.get("Items", [])
-    while page.get("NextToken"):
-        page = aws("apigatewayv2", operation, next_token=page["NextToken"], **options)
+    while page.get(cursor):
+        page = read(**{option: page[cursor]})
         items += page.get("Items", [])
     return items
+
+
+def every_page(operation, **options):
+    """Every item of a listing of API Gateway whose pages the CLI does not follow."""
+    return every_item(lambda **page: aws("apigatewayv2", operation, **options, **page), "NextToken", "next_token")
 
 
 def named_for_tests(resources, id_key):
@@ -248,6 +278,133 @@ def certificates():
             if tag["Key"] == "Name" and tag.get("Value", "").startswith(PREFIX):
                 certificate_arns[f"{tag['Value']}/{id_of(arn)}"] = arn
     return list(certificate_arns)
+
+
+def log_deliveries():
+    """Each one by the name of its source and its ID, which alone would tell nothing."""
+    found = aws("logs", "describe-deliveries", region=GLOBAL_REGION).get("deliveries", [])
+    return of_tests(f"{delivery['deliverySourceName']}/{delivery['id']}" for delivery in found)
+
+
+def log_delivery_sources():
+    found = aws("logs", "describe-delivery-sources", region=GLOBAL_REGION).get("deliverySources", [])
+    return [source for source in found if source["name"].startswith(PREFIX)]
+
+
+def log_delivery_destinations():
+    found = aws("logs", "describe-delivery-destinations", region=GLOBAL_REGION).get("deliveryDestinations", [])
+    return of_tests(destination["name"] for destination in found)
+
+
+def name_of_distribution(arn):
+    """Its Name tag, empty if it is gone: the tagging API goes on showing it for a while."""
+    try:
+        tags = aws("cloudfront", "list-tags-for-resource", resource=arn).get("Tags", {}).get("Items", [])
+    except AwsError as error:
+        if "(NoSuchResource)" in str(error):
+            return ""
+        raise
+    return next((tag.get("Value", "") for tag in tags if tag["Key"] == "Name"), "")
+
+
+def tagged_distributions():
+    """The ARNs of the ones that the tagging API knows as from the tests, never with list-distributions, which
+    shows the headers that every distribution of the account sends to its origins."""
+    options = {"region": GLOBAL_REGION, "resource_type_filters": "cloudfront:distribution"}
+    found = aws("resourcegroupstaggingapi", "get-resources", **options).get("ResourceTagMappingList", [])
+    return {
+        resource["ResourceARN"]
+        for resource in found
+        for tag in resource["Tags"]
+        if tag["Key"] == "Name" and tag["Value"].startswith(PREFIX)
+    }
+
+
+def logged_distributions():
+    """The ARNs of the ones that a log source of the tests points to."""
+    resources = [arn for source in log_delivery_sources() for arn in source.get("resourceArns", [])]
+    return {arn for arn in resources if ":distribution/" in arn}
+
+
+# The ARN of each distribution of the tests that was seen. A new one may only be shown by the
+# source of its log, which is deleted before it.
+seen_distributions = set()
+
+
+def distributions():
+    """Each one by its Name tag and its ID."""
+    found = []
+    for arn in sorted(seen_distributions | tagged_distributions() | logged_distributions()):
+        name = name_of_distribution(arn)
+        if name.startswith(PREFIX):
+            seen_distributions.add(arn)
+            found.append(f"{name}/{id_of(arn)}")
+    return found
+
+
+def delete_distribution(identifier):
+    """AWS only deletes one that is disabled, once the change reaches every edge, which takes minutes. It
+    refuses until then, and the deletion is tried again, as any other. A change and the deletion take the
+    ETag of the last read."""
+    distribution = id_of(identifier)
+    found = aws("cloudfront", "get-distribution", id=distribution)
+    config = found["Distribution"]["DistributionConfig"]
+    if config["Enabled"]:
+        # The whole configuration goes back: a change replaces all of it.
+        changed = json.dumps(config | {"Enabled": False})
+        options = {"id": distribution, "if_match": found["ETag"], "distribution_config": "file:///dev/stdin"}
+        found = aws("cloudfront", "update-distribution", changed, **options)
+    aws("cloudfront", "delete-distribution", id=distribution, if_match=found["ETag"])
+
+
+def every_cloudfront_item(operation, listing, **options):
+    """Every item of a listing of CloudFront whose pages the CLI does not follow. Each page comes under listing."""
+
+    def read(**page):
+        return aws("cloudfront", operation, **options, **page).get(listing, {})
+
+    return every_item(read, "NextMarker", "marker")
+
+
+def vpc_origins():
+    """Each one by its name and its ID."""
+    found = every_cloudfront_item("list-vpc-origins", "VpcOriginList")
+    return of_tests(f"{origin['Name']}/{origin['Id']}" for origin in found)
+
+
+def edge_functions():
+    """The functions of CloudFront, which lists one once for each stage."""
+    found = every_cloudfront_item("list-functions", "FunctionList")
+    return of_tests(dict.fromkeys(function["Name"] for function in found))
+
+
+def key_value_stores():
+    found = aws("cloudfront", "list-key-value-stores").get("KeyValueStoreList", {}).get("Items", [])
+    return of_tests(store["Name"] for store in found)
+
+
+def origin_access_controls():
+    """Each one by its name and its ID."""
+    found = aws("cloudfront", "list-origin-access-controls").get("OriginAccessControlList", {}).get("Items", [])
+    return of_tests(f"{control['Name']}/{control['Id']}" for control in found)
+
+
+def response_headers_policies():
+    """Each one by its name and its ID. The managed ones are not listed."""
+    found = every_cloudfront_item("list-response-headers-policies", "ResponseHeadersPolicyList", type="custom")
+    policies = [item["ResponseHeadersPolicy"] for item in found]
+    return of_tests(f"{policy['ResponseHeadersPolicyConfig']['Name']}/{policy['Id']}" for policy in policies)
+
+
+def delete_with_etag(read, delete, **identifier):
+    """CloudFront deletes with the ETag of the last read."""
+    etag = aws("cloudfront", read, **identifier)["ETag"]
+    aws("cloudfront", delete, if_match=etag, **identifier)
+
+
+def access_log_groups():
+    options = {"region": GLOBAL_REGION, "log_group_name_prefix": ACCESS_LOG_PREFIX + PREFIX}
+    return [group["logGroupName"] for group in aws("logs", "describe-log-groups", **options).get("logGroups", [])]
 
 
 def rules():
@@ -382,7 +539,7 @@ def empty_zone(identifier):
 
 def query_log_groups():
     prefix = QUERY_LOG_PREFIX + PREFIX
-    found = aws("logs", "describe-log-groups", region=QUERY_LOG_REGION, log_group_name_prefix=prefix)
+    found = aws("logs", "describe-log-groups", region=GLOBAL_REGION, log_group_name_prefix=prefix)
     names = [group["logGroupName"] for group in found.get("logGroups", [])]
     return [name for name in names if of_a_test_zone(name.removeprefix(QUERY_LOG_PREFIX))]
 
@@ -632,7 +789,52 @@ KINDS = {
     # Its zone no longer writes to it.
     "query log group": (
         query_log_groups,
-        lambda name: aws("logs", "delete-log-group", region=QUERY_LOG_REGION, log_group_name=name),
+        lambda name: aws("logs", "delete-log-group", region=GLOBAL_REGION, log_group_name=name),
+    ),
+    # A delivery joins the source of the log, which is the distribution, to where it goes.
+    "log delivery": (
+        log_deliveries,
+        lambda identifier: aws("logs", "delete-delivery", region=GLOBAL_REGION, id=id_of(identifier)),
+    ),
+    "log delivery source": (
+        lambda: [source["name"] for source in log_delivery_sources()],
+        lambda name: aws("logs", "delete-delivery-source", region=GLOBAL_REGION, name=name),
+    ),
+    "log delivery destination": (
+        log_delivery_destinations,
+        lambda name: aws("logs", "delete-delivery-destination", region=GLOBAL_REGION, name=name),
+    ),
+    # It uses the VPC origin, the functions, the access control and the headers policy.
+    "distribution": (distributions, delete_distribution),
+    # It reaches a load balancer, and its network interfaces use security groups.
+    "VPC origin": (
+        vpc_origins,
+        lambda identifier: delete_with_etag("get-vpc-origin", "delete-vpc-origin", id=id_of(identifier)),
+    ),
+    # It reads a key value store.
+    "CloudFront function": (
+        edge_functions,
+        lambda name: delete_with_etag("describe-function", "delete-function", name=name),
+    ),
+    "key value store": (
+        key_value_stores,
+        lambda name: delete_with_etag("describe-key-value-store", "delete-key-value-store", name=name),
+    ),
+    "origin access control": (
+        origin_access_controls,
+        lambda identifier: delete_with_etag(
+            "get-origin-access-control", "delete-origin-access-control", id=id_of(identifier)
+        ),
+    ),
+    "response headers policy": (
+        response_headers_policies,
+        lambda identifier: delete_with_etag(
+            "get-response-headers-policy", "delete-response-headers-policy", id=id_of(identifier)
+        ),
+    ),
+    "access log group": (
+        access_log_groups,
+        lambda name: aws("logs", "delete-log-group", region=GLOBAL_REGION, log_group_name=name),
     ),
     "load balancer": (load_balancers, delete_load_balancer),
     "target group": (target_groups, lambda arn: aws("elbv2", "delete-target-group", target_group_arn=arn)),
@@ -716,7 +918,12 @@ KINDS = {
 
 # AWS may go on listing one of these for a moment. That it accepted the deletion is
 # enough, because it cannot be undone. The records of a zone are listed as the zone is.
-GONE_ONCE_ACCEPTED = {"queue", "load balancer", "target group", "server certificate", "bucket", "records of zone"}
+# The role only reads a distribution, a VPC origin or a key value store by its tag, which
+# goes with it: once one is deleted, reading it is denied, and not "not found".
+GONE_ONCE_ACCEPTED = {
+    "queue", "load balancer", "target group", "server certificate", "bucket", "records of zone", "distribution",
+    "VPC origin", "key value store",
+}
 
 # What AWS answers about one that it still lists and no longer finds.
 NOT_FOUND = {
@@ -743,6 +950,15 @@ NOT_FOUND = {
     "route table": "InvalidRouteTableID.NotFound",
     "internet gateway": "InvalidInternetGatewayID.NotFound",
     "VPC": "InvalidVpcID.NotFound",
+    "log delivery": "ResourceNotFoundException",
+    "log delivery source": "ResourceNotFoundException",
+    "log delivery destination": "ResourceNotFoundException",
+    "distribution": "NoSuchDistribution",
+    "VPC origin": "EntityNotFound",
+    "CloudFront function": "NoSuchFunctionExists",
+    "key value store": "EntityNotFound",
+    "origin access control": "NoSuchOriginAccessControl",
+    "response headers policy": "NoSuchResponseHeadersPolicy",
 }
 
 
@@ -761,7 +977,7 @@ def survey():
 
 
 parser = argparse.ArgumentParser()
-parser.add_argument("--timeout", type=float, default=480, help="seconds to insist on what is still there")
+parser.add_argument("--timeout", type=float, default=1200, help="seconds to insist on what is still there")
 parser.add_argument("--interval", type=float, default=2, help="seconds between two listings")
 arguments = parser.parse_args()
 if not os.environ.get("GITHUB_ACTIONS"):
@@ -848,6 +1064,10 @@ still_listed = {
         "route table",
         "internet gateway",
         "VPC",
+    ),
+    "distributions and what goes with them that are gone and AWS still lists": listed(
+        "log delivery", "log delivery source", "log delivery destination", "distribution", "VPC origin",
+        "CloudFront function", "key value store", "origin access control", "response headers policy",
     ),
     "clusters that ECS still lists as inactive": len(inactive_clusters),
 }
