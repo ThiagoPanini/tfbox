@@ -127,6 +127,140 @@ variable "access_policies" {
   }
 }
 
+variable "log_delivery" {
+  description = <<-EOT
+    AWS services that write their logs in this bucket, or null for none. The module writes what each one needs in the policy, only for the logs of the given accounts. Give `ready`, and not `name`, to what turns the log on in the same apply: a load balancer tests that it can write, and `ready` waits for the policy.
+
+    - `sources`: one or more of:
+      - `application_load_balancer`: the access, connection and health check logs of an Application Load Balancer.
+      - `network_load_balancer`: the access log of a Network Load Balancer.
+      - `cloudfront`: the standard log (v2) of a distribution. The legacy one needs ACLs, which the bucket has off.
+      - `vpc_flow_logs`: the flow logs of a VPC, a subnet or a network interface.
+      - `cloudtrail`: the events of a trail of one of the accounts. The one of an organization writes in another path, and needs a document in `access_policies`.
+      - `s3_server_access`: the access log of other buckets in the same region, which they turn on with `logs`.
+    - `account_ids`: IDs of the accounts whose logs are accepted, by default only the account that applies. A given list replaces the default, so it must include that account if its logs also come here.
+
+    `application_load_balancer` and `s3_server_access` do not write to a bucket with `encryption.kms_key_arn`. For the others, the key policy must let the service use the key.
+  EOT
+  type = object({
+    sources     = set(string)
+    account_ids = optional(set(string))
+  })
+  default = null
+
+  validation {
+    condition = var.log_delivery == null ? true : try(length(var.log_delivery.sources) > 0 && length(setsubtract(var.log_delivery.sources, [
+      "application_load_balancer", "network_load_balancer", "cloudfront", "vpc_flow_logs", "cloudtrail", "s3_server_access"
+    ])) == 0, false)
+    error_message = "log_delivery.sources must have at least one of \"application_load_balancer\", \"network_load_balancer\", \"cloudfront\", \"vpc_flow_logs\", \"cloudtrail\" and \"s3_server_access\", and nothing else."
+  }
+
+  validation {
+    condition = var.log_delivery == null ? true : var.log_delivery.account_ids == null ? true : (
+      length(var.log_delivery.account_ids) > 0 && !anytrue([for id in var.log_delivery.account_ids : !can(regex("^[0-9]{12}$", id))])
+    )
+    error_message = "log_delivery.account_ids must have at least one account ID, of 12 digits. Leave it out for the account that applies."
+  }
+
+  validation {
+    condition = var.log_delivery == null || var.encryption.kms_key_arn == null ? true : try(
+      length(setintersection(var.log_delivery.sources, ["application_load_balancer", "s3_server_access"])) == 0, false
+    )
+    error_message = "log_delivery.sources must not have \"application_load_balancer\" or \"s3_server_access\" with encryption.kms_key_arn: they only write to a bucket encrypted with SSE-S3."
+  }
+}
+
+variable "cors_rules" {
+  description = <<-EOT
+    Which sites a browser lets use the bucket directly, such as to upload a file with a presigned URL. The key names the rule. It gives nobody access: the request still needs a signature or a permission.
+
+    - `allowed_origins`: sites, as the browser sends them: with the scheme, without a path or a slash at the end, such as `https://app.example.com`. One `*` is accepted in each, and `*` alone is any site.
+    - `allowed_methods`: one or more of `GET`, `HEAD`, `PUT`, `POST` and `DELETE`.
+    - `allowed_headers`: headers that the browser may send, any by default.
+    - `expose_headers`: headers of the answer that the code of the site may read, such as `ETag`, which a multipart upload needs.
+    - `max_age_seconds`: seconds that the browser keeps the answer about the rule, 3600 by default.
+  EOT
+  type = map(object({
+    allowed_origins = set(string)
+    allowed_methods = set(string)
+    allowed_headers = optional(set(string), ["*"])
+    expose_headers  = optional(set(string), [])
+    max_age_seconds = optional(number, 3600)
+  }))
+  default  = {}
+  nullable = false
+
+  # With anytrue, as in access_policies: an origin may only be known at the apply.
+  validation {
+    condition = !anytrue([
+      for rule in var.cors_rules :
+      rule.allowed_methods == null ? true : length(rule.allowed_methods) == 0 || length(setsubtract(rule.allowed_methods, ["GET", "HEAD", "PUT", "POST", "DELETE"])) > 0
+    ])
+    error_message = "cors_rules[*].allowed_methods must have at least one of \"GET\", \"HEAD\", \"PUT\", \"POST\" and \"DELETE\", and nothing else. S3 answers OPTIONS by itself."
+  }
+
+  validation {
+    condition = !anytrue([
+      for rule in var.cors_rules :
+      rule.allowed_origins == null ? true : length(rule.allowed_origins) == 0 || anytrue([for origin in rule.allowed_origins : endswith(origin, "/")])
+    ])
+    error_message = "cors_rules[*].allowed_origins must have at least one origin, without a slash at the end, such as \"https://app.example.com\": the browser never sends one, and the rule would match nothing."
+  }
+}
+
+variable "logs" {
+  description = <<-EOT
+    Access log of this bucket, written in another one, or null for none. It has the requests made to the objects, and may arrive hours later. S3 charges only for the space.
+
+    - `bucket`: name of the other bucket, in the same region and account, which must accept the logs. In a bucket of this module, that is `log_delivery` with `s3_server_access`, and the name comes from `ready`.
+    - `prefix`: what starts the name of every log object, the name of this bucket and a slash by default, so that several buckets can write in the same one. An empty string writes at the root.
+  EOT
+  type = object({
+    bucket = string
+    prefix = optional(string)
+  })
+  default = null
+
+  validation {
+    condition     = var.logs == null ? true : try(var.logs.bucket != var.name, false)
+    error_message = "logs.bucket must be another bucket: writing the logs to this one would create more logs, without end."
+  }
+}
+
+variable "transfer_acceleration" {
+  description = "Whether the bucket also has an accelerated endpoint, `<name>.s3-accelerate.amazonaws.com`, for transfers from far away. Only what goes through it is accelerated, and charged: US$ 0.04 to 0.08 more per GB. The name of the bucket must not have dots."
+  type        = bool
+  default     = false
+  nullable    = false
+
+  validation {
+    condition     = !var.transfer_acceleration || !strcontains(var.name, ".")
+    error_message = "transfer_acceleration requires a name without dots."
+  }
+}
+
+variable "request_metrics" {
+  description = <<-EOT
+    Metrics of the requests in CloudWatch, such as errors and latency, one minute apart, for alarms. The key is the value of the `FilterId` dimension, with up to 64 letters, digits, dots, hyphens and underscores. Each entry costs up to about US$ 4.80 per month.
+
+    - `prefix`: only the objects whose name starts with it.
+    - `tags`: only the objects with all of these tags.
+
+    An entry with neither, such as `{ EntireBucket = {} }`, measures the whole bucket.
+  EOT
+  type = map(object({
+    prefix = optional(string, "")
+    tags   = optional(map(string), {})
+  }))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = !anytrue([for name in keys(var.request_metrics) : !can(regex("^[A-Za-z0-9._-]{1,64}$", name))])
+    error_message = "request_metrics must have names with up to 64 letters, digits, dots, hyphens and underscores."
+  }
+}
+
 variable "tags" {
   description = "Tags of the bucket."
   type        = map(string)

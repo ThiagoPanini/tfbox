@@ -40,17 +40,52 @@ module "complete" {
     }
   }
 
+  # A site that uploads straight from the browser and reads the checksum that S3 answers.
+  cors_rules = {
+    uploads = {
+      allowed_origins = ["https://app.example.com"]
+      allowed_methods = ["PUT", "POST"]
+      allowed_headers = ["Content-Type"]
+      expose_headers  = ["ETag"]
+      max_age_seconds = 600
+    }
+    downloads = { allowed_origins = ["*"], allowed_methods = ["GET", "HEAD"] }
+  }
+
+  # From ready, which waits for the policy that lets S3 write in it.
+  logs = {
+    bucket = module.logs.ready.name
+    prefix = "s3/complete/"
+  }
+
+  transfer_acceleration = true
+  request_metrics = {
+    EntireBucket = {}
+    reports      = { prefix = "reports/", tags = { period = "month" } }
+  }
+
   tags = {
     example = "complete"
   }
 }
 
-# Takes the logs of the others.
+# Takes the logs of any service of this account.
 module "logs" {
   source = "../../"
 
   name       = "${var.name_prefix}logs-${local.account_suffix}"
   versioning = { enabled = false }
+
+  log_delivery = {
+    sources = [
+      "application_load_balancer",
+      "network_load_balancer",
+      "cloudfront",
+      "vpc_flow_logs",
+      "cloudtrail",
+      "s3_server_access",
+    ]
+  }
 }
 
 # Takes the copies. Its name is an ordinary one, which any account could have taken first.

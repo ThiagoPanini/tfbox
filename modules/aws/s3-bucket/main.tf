@@ -4,8 +4,8 @@
  *
  * No option opens the bucket to the public: public access is blocked, ACLs are off and every object
  * belongs to the account of the bucket. IAM policies and `access_policies`, which adds up documents
- * of several owners, say who reads and writes in it. To publish objects, put a CloudFront distribution
- * in front of the bucket.
+ * of several owners, say who reads and writes in it, and `log_delivery` says which AWS services write
+ * their logs in it. To publish objects, put a CloudFront distribution in front of the bucket.
  *
  * An old version costs as much as an object, and so do the parts of an upload that did not finish,
  * which no listing shows. A lifecycle rule of the module, `defaults`, deletes the old versions after
@@ -128,5 +128,56 @@ resource "aws_s3_bucket_versioning" "this" {
 
   versioning_configuration {
     status = "Enabled"
+  }
+}
+
+resource "aws_s3_bucket_cors_configuration" "this" {
+  count = length(var.cors_rules) > 0 ? 1 : 0
+
+  bucket = aws_s3_bucket.this.bucket
+
+  dynamic "cors_rule" {
+    for_each = var.cors_rules
+
+    content {
+      id              = cors_rule.key
+      allowed_origins = cors_rule.value.allowed_origins
+      allowed_methods = cors_rule.value.allowed_methods
+      allowed_headers = cors_rule.value.allowed_headers
+      expose_headers  = cors_rule.value.expose_headers
+      max_age_seconds = cors_rule.value.max_age_seconds
+    }
+  }
+}
+
+resource "aws_s3_bucket_logging" "this" {
+  count = var.logs == null ? 0 : 1
+
+  bucket        = aws_s3_bucket.this.bucket
+  target_bucket = var.logs.bucket
+  target_prefix = var.logs.prefix == null ? "${var.name}/" : var.logs.prefix
+}
+
+resource "aws_s3_bucket_accelerate_configuration" "this" {
+  count = var.transfer_acceleration ? 1 : 0
+
+  bucket = aws_s3_bucket.this.bucket
+  status = "Enabled"
+}
+
+resource "aws_s3_bucket_metric" "this" {
+  for_each = var.request_metrics
+
+  bucket = aws_s3_bucket.this.bucket
+  name   = each.key
+
+  # The provider refuses a filter with nothing in it, and an empty map of tags.
+  dynamic "filter" {
+    for_each = each.value.prefix == "" && length(each.value.tags) == 0 ? [] : [each.value]
+
+    content {
+      prefix = filter.value.prefix == "" ? null : filter.value.prefix
+      tags   = length(filter.value.tags) == 0 ? null : filter.value.tags
+    }
   }
 }

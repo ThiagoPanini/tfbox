@@ -161,4 +161,13 @@ CASES = {
         NAME + documents(other="{ json = jsonencode({ Statements = module.CASE.name }) }"),
         refused="must be a policy document in JSON",
     ),
+    # Nor does an origin, such as the domain of a new distribution, hide the mistake of another rule.
+    "wrong-origin-beside-one-known-only-at-the-apply": case(
+        NAME
+        + """cors_rules = {
+          a_new = { allowed_origins = ["https://${module.CASE.bucket_regional_domain_name}"], allowed_methods = ["GET"] }
+          wrong = { allowed_origins = ["https://${module.CASE.name}/"], allowed_methods = ["GET"] }
+        }""",
+        refused="without a slash at the end",
+    ),
 }
