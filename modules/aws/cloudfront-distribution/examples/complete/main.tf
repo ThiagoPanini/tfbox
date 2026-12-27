@@ -29,10 +29,6 @@ module "site" {
       port         = 8080
       forward_host = true
     }
-    app = {
-      load_balancer = { arn = aws_lb.app.arn, dns_name = aws_lb.app.dns_name }
-      protocol      = "http"
-    }
   }
 
   # The pages of a static site, with the final slash, behind a password.
@@ -49,7 +45,6 @@ module "site" {
   behaviors = [
     # The API gets /api/orders as /orders.
     { path = "/api/*", origin = "api", https_only = true, strip_prefix = true },
-    { path = "/app/*", origin = "app" },
     { path = "/news/*", origin = "web", cache = "origin", compress = false },
     { path = "/assets/*", origin = "web", cache = "optimized", allowed_methods = ["GET", "HEAD", "OPTIONS"] },
     # A ready policy goes by its ID and takes the place of response_headers, and code of your own runs on
