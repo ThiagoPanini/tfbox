@@ -15,8 +15,9 @@
  *
  * The module creates no target group and no listener rule: each service brings its
  * own, so a new service changes nothing here. The `ecs-service` module creates them
- * when it receives the ARN of the listener. This is the whole declaration of a
- * cluster, an Application Load Balancer and a service:
+ * when it receives the ARN of the listener. With a certificate from the
+ * `acm-certificate` module, this is the whole declaration of a cluster, an Application
+ * Load Balancer and a service:
  *
  * ```hcl
  * module "cluster" {
@@ -31,7 +32,7 @@
  *   name       = "main"
  *   type       = "application"
  *   subnet_ids = var.subnet_ids
- *   https      = { certificate_arn = var.certificate_arn }
+ *   https      = { certificate_arn = module.certificate.arn }
  *
  *   # Who may connect to the load balancer.
  *   security_group = {
@@ -95,7 +96,7 @@
  *   name       = "main"
  *   type       = "application"
  *   subnet_ids = var.subnet_ids
- *   https      = { certificate_arn = var.certificate_arn } # from a public authority
+ *   https      = { certificate_arn = module.certificate.arn } # from a public authority
  *
  *   # No rule of yours: the API writes the one that lets it in.
  *   security_group = {
@@ -147,8 +148,9 @@
  * code with it, accept each one with an ignore comment for that ID, on the line above
  * the `module` block. It is valid for that call alone.
  *
- * The module creates neither a certificate nor a domain record: both come from
- * outside. The outputs `dns_name` and `zone_id` are what an alias record needs.
+ * The module creates neither a certificate nor a domain record. The first comes from the
+ * `acm-certificate` module, and the second from `route53-zone`, as an alias with the
+ * outputs `dns_name` and `zone_id`.
  *
  * The first load balancer of an account requires, from whoever applies, the
  * `iam:CreateServiceLinkedRole` permission for `elasticloadbalancing.amazonaws.com`.

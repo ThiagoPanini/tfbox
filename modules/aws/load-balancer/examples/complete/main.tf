@@ -162,7 +162,7 @@ resource "aws_security_group" "services" {
   }
 }
 
-# A certificate that no client trusts, to need no domain. For real use, take one from ACM.
+# A certificate that no client trusts, to need no domain. For real use, take one from the `acm-certificate` module.
 resource "aws_iam_server_certificate" "main" {
   name             = "${var.name_prefix}complete"
   certificate_body = tls_self_signed_cert.main.cert_pem
