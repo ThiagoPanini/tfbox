@@ -22,6 +22,12 @@ O GitHub usa uma só numeração para issues e PRs: resolva um `#42` com `gh pr 
 
 Crie uma GitHub issue.
 
+As specs são implementadas ao mesmo tempo, então cada uma diz o que a outra precisa saber:
+
+- os módulos que muda, porque duas que mudam o mesmo módulo não andam juntas;
+- o número do ADR novo, se houver um: o seguinte ao maior entre `docs/adr/` e as specs abertas;
+- os tickets do que é de todas as specs, como o papel de teste e a limpeza, separados dos do módulo, porque vão antes, pela `feature/harness` ([entrega](../delivery.md)).
+
 Nos tickets de uma spec, a dúvida que só a AWS responde vem primeiro: cada item de "A confirmar no primeiro apply" entra no primeiro ticket que a CI aplica, nem que seja só um argumento a mais num exemplo. A resposta chega antes do código que depende dela.
 
 ## Quando uma skill diz "fetch the relevant ticket"

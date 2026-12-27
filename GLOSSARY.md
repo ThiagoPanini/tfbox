@@ -37,5 +37,9 @@ A role que a CI assume via OIDC para o apply real, confinada ao prefixo reservad
 _Evite_: role da CI, role de deploy
 
 **Branch de trabalho**:
-`feature/improving-modules`, a única branch em que se implementa e de onde sai o PR.
+`feature/spec-<número>`, a branch em que uma spec é implementada e de onde sai o PR dela.
 _Evite_: branch de feature, branch da spec
+
+**Branch do harness**:
+`feature/harness`, a única por onde o papel de teste muda, de uma sessão por vez.
+_Evite_: branch comum, branch de infra

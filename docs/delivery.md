@@ -1,53 +1,76 @@
 # Protocolo de entrega
 
-Como uma spec vai da branch de trabalho, `feature/improving-modules`, até a `main`. Cada spec é entregue por um único PR, e há uma implementação por vez ([ADR-0005](adr/0005-single-work-branch.md)).
+Como uma spec vai da branch de trabalho dela até a `main`. Cada spec tem a sua, `feature/spec-<número>`, e várias podem ser implementadas ao mesmo tempo, cada uma numa sessão ([ADR-0005](adr/0005-one-branch-per-spec.md)). Nenhum passo exige que uma sessão fale com a outra.
 
 Ficam fora deste protocolo os PRs do Renovate (`gh pr list --app renovate`), que atualizam ferramentas, providers e actions: minor e patch entram sozinhos com o gate verde, e major espera o merge do mantenedor. Eles abrem às segundas-feiras, com versões lançadas há pelo menos 7 dias. A correção de um alerta de segurança abre na hora.
 
 ## 1. Abrir a branch de trabalho
 
+O checkout principal fica na `main`, porque as outras sessões também o leem: nunca troque a branch dele. Trabalhe num worktree só da spec:
+
 ```bash
 git fetch --prune origin
-git branch --all --list '*feature/improving-modules'
+git branch --all --list '*feature/*'
+git worktree add --no-track -b feature/spec-<n> ~/.cache/tfbox-worktrees/spec-<n> origin/main
 ```
 
-- **Existe no remoto**: há uma implementação em andamento. Continue nela.
-- **Não existe**: recrie a partir da `main` e publique.
+Entre nele com a ferramenta `EnterWorktree`, pelo `path`, rode `mise run setup` e publique com `git push -u origin feature/spec-<n>`.
 
-  ```bash
-  git switch --no-track -c feature/improving-modules origin/main
-  git push -u origin feature/improving-modules
-  ```
-
+- **A branch da spec já existe no remoto**: a implementação dela já começou. Continue nela.
 - **Só existe a local**: é trabalho nunca publicado ou sobra de uma spec já entregue. Descubra qual dos dois antes de apagar.
+- **Outra spec em andamento muda um módulo que a sua também muda**: a sua começa quando a outra entrar na `main`. Cada spec lista os módulos que muda.
 
-Antes do primeiro worktree, leia todos os tickets e peça ao mantenedor, numa só mensagem, os passos que só ele faz. A sessão da AWS (`aws login --profile tfbox`), que vale por até 12 horas, entra aqui. Só espera a revisão o passo que aplica algo escrito nesta spec, como o papel de teste.
+Um trabalho sem spec, como uma retrospectiva, usa a `feature/harness`, do passo 2.
 
-## 2. Trabalhar em worktrees
+Antes do primeiro ticket, leia todos eles e peça ao mantenedor, numa só mensagem, os passos que só ele faz. A sessão da AWS (`aws login --profile tfbox`), que vale por até 12 horas, entra aqui. Só espera a revisão o passo que aplica algo escrito nesta spec, como o papel de teste.
 
-Cada worktree usa uma branch local temporária, que nunca vai para o remoto e parte da ponta da branch de trabalho:
+**Se ele pediu uma execução sem acompanhamento, nada espera por ele.** A sessão da AWS já vem aberta: confira que ela responde. Na dúvida, decida pela spec e pelo padrão de módulo, registre no ticket e siga. O que só ele pode decidir vai para um comentário na spec.
+
+## 2. Entregar antes o que é de todas as specs
+
+O papel de teste é um só na conta. O que a spec muda nele, no lint dele, na limpeza, na AWS CLI falsa e nos documentos deles entra na `main` antes do módulo, num PR próprio, pela `feature/harness`. Essa branch é de uma sessão por vez: enquanto existe no remoto, é de quem a criou.
 
 ```bash
-git worktree add -b <branch> <caminho> feature/improving-modules
+# espera a vez; rode em segundo plano e adiante os tickets do módulo, que só dependem dela no apply real
+while git ls-remote --exit-code origin refs/heads/feature/harness >/dev/null; do sleep 60; done
+
+git fetch --prune origin
+git worktree add --no-track -b harness-<n> ~/.cache/tfbox-worktrees/harness-<n> origin/main
+# no worktree, já com um commit
+git push -u origin HEAD:refs/heads/feature/harness
 ```
 
-Um worktree criado por outra ferramenta pode nascer da `main`. Nesse caso, antes do primeiro commit, rode nele `git reset --hard feature/improving-modules`.
+- **Push recusado**: outra sessão chegou antes. Volte a esperar.
+- **O papel vem antes da limpeza**: [reaplique-o](aws-test-role.md#aplicar-e-reaplicar) antes do push que leva a limpeza nova, porque ela lista os tipos novos em toda execução.
+- **O PR** sai com `gh pr create --head feature/harness` e segue o passo 4. No merge, leve a `main` para a branch da spec com `git merge origin/main`, e apague o worktree e a branch local.
+- **Uma permissão que falte depois** volta por aqui, num PR pequeno. Com o papel reaplicado, rode de novo o apply que falhou, sem esperar o merge: `gh run rerun <id> --failed`. Já um conserto na limpeza pode ir na branch da spec.
+- **Branch parada**, sem commit nem execução da CI há mais de 2 horas: a sessão dona caiu. Termine o PR dela e siga com o seu.
+
+## 3. Trabalhar em worktrees
+
+Cada ticket é feito num worktree, com uma branch local temporária, que nunca vai para o remoto e parte da ponta da branch de trabalho:
+
+```bash
+git worktree add -b <branch> <caminho> feature/spec-<n>
+```
+
+Um worktree criado por outra ferramenta pode nascer da `main`. Nesse caso, antes do primeiro commit, rode nele `git reset --hard feature/spec-<n>`.
 
 Integre por rebase e fast-forward, sem commit de merge, porque o releaser publica cada merge como uma linha no changelog de cada módulo tocado:
 
 ```bash
-# no worktree; depois do rebase, rode o gate de novo
-git rebase feature/improving-modules
+# no worktree do ticket; depois do rebase, rode o gate de novo
+git rebase feature/spec-<n>
 
-# no checkout da branch de trabalho
+# no worktree da spec
 git merge --ff-only <branch>
 git worktree remove <caminho>
 git branch -d <branch>
 ```
 
-Um ticket bloqueado só por um passo humano ou pela CI pode ser construído antes, no worktree dele. Integre na ordem dos tickets.
+Um ticket bloqueado só por um passo humano, pela CI ou pela vez na `feature/harness` pode ser construído antes, no worktree dele. Integre na ordem dos tickets.
 
-Os gates da máquina esperam uns pelos outros, mesmo em worktrees diferentes, porque cada um ocupa boa parte da memória.
+Os gates da máquina esperam uns pelos outros, mesmo em worktrees e sessões diferentes, porque cada um ocupa boa parte da memória.
 
 ### Com subagentes
 
@@ -57,24 +80,26 @@ Um subagente que implementa recebe o número do ticket, o caminho do worktree e 
 - O `terraform-ls` é do editor do mantenedor, e continua rodando mesmo que ocupe muita memória.
 - O relato traz os commits, o gate que rodou, os critérios que só a CI prova e o que foi decidido além do ticket.
 
-## 3. Abrir o PR
+## 4. Abrir o PR
 
-- Um por spec, da branch de trabalho para a `main`, em rascunho enquanto faltar ticket.
+- Um por spec, da branch de trabalho para a `main`, em rascunho enquanto faltar ticket. O da `feature/harness` é outro, e entra antes.
 - O título, em inglês, segue o formato dos commits, porque vira o título do commit de squash na `main` e abre o changelog de cada módulo alterado. Nenhum check o lê. O corpo é em português e não vai para o changelog.
-- O corpo traz um `Closes #<n>` para cada ticket entregue. A spec fica de fora: ela só fecha no passo 4.
+- O corpo traz um `Closes #<n>` para cada ticket entregue. A spec fica de fora: ela só fecha no passo 5.
 - Acompanhe a CI de cada push com `mise run ci:watch`, que também serve antes de o PR existir. Ele espera a execução terminar, resume os jobs e o que cada exemplo criou e, se algum falhar, mostra o log dele: corrija na branch de trabalho.
-- Para fazer vários pushes seguidos, espere entre eles com `mise run ci:watch --checks`. Um push novo cancela os checks do anterior e toma o lugar do apply que ainda espera a vez, mas nunca para um apply que já começou.
+- Para fazer vários pushes seguidos, espere entre eles com `mise run ci:watch --checks`. Um push novo cancela os checks do anterior, mas nunca um apply: os de todas as specs entram numa fila, um por vez.
 - Confira o comentário do plano de release: ele lista cada módulo alterado e a versão que vai sair. Mudança só em testes ou exemplos não gera versão. Módulo ou versão inesperada se corrige nos commits, antes do merge.
 - Com todos os tickets entregues, rode `gh pr ready` e `gh pr merge --auto --squash`. O PR entra sozinho quando `gate` ficar verde.
+- **Se outra spec entrou antes**, o GitHub segura o merge até a branch ter tudo o que está na `main`: `gh pr view --json state,mergeStateStatus` mostra `BEHIND`. Rode `gh pr update-branch` e `git pull --ff-only`, e acompanhe a execução nova, que não aplica de novo o que já foi provado. Se mostrar `DIRTY`, há conflito: rode `git merge origin/main`, resolva, passe o gate e faça o push. Esse merge não vai para o changelog, porque não toca o módulo da spec.
 
-## 4. Encerrar a spec
+## 5. Encerrar a spec
 
 Confira a publicação de cada módulo alterado: a tag e o release `aws/<módulo>/vX.Y.Z` (`gh release list`) na versão que o plano anunciava, e a página da Wiki com o snippet nessa versão. Se a publicação parou no meio, rode de novo o job `publish` do PR.
 
-No merge, o GitHub apaga a branch remota. Apague a local, para que a próxima spec a recrie, e feche a issue da spec:
+No merge, o GitHub apaga a branch remota. Saia do worktree, apague-o com a branch local e feche a issue da spec:
 
 ```bash
-git switch main
+# no checkout principal
 git pull --prune --ff-only
-git branch -D feature/improving-modules
+git worktree remove ~/.cache/tfbox-worktrees/spec-<n>
+git branch -D feature/spec-<n>
 ```
