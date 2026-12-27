@@ -82,6 +82,7 @@ UNKNOWN = (
     ("canonical", 'name = "c.example.test", type = "CNAME", values = [module.CASE.zone_id]'),
     ("delegation", 'name = "child.example.test", type = "NS", values = module.CASE.name_servers'),
     ("named", 'name = "${module.CASE.zone_id}.example.test", type = "A", values = ["192.0.2.10"]'),
+    ("typed", 'name = "d.example.test", type = module.CASE.zone_id == "" ? "AAAA" : "A", values = ["192.0.2.10"]'),
 )
 
 

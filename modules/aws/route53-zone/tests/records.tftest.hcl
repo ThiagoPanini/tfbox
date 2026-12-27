@@ -412,6 +412,42 @@ run "rejects_a_record_without_a_name" {
   expect_failures = [var.records]
 }
 
+run "rejects_a_record_without_a_type" {
+  command = plan
+
+  variables {
+    records = {
+      www = { name = "www.example.com", type = null, values = ["192.0.2.10"] }
+    }
+  }
+
+  expect_failures = [var.records]
+}
+
+run "rejects_an_alias_without_a_dns_name" {
+  command = plan
+
+  variables {
+    records = {
+      apex = { name = "example.com", type = "A", alias = { dns_name = null, zone_id = "ZQSVJUPU6J1EY" } }
+    }
+  }
+
+  expect_failures = [var.records]
+}
+
+run "rejects_an_alias_without_a_zone_id" {
+  command = plan
+
+  variables {
+    records = {
+      apex = { name = "example.com", type = "A", alias = { dns_name = "main.example.net", zone_id = null } }
+    }
+  }
+
+  expect_failures = [var.records]
+}
+
 # The provider ignores the case and the trailing dot, so these two are one record.
 run "rejects_a_name_and_type_in_two_items" {
   command = plan

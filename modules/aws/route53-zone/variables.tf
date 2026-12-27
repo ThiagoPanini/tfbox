@@ -48,6 +48,23 @@ variable "records" {
     error_message = "records[*] must have either values or alias: values for what the record answers, or alias to point it at an AWS resource."
   }
 
+  # type and the attributes of alias are required, and Terraform takes a null in them, from an output
+  # or a variable without a value.
+  validation {
+    condition     = !anytrue([for r in var.records : r.type == null])
+    error_message = "records[*].type must not be null: give the type of the record, such as A, CNAME or TXT."
+  }
+
+  validation {
+    condition     = !anytrue([for r in var.records : r.alias == null ? false : r.alias.dns_name == null])
+    error_message = "records[*].alias.dns_name must not be null: give the DNS name of the resource that the alias points at, such as the output dns_name of the load-balancer module."
+  }
+
+  validation {
+    condition     = !anytrue([for r in var.records : r.alias == null ? false : r.alias.zone_id == null])
+    error_message = "records[*].alias.zone_id must not be null: give the hosted zone ID of the resource that the alias points at, such as the output zone_id of the load-balancer module."
+  }
+
   validation {
     condition     = !anytrue([for r in var.records : r.alias != null && r.ttl != null])
     error_message = "records[*].ttl must be left out with records[*].alias, because an alias takes the TTL of the resource that it points at."
