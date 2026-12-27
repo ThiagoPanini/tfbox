@@ -60,7 +60,7 @@ Declaração sem uso, provider usado e não declarado e formatação fora do pad
 
 O que `modules/aws/sqs-queue` resolve e nenhum check cobra:
 
-- **`null` tem um só sentido, "desligado".** Vale num objeto opcional e num ARN opcional, como o do permissions boundary. Nas outras variáveis com default, `nullable = false` faz o `null` de quem repassa variáveis cair no default, e não no default da AWS. A exceção é a opção que só existe num dos tipos do recurso, como `idle_timeout` e `cross_zone` no `load-balancer`: nela, `null` quer dizer "não informada", porque o módulo precisa distinguir isso do default para recusar a opção no outro tipo.
+- **`null` tem um só sentido, "desligado".** Vale num objeto opcional e num ARN opcional, como o do permissions boundary. Nas outras variáveis com default, `nullable = false` faz o `null` de quem repassa variáveis cair no default, e não no default da AWS. A exceção é a opção que só existe num dos tipos do recurso, como `idle_timeout` e `cross_zone` no `load-balancer`: nela, `null` quer dizer "não informada", porque o módulo precisa distinguir isso do default para recusar a opção no outro tipo. A outra é a `region` do `acm-certificate`, que é o argumento do provider: `null` é a região dele.
 - **Documento opcional vai num objeto** (`{ json, file }`), e o obrigatório é uma string. O `count` que liga o recurso compara a variável com `null`, e o Terraform recusa o `plan` quando essa comparação só se resolve no apply, como a de um documento que cita o ARN de um recurso ainda não criado. O objeto é conhecido mesmo quando o conteúdo dele não é.
 - **Desligar um default seguro é um atributo com nome** (`encryption = { enabled = false }`), nunca um `null`, que poderia vir de um descuido.
 - **Os atributos de um objeto são descritos na `description` da variável**, um por item de lista. É o que a Wiki mostra.
@@ -90,7 +90,7 @@ Toda opção nessa condição tem teste unitário, com o motivo num comentário 
 
 Num push para uma branch `feature/`, a CI aplica na AWS cada módulo alterado cujo gate passou. Ela aplica os dois exemplos ao mesmo tempo e roda em cada um um segundo `plan`, que não pode propor mudança. Depois, a limpeza apaga tudo direto pela API da AWS, sem `terraform destroy`.
 
-O `acm-certificate` é o único módulo que a CI não aplica: a AWS só emite certificado para um domínio registrado, e os testes não têm um. O gate dele continua obrigatório, e só o mantenedor acrescenta outro módulo a essa exceção ([ADR-0001](adr/0001-real-apply-only-in-ci.md#módulo-que-a-ci-não-aplica)).
+O `acm-certificate` é o único módulo que a CI não aplica: a AWS só emite certificado para um domínio registrado, e os testes não têm um. O gate dele continua obrigatório, e só o mantenedor acrescenta outro módulo a essa exceção ([ADR-0001](adr/0001-real-apply-only-in-ci.md#módulo-que-a-ci-não-aplica)). Os exemplos dele pedem também `zone_name`, o domínio de uma zona que já responde na internet, que a CI não fornece: quem os aplica o informa.
 
 **Um módulo só é aplicado de novo quando muda algo que participa do apply**: o conteúdo do diretório dele, a versão do Terraform ou dos providers, ou o próprio mecanismo, que `mise-tasks/ci/pending` lista. O apply que passa deixa uma prova, o artefato `apply-<módulo>-<hash>` da execução da CI, e as execuções seguintes, de qualquer spec, procuram por ela. O artefato expira em 90 dias. Para repetir um apply sem mudar nada, apague-o na página da execução.
 
