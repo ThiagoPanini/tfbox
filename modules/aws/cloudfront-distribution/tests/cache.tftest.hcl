@@ -179,9 +179,10 @@ run "reads_the_tags_of_each_object_from_the_header_of_cache_tag_header" {
     cache_tag_header = "Cache-Tag"
   }
 
+  # AWS keeps the name in lower case: any other one would change the distribution in every plan.
   assert {
-    condition     = aws_cloudfront_distribution.this.cache_tag_config[0].header_name == "Cache-Tag"
-    error_message = "The distribution must read the tags of each object from the header of cache_tag_header."
+    condition     = aws_cloudfront_distribution.this.cache_tag_config[0].header_name == "cache-tag"
+    error_message = "The distribution must read the tags of each object from the header of cache_tag_header, in lower case."
   }
 }
 

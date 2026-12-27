@@ -388,7 +388,7 @@ resource "aws_cloudfront_distribution" "this" {
     for_each = var.cache_tag_header == null ? [] : [var.cache_tag_header]
 
     content {
-      header_name = cache_tag_config.value
+      header_name = lower(cache_tag_config.value)
     }
   }
 
