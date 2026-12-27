@@ -23,18 +23,26 @@ expect passes "skipped    62s  apply / cleanup" ci/watch
 expect_absent "real apply"
 
 # From the start of the choice of the modules to the end of the cleanup.
+# The other resource of complete was ready long before, and held nothing back.
 cat >"$FAKE_GITHUB/log-1" <<'LOG'
-apply / aws/alpha	Apply	2026-01-01T00:00:00.0000000Z [basic] module.a.aws_x.this: Creation complete after 9s [id=x]
-apply / aws/alpha	Apply	2026-01-01T00:00:00.0000000Z [complete] module.a.aws_x.this: Creation complete after 1m5s [id=x]
-apply / aws/alpha	Apply	2026-01-01T00:00:00.0000000Z [complete] module.a.aws_y.this[0]: Creation complete after 2s [id=y]
-apply / aws/alpha	Apply	2026-01-01T00:00:00.0000000Z [basic] Apply complete! Resources: 1 added, 0 changed, 0 destroyed.
-apply / aws/alpha	Apply	2026-01-01T00:00:00.0000000Z [complete] Apply complete! Resources: 2 added, 0 changed, 0 destroyed.
+apply / aws/alpha	Apply	2026-01-01T00:00:00.0000000Z [basic] module.a.aws_x.this: Creating...
+apply / aws/alpha	Apply	2026-01-01T00:00:09.0000000Z [basic] module.a.aws_x.this: Creation complete after 9s [id=x]
+apply / aws/alpha	Apply	2026-01-01T00:00:00.0000000Z [complete] aws_y.jobs: Creating...
+apply / aws/alpha	Apply	2026-01-01T00:00:00.0000000Z [complete] aws_z.other: Creating...
+apply / aws/alpha	Apply	2026-01-01T00:00:20.0000000Z [complete] aws_z.other: Creation complete after 20s [id=z]
+apply / aws/alpha	Apply	2026-01-01T00:01:05.0000000Z [complete] aws_y.jobs: Creation complete after 1m5s [id=y]
+apply / aws/alpha	Apply	2026-01-01T00:01:05.0000000Z [complete] module.a.aws_x.this: Creating...
+apply / aws/alpha	Apply	2026-01-01T00:01:06.0000000Z [complete] module.a.aws_x.this: Creation complete after 1s [id=x]
+apply / aws/alpha	Apply	2026-01-01T00:01:06.0000000Z [complete] module.a.aws_x.last[0]: Creating...
+apply / aws/alpha	Apply	2026-01-01T00:01:46.0000000Z [complete] module.a.aws_x.last[0]: Creation complete after 40s [id=l]
+apply / aws/alpha	Apply	2026-01-01T00:00:09.0000000Z [basic] Apply complete! Resources: 1 added, 0 changed, 0 destroyed.
+apply / aws/alpha	Apply	2026-01-01T00:01:46.0000000Z [complete] Apply complete! Resources: 4 added, 0 changed, 0 destroyed.
 LOG
 cp "$FAKE_GITHUB/log-1" "$FAKE_GITHUB/log-0"
 new_run "real apply of a module" "success 1 check / aws/alpha" "success 1 apply / aws/alpha" "success 1 apply / cleanup"
 expect passes "real apply: 2min04s, of the 3min that ADR-0001 allows" ci/watch
-expect passes "aws/alpha basic: 1 created, module.a.aws_x.this in 9s, second plan empty" ci/watch
-expect passes "aws/alpha complete: 2 created, module.a.aws_x.this in 65s, second plan empty" ci/watch
+expect passes "aws/alpha basic: 1 created, second plan empty. It waited for module.a.aws_x.this 9s" ci/watch
+expect passes "It waited for aws_y.jobs 65s, then module.a.aws_x.last[0] 40s" ci/watch
 
 new_run "real apply that takes too long" "success 1 apply / pending" "success 1 apply / aws/alpha" "success 1 apply / cleanup"
 expect passes "real apply: 3min06s, OVER the 3min that ADR-0001 allows" ci/watch

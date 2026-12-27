@@ -257,6 +257,16 @@ run "rejects_a_name_of_256_characters" {
   expect_failures = [var.name]
 }
 
+run "rejects_an_empty_name" {
+  command = plan
+
+  variables {
+    name = ""
+  }
+
+  expect_failures = [var.name]
+}
+
 run "rejects_an_unknown_container_insights_mode" {
   command = plan
 
@@ -301,11 +311,31 @@ run "rejects_a_base_above_100000" {
   expect_failures = [var.default_capacity_provider_strategy]
 }
 
+run "rejects_a_negative_base" {
+  command = plan
+
+  variables {
+    default_capacity_provider_strategy = [{ capacity_provider = "FARGATE", base = -1 }]
+  }
+
+  expect_failures = [var.default_capacity_provider_strategy]
+}
+
 run "rejects_a_weight_above_1000" {
   command = plan
 
   variables {
     default_capacity_provider_strategy = [{ capacity_provider = "FARGATE", weight = 1001 }]
+  }
+
+  expect_failures = [var.default_capacity_provider_strategy]
+}
+
+run "rejects_a_negative_weight" {
+  command = plan
+
+  variables {
+    default_capacity_provider_strategy = [{ capacity_provider = "FARGATE", weight = -1 }, { capacity_provider = "FARGATE_SPOT", weight = 1 }]
   }
 
   expect_failures = [var.default_capacity_provider_strategy]

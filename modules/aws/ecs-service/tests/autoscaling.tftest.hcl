@@ -447,11 +447,31 @@ run "rejects_a_negative_minimum_of_tasks" {
   expect_failures = [var.autoscaling]
 }
 
+run "rejects_a_fraction_in_the_minimum_of_tasks" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = 0.5, max_capacity = 2, cpu_target = 60 }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
 run "rejects_a_maximum_of_no_tasks" {
   command = plan
 
   variables {
     autoscaling = { min_capacity = 0, max_capacity = 0, cpu_target = 60 }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_fraction_in_the_maximum_of_tasks" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = 1, max_capacity = 2.5, cpu_target = 60 }
   }
 
   expect_failures = [var.autoscaling]
@@ -487,11 +507,31 @@ run "rejects_a_cpu_target_above_100" {
   expect_failures = [var.autoscaling]
 }
 
+run "rejects_a_cpu_target_of_zero" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = 1, max_capacity = 2, cpu_target = 0 }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
 run "rejects_a_memory_target_of_zero" {
   command = plan
 
   variables {
     autoscaling = { min_capacity = 1, max_capacity = 2, memory_target = 0 }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_memory_target_above_100" {
+  command = plan
+
+  variables {
+    autoscaling = { min_capacity = 1, max_capacity = 2, memory_target = 101 }
   }
 
   expect_failures = [var.autoscaling]
@@ -616,6 +656,21 @@ run "rejects_queue_steps_along_with_another_target" {
   expect_failures = [var.autoscaling]
 }
 
+run "rejects_queue_steps_along_with_memory_target" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity  = 0
+      max_capacity  = 2
+      memory_target = 60
+      queue_steps   = { name = "jobs", scale_out = [{ messages = 1, add = 1 }] }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
 run "rejects_queue_steps_along_with_requests_target" {
   command = plan
 
@@ -718,6 +773,20 @@ run "rejects_a_step_of_no_messages" {
   expect_failures = [var.autoscaling]
 }
 
+run "rejects_a_step_of_a_fraction_of_a_message" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 2
+      queue_steps  = { name = "jobs", scale_out = [{ messages = 1.5, add = 1 }] }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
 run "rejects_a_step_without_messages" {
   command = plan
 
@@ -754,6 +823,20 @@ run "rejects_a_step_that_adds_no_task" {
       min_capacity = 0
       max_capacity = 2
       queue_steps  = { name = "jobs", scale_out = [{ messages = 1, add = 0 }] }
+    }
+  }
+
+  expect_failures = [var.autoscaling]
+}
+
+run "rejects_a_step_that_adds_a_fraction_of_a_task" {
+  command = plan
+
+  variables {
+    autoscaling = {
+      min_capacity = 0
+      max_capacity = 2
+      queue_steps  = { name = "jobs", scale_out = [{ messages = 1, add = 1.5 }] }
     }
   }
 

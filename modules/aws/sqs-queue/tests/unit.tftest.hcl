@@ -385,6 +385,20 @@ run "rejects_an_unknown_deduplication_scope" {
   expect_failures = [var.fifo]
 }
 
+run "gives_high_throughput_only_to_the_dead_letter_queue" {
+  command = plan
+
+  variables {
+    fifo              = { deduplication_scope = "queue" }
+    dead_letter_queue = { fifo = { deduplication_scope = "messageGroup", throughput_limit = "perMessageGroupId" } }
+  }
+
+  assert {
+    condition     = aws_sqs_queue.dead_letter[0].fifo_throughput_limit == "perMessageGroupId" && aws_sqs_queue.this.fifo_throughput_limit == "perQueue"
+    error_message = "The dead-letter queue must have the throughput that its own fifo asks for."
+  }
+}
+
 run "rejects_an_unknown_throughput_limit" {
   command = plan
 
@@ -415,11 +429,31 @@ run "rejects_a_long_visibility_timeout" {
   expect_failures = [var.visibility_timeout_seconds]
 }
 
+run "rejects_a_negative_visibility_timeout" {
+  command = plan
+
+  variables {
+    visibility_timeout_seconds = -1
+  }
+
+  expect_failures = [var.visibility_timeout_seconds]
+}
+
 run "rejects_a_short_message_retention" {
   command = plan
 
   variables {
     message_retention_seconds = 59
+  }
+
+  expect_failures = [var.message_retention_seconds]
+}
+
+run "rejects_a_long_message_retention" {
+  command = plan
+
+  variables {
+    message_retention_seconds = 1209601
   }
 
   expect_failures = [var.message_retention_seconds]
@@ -435,6 +469,16 @@ run "rejects_a_long_delay" {
   expect_failures = [var.delay_seconds]
 }
 
+run "rejects_a_negative_delay" {
+  command = plan
+
+  variables {
+    delay_seconds = -1
+  }
+
+  expect_failures = [var.delay_seconds]
+}
+
 run "rejects_a_max_message_size_above_1_mib" {
   command = plan
 
@@ -445,11 +489,31 @@ run "rejects_a_max_message_size_above_1_mib" {
   expect_failures = [var.max_message_size]
 }
 
+run "rejects_a_max_message_size_below_1_kib" {
+  command = plan
+
+  variables {
+    max_message_size = 1023
+  }
+
+  expect_failures = [var.max_message_size]
+}
+
 run "rejects_a_long_receive_wait_time" {
   command = plan
 
   variables {
     receive_wait_time_seconds = 21
+  }
+
+  expect_failures = [var.receive_wait_time_seconds]
+}
+
+run "rejects_a_negative_receive_wait_time" {
+  command = plan
+
+  variables {
+    receive_wait_time_seconds = -1
   }
 
   expect_failures = [var.receive_wait_time_seconds]
@@ -470,6 +534,16 @@ run "rejects_a_short_data_key_reuse_period" {
 
   variables {
     encryption = { kms_key_id = "alias/aws/sqs", kms_data_key_reuse_period_seconds = 59 }
+  }
+
+  expect_failures = [var.encryption]
+}
+
+run "rejects_a_long_data_key_reuse_period" {
+  command = plan
+
+  variables {
+    encryption = { kms_key_id = "alias/aws/sqs", kms_data_key_reuse_period_seconds = 86401 }
   }
 
   expect_failures = [var.encryption]
@@ -505,11 +579,31 @@ run "rejects_a_max_receive_count_of_zero" {
   expect_failures = [var.dead_letter_queue]
 }
 
+run "rejects_a_max_receive_count_above_1000" {
+  command = plan
+
+  variables {
+    dead_letter_queue = { max_receive_count = 1001 }
+  }
+
+  expect_failures = [var.dead_letter_queue]
+}
+
 run "rejects_a_long_visibility_timeout_in_the_dead_letter_queue" {
   command = plan
 
   variables {
     dead_letter_queue = { visibility_timeout_seconds = 43201 }
+  }
+
+  expect_failures = [var.dead_letter_queue]
+}
+
+run "rejects_a_negative_visibility_timeout_in_the_dead_letter_queue" {
+  command = plan
+
+  variables {
+    dead_letter_queue = { visibility_timeout_seconds = -1 }
   }
 
   expect_failures = [var.dead_letter_queue]
@@ -525,11 +619,31 @@ run "rejects_a_short_message_retention_in_the_dead_letter_queue" {
   expect_failures = [var.dead_letter_queue]
 }
 
+run "rejects_a_long_message_retention_in_the_dead_letter_queue" {
+  command = plan
+
+  variables {
+    dead_letter_queue = { message_retention_seconds = 1209601 }
+  }
+
+  expect_failures = [var.dead_letter_queue]
+}
+
 run "rejects_a_long_delay_in_the_dead_letter_queue" {
   command = plan
 
   variables {
     dead_letter_queue = { delay_seconds = 901 }
+  }
+
+  expect_failures = [var.dead_letter_queue]
+}
+
+run "rejects_a_negative_delay_in_the_dead_letter_queue" {
+  command = plan
+
+  variables {
+    dead_letter_queue = { delay_seconds = -1 }
   }
 
   expect_failures = [var.dead_letter_queue]
@@ -545,11 +659,31 @@ run "rejects_a_max_message_size_above_1_mib_in_the_dead_letter_queue" {
   expect_failures = [var.dead_letter_queue]
 }
 
+run "rejects_a_max_message_size_below_1_kib_in_the_dead_letter_queue" {
+  command = plan
+
+  variables {
+    dead_letter_queue = { max_message_size = 1023 }
+  }
+
+  expect_failures = [var.dead_letter_queue]
+}
+
 run "rejects_a_long_receive_wait_time_in_the_dead_letter_queue" {
   command = plan
 
   variables {
     dead_letter_queue = { receive_wait_time_seconds = 21 }
+  }
+
+  expect_failures = [var.dead_letter_queue]
+}
+
+run "rejects_a_negative_receive_wait_time_in_the_dead_letter_queue" {
+  command = plan
+
+  variables {
+    dead_letter_queue = { receive_wait_time_seconds = -1 }
   }
 
   expect_failures = [var.dead_letter_queue]
@@ -582,6 +716,17 @@ run "rejects_an_unknown_throughput_limit_in_the_dead_letter_queue" {
   variables {
     fifo              = {}
     dead_letter_queue = { fifo = { throughput_limit = "perGroup" } }
+  }
+
+  expect_failures = [var.dead_letter_queue]
+}
+
+run "rejects_high_throughput_without_the_message_group_scope_in_the_dead_letter_queue" {
+  command = plan
+
+  variables {
+    fifo              = {}
+    dead_letter_queue = { fifo = { deduplication_scope = "queue", throughput_limit = "perMessageGroupId" } }
   }
 
   expect_failures = [var.dead_letter_queue]

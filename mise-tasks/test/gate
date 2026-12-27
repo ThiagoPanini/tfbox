@@ -98,6 +98,9 @@ defect stray-test-file standard 'tests/fifo/unit.tftest.hcl: the gate only runs 
 mkdir "$copy/tests/fifo"
 cp "$copy/tests/unit.tftest.hcl" "$copy/tests/fifo"
 
+defect hyphenated-file-name standard 'tests/dead-letter.tftest.hcl: must have a name in snake_case'
+cp "$copy/tests/unit.tftest.hcl" "$copy/tests/dead-letter.tftest.hcl"
+
 defect readme standard 'README.md: the documentation is generated'
 echo '# Queue' >"$copy/README.md"
 
@@ -410,6 +413,26 @@ run "rejects_an_empty_name" {
   }
 
   expect_failures = [var.name]
+}
+TF
+
+# The run of the long name goes on breaking the validation without the condition that was added.
+defect untested-condition validations 'variables.tf:5: no run of name needs this condition: length(var.name) >= 3 (rule 9)'
+sed -i 's/length(var.name) <= 76/length(var.name) >= 3 \&\& &/' "$copy/variables.tf"
+
+# Without the guard, the validation breaks, but no run gives the null that needs it.
+defect untested-guard validations 'variables.tf:29: no run of tags needs this condition: owner == null (rule 9)'
+sed -i '/^variable "tags"/,/^}/ s/^  default .*/&\n\n  validation {\n    condition     = alltrue([for owner in values(var.tags) : owner == null || length(owner) <= 9])\n    error_message = "The tags must be short."\n  }/' "$copy/variables.tf"
+cat >>"$copy/tests/unit.tftest.hcl" <<'TF'
+
+run "rejects_a_long_tag" {
+  command = plan
+
+  variables {
+    tags = { owner = "the whole company" }
+  }
+
+  expect_failures = [var.tags]
 }
 TF
 

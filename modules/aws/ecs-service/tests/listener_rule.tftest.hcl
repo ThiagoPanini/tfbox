@@ -772,6 +772,17 @@ run "rejects_a_deregistration_delay_above_an_hour" {
   expect_failures = [var.load_balancer]
 }
 
+run "rejects_a_negative_deregistration_delay" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main", deregistration_delay = -1 }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
 run "rejects_a_target_health_check_of_a_relative_path" {
   command = plan
 
@@ -789,6 +800,17 @@ run "rejects_a_target_health_check_that_expects_a_server_error" {
   variables {
     port          = 8080
     load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main", health_check = { matcher = "200,503" } }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_target_health_check_that_expects_a_code_below_200" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main", health_check = { matcher = "199" } }
   }
 
   expect_failures = [var.load_balancer]
@@ -827,12 +849,34 @@ run "rejects_a_target_health_check_every_4_seconds" {
   expect_failures = [var.load_balancer]
 }
 
+run "rejects_a_target_health_check_every_301_seconds" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main", health_check = { interval = 301 } }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
 run "rejects_a_target_health_check_that_times_out_after_1_second" {
   command = plan
 
   variables {
     port          = 8080
     load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main", health_check = { timeout = 1 } }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_target_health_check_that_times_out_after_121_seconds" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main", health_check = { interval = 300, timeout = 121 } }
   }
 
   expect_failures = [var.load_balancer]
@@ -860,12 +904,34 @@ run "rejects_a_target_that_is_healthy_after_11_checks" {
   expect_failures = [var.load_balancer]
 }
 
+run "rejects_a_target_that_is_healthy_after_1_check" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main", health_check = { healthy_threshold = 1 } }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
 run "rejects_a_target_that_is_unhealthy_after_1_check" {
   command = plan
 
   variables {
     port          = 8080
     load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main", health_check = { unhealthy_threshold = 1 } }
+  }
+
+  expect_failures = [var.load_balancer]
+}
+
+run "rejects_a_target_that_is_unhealthy_after_11_checks" {
+  command = plan
+
+  variables {
+    port          = 8080
+    load_balancer = { rule = var.listener_rule, vpc_id = "vpc-main", health_check = { unhealthy_threshold = 11 } }
   }
 
   expect_failures = [var.load_balancer]

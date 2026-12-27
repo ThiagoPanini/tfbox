@@ -578,6 +578,16 @@ run "rejects_a_name_of_256_characters" {
   expect_failures = [var.name]
 }
 
+run "rejects_an_empty_name" {
+  command = plan
+
+  variables {
+    name = ""
+  }
+
+  expect_failures = [var.name]
+}
+
 run "rejects_a_cluster_name_in_place_of_its_arn" {
   command = plan
 
@@ -659,6 +669,16 @@ run "rejects_a_negative_number_of_tasks" {
   expect_failures = [var.desired_count]
 }
 
+run "rejects_a_fraction_of_tasks" {
+  command = plan
+
+  variables {
+    desired_count = 1.5
+  }
+
+  expect_failures = [var.desired_count]
+}
+
 run "rejects_an_empty_strategy" {
   command = plan
 
@@ -702,11 +722,31 @@ run "rejects_a_base_above_100000" {
   expect_failures = [var.capacity_provider_strategy]
 }
 
+run "rejects_a_negative_base" {
+  command = plan
+
+  variables {
+    capacity_provider_strategy = [{ capacity_provider = "FARGATE", base = -1 }]
+  }
+
+  expect_failures = [var.capacity_provider_strategy]
+}
+
 run "rejects_a_weight_above_1000" {
   command = plan
 
   variables {
     capacity_provider_strategy = [{ capacity_provider = "FARGATE", weight = 1001 }]
+  }
+
+  expect_failures = [var.capacity_provider_strategy]
+}
+
+run "rejects_a_negative_weight" {
+  command = plan
+
+  variables {
+    capacity_provider_strategy = [{ capacity_provider = "FARGATE", weight = -1 }, { capacity_provider = "FARGATE_SPOT", weight = 1 }]
   }
 
   expect_failures = [var.capacity_provider_strategy]

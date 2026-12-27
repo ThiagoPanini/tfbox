@@ -49,7 +49,7 @@ Cada regra termina com quem a cobra. O módulo de referência é [`modules/aws/s
 8. **Nome e tags passam sem transformação.** A convenção de nomes é de quem consome. Só se acrescenta o sufixo que a AWS exige, como `.fifo`. Todo nome que o módulo deriva começa com o nome do recurso principal (`<nome>-trigger`, nunca `trigger-<nome>`), e o teste unitário confere isso, comparando o nome inteiro ou, no mínimo, com `startswith`: o [papel de teste](aws-test-role.md#regras-para-exemplos-e-testes) nega o que foge do prefixo. A ressalva é o log group, que leva o prefixo do serviço da AWS antes do nome, como `/aws/lambda/<nome>` e `/ecs/<nome>`: é o nome que a própria AWS usa. Um recurso sem nome próprio, como os de rede, leva o nome recebido na tag `Name`, e a que vier em `tags` não vale.
    Cobrado por revisão.
 
-9. **Interface descrita e testada.** Toda variável e todo output têm descrição, e toda variável tem tipo. Cada bloco `validation` tem um `run` próprio que espera a falha dele (`expect_failures`) e não viola nenhum outro.
+9. **Interface descrita e testada.** Toda variável e todo output têm descrição, e toda variável tem tipo. Cada bloco `validation` tem um `run` próprio que espera a falha dele (`expect_failures`) e não viola nenhum outro. Se a condição junta partes com `&&` ou `||`, cada parte tem um `run` que muda de resposta sem ela: uma faixa pede um valor abaixo do mínimo e outro acima do máximo.
    Avaliar uma condição sobre `null` é erro, então a de um objeto opcional começa com `<objeto> == null ? true :`. Depois disso, a de um atributo opcional vai em `try(<condição>, true)`, e a de um obrigatório, em `try(<condição>, false)` ou `can(regex(...))`, que recusam o `null` com a mensagem da validação. Ele chega de um output ou de uma variável sem valor, e `try(<condição>, true)` o aceitaria.
    Uma `validation` também cria dependência: o que lê a variável passa a esperar por tudo o que a condição dela cita. Se isso inclui um valor de um vizinho, como o ARN da função que recebe de volta a URL da API, pode fechar um ciclo.
    Cobrado por `check:lint`, `check:standard` e `check:validations`; o ciclo, por revisão.
@@ -77,7 +77,7 @@ Dois casos que ele não tem, e que o `s3-bucket` resolve:
 
 ## Testes
 
-Os testes unitários ficam em `tests/unit.tftest.hcl`. Quando ele passa de umas mil linhas, vira um arquivo por assunto, com o nome do assunto, como em `modules/aws/ecs-service/tests`: quem mexe num assunto lê só o arquivo dele. O Terraform não tem como dividir valores entre arquivos, então cada um repete no topo os que usa.
+Os testes unitários ficam em `tests/unit.tftest.hcl`. Quando ele passa de umas mil linhas, vira um arquivo por assunto, com o nome do assunto em snake_case, como em `modules/aws/ecs-service/tests`: quem mexe num assunto lê só o arquivo dele. O Terraform não tem como dividir valores entre arquivos, então cada um repete no topo os que usa.
 
 Cada arquivo leva `mock_provider "aws" {}` e `command = plan` em todo `run`. Roda sem credencial, cobre a lógica condicional e cada validação, e confere o comportamento pela interface do módulo. No `plan`, ARN e URL ainda são desconhecidos: para conferi-los, use `override_during = plan`. Um `run` que planeja um exemplo só é simulado se o `versions.tf` do exemplo declara o provider.
 

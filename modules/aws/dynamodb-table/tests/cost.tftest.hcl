@@ -454,6 +454,23 @@ run "rejects_the_limits_of_an_index_with_provisioned_capacity" {
   expect_failures = [var.global_secondary_indexes]
 }
 
+run "rejects_the_write_limit_of_an_index_with_provisioned_capacity" {
+  command = plan
+
+  variables {
+    provisioned_capacity = { read_units = 5, write_units = 1 }
+    global_secondary_indexes = {
+      by_email = {
+        partition_keys       = [{ name = "email" }]
+        provisioned_capacity = { read_units = 1, write_units = 1 }
+        on_demand_limits     = { write_units = 5 }
+      }
+    }
+  }
+
+  expect_failures = [var.global_secondary_indexes]
+}
+
 run "stores_the_table_in_the_standard_class_by_default" {
   command = plan
 

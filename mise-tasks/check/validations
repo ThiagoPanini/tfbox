@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
-# MISE description="Check that each validation of a module has a unit test that breaks it alone"
+# MISE description="Check that the unit tests of a module prove each validation, and each condition in it"
 # MISE hide=true
 # USAGE arg "<module>"
-"""A run passes with any failure of the variable in its expect_failures, even if it is not
-of the validation that the run is about (rule 9 of docs/module-standard.md).
+"""A run passes with any failure of the variable in its expect_failures, even if it is not of
+the validation that the run is about, and with only one of the conditions that a validation
+joins with && or || (rule 9 of docs/module-standard.md).
 
-So each of those runs goes again without expect_failures, in a copy of the module, where
-Terraform tells which validation refused the value. They go in parallel because, one after
-the other, Terraform skips the ones that come after a failure.
+So the runs go again without expect_failures, where Terraform tells which validation refused
+the values. They go once with the validations as they are, and then with one condition of
+each validation taken out at a time: if no run changes its answer, no test needs it.
+
+Only the variables go into the copy of the module, with the locals that the validations use.
+Without resources there is no provider to start, and a round takes a second or two.
 
 The patterns rely on the layout that check:format enforces, as in check:standard.
 """
@@ -19,68 +23,183 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+VALIDATION = re.compile(r"^  validation \{\n.*?^    condition\s*= (.*?)\n    error_message.*?^  \}\n", re.M | re.S)
+LOCALS = re.compile(r"^locals \{\n(.*?)^\}\n", re.M | re.S)
+LOCAL = re.compile(r"^  (\w+)\s*=.*?(?=^  (?:\w|#)|\Z)", re.M | re.S)
 RUN = re.compile(r'^run "([^"]+)" \{\n(.*?)^\}\n', re.M | re.S)
-EXPECTATION = re.compile(r"^  expect_failures\s*= \[[^\]]*\bvar\.[^\]]*\]\n", re.M)
+EXPECTATION = re.compile(r"^  expect_failures\s*= \[[^\]]*\bvar\.", re.M)
+VARIABLES = r"variables \{(?:\}|\n.*?^%s\})\n"
+TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|#[^\n]*|&&|\|\||=>|[=!<>]=|[=?:,()\[\]{}]|\w+|.', re.S)
 
 module = Path(os.environ["usage_module"])
-# A test that forgets to mock a provider must fail, not reach an account.
+# A test must not reach an account.
 environment = {name: value for name, value in os.environ.items() if not name.startswith("AWS_")}
-environment |= {"AWS_CONFIG_FILE": "/dev/null", "AWS_SHARED_CREDENTIALS_FILE": "/dev/null"}
-environment |= {"AWS_EC2_METADATA_DISABLED": "true"}
+sources = {path.name: path.read_text() for path in sorted(module.glob("*.tf"))}
 
-# The variable of each validation, by the place that Terraform tells.
+
+def line_of(text, position):
+    return text.count("\n", 0, position) + 1
+
+
+def operands(condition):
+    """What && and || join, at any depth: where each one starts and ends, and what takes it out."""
+    found, groups = [], [[0, []]]
+
+    def close(end):
+        start, joints = groups[-1]
+        if joints:
+            starts = [start, *(joint.end() for joint in joints)]
+            ends = [*(joint.start() for joint in joints), end]
+            neutral = "true ||" if joints[0][0] == "&&" else "false &&"
+            found.extend((*limits, neutral) for limits in zip(starts, ends))
+
+    for token in TOKEN.finditer(condition):
+        if token[0] in ("&&", "||"):
+            groups[-1][1].append(token)
+        elif token[0] in ("(", "[", "{"):
+            groups.append([token.end(), []])
+        elif token[0] in (")", "]", "}"):
+            close(token.start())
+            groups.pop()
+        elif token[0] in ("?", ":", ",", "=", "=>", "if"):
+            close(token.start())
+            groups[-1] = [token.end(), []]
+    close(len(condition))
+    return sorted(found)
+
+
+def without(condition, operand):
+    """The condition as if the operand was not there. It stays in the text, because Terraform
+    wants the variable in it, and the lines have to be the same."""
+    start, end, neutral = operand
+    text = condition[start:end]
+    bare = text.strip()
+    left, right = text.split(bare)
+    return f"{condition[:start]}{left}({neutral} ({bare})){right}{condition[end:]}"
+
+
+def used_locals():
+    """The locals that the validations use, and the ones that those use."""
+    defined = {}
+    for text in sources.values():
+        for block in LOCALS.finditer(text):
+            defined |= {local[1]: local[0] for local in LOCAL.finditer(block[1])}
+    pending = [validation[1] for text in sources.values() for validation in VALIDATION.finditer(text)]
+    used = {}
+    while pending:
+        for name in re.findall(r"\blocal\.(\w+)", pending.pop()):
+            if name in defined and name not in used:
+                used[name] = defined[name]
+                pending.append(defined[name])
+    return "locals {\n" + "".join(used.values()) + "}\n"
+
+
+# The variable and the condition of each validation, by the place that Terraform tells.
 validations = {}
-for path in sorted(module.glob("*.tf")):
-    variable = None
-    for number, line in enumerate(path.read_text().splitlines(), 1):
-        if opening := re.match(r'variable "([^"]+)"', line):
-            variable = opening[1]
-        elif line == "  validation {":
-            validations[f"{path.name}:{number}"] = variable
+for name, text in sources.items():
+    for block in re.finditer(r'^variable "([^"]+)" \{\n.*?^\}\n', text, re.M | re.S):
+        for validation in VALIDATION.finditer(block[0]):
+            place = f"{name}:{line_of(text, block.start() + validation.start())}"
+            validations[place] = (block[1], validation[1], operands(validation[1]))
 
-# What refused the values of each run.
-refusals = {}
-problems = []
-with tempfile.TemporaryDirectory() as directory:
-    copy = Path(directory, module.name)
-    shutil.copytree(module, copy, ignore=shutil.ignore_patterns(".terraform*"))
-    for path in copy.glob("tests/*.tftest.hcl"):
-        text = path.read_text()
-        runs = [(name, EXPECTATION.sub("", body)) for name, body in RUN.findall(text) if EXPECTATION.search(body)]
-        refusals |= {(f"tests/{path.name}", name): set() for name, _ in runs}
+
+def configuration(position):
+    """The files with the variables. With a position, each validation loses its operand there."""
+    files = {}
+    for name, text in sources.items():
+        kept = ["\n"] * text.count("\n")
+        for block in re.finditer(r'^variable "[^"]+" \{\n.*?^\}\n', text, re.M | re.S):
+            body, offset = block[0], line_of(text, block.start())
+            for validation in reversed([*VALIDATION.finditer(body)]):
+                _, condition, found = validations[f"{name}:{offset + body.count(chr(10), 0, validation.start())}"]
+                if position is not None and position < len(found):
+                    body = body[: validation.start(1)] + without(condition, found[position]) + body[validation.end(1) :]
+            lines = body.splitlines(keepends=True)
+            kept[offset - 1 : offset - 1 + len(lines)] = lines
+        files[name] = "".join(kept)
+    return files | {"used_locals.tf": used_locals()}
+
+
+# The runs of each test file with only their values, and the ones that expect a refusal.
+tests, expectations = {}, set()
+for path in sorted(module.glob("tests/*.tftest.hcl")):
+    text = path.read_text()
+    shared = re.search("^" + VARIABLES % "", RUN.sub("", text), re.M | re.S)
+    runs = []
+    for name, body in RUN.findall(text):
+        # The ones that plan an example are not about the values of the module.
+        if re.search(r"^  module \{", body, re.M):
+            continue
+        values = re.search("^  " + VARIABLES % "  ", body, re.M | re.S)
         # Only runs with a state of their own go in parallel.
-        parallel = [
-            f'run "{name}" {{\n  parallel  = true\n  state_key = "{name}"\n{body}}}\n' for name, body in runs
-        ]
-        path.write_text("\n".join([RUN.sub("", text), *parallel]))
+        settings = f'  command   = plan\n  parallel  = true\n  state_key = "{name}"\n'
+        runs.append(f'run "{name}" {{\n{settings}{values[0] if values else ""}}}\n')
+        if EXPECTATION.search(body):
+            expectations.add((f"tests/{path.name}", name))
+    if runs:
+        tests[path.name] = "\n".join([shared[0] if shared else "", *runs])
 
-    terraform = ["terraform", f"-chdir={copy}"]
-    initialization = [*terraform, "init", "-no-color", "-backend=false", "-input=false"]
-    if subprocess.run(initialization, env=environment, stdout=subprocess.DEVNULL).returncode:
-        sys.exit(1)
-    test = subprocess.run([*terraform, "test", "-json"], env=environment, stdout=subprocess.PIPE, text=True)
 
-for event in map(json.loads, test.stdout.splitlines()):
-    if event["type"] != "diagnostic" or event["diagnostic"]["severity"] != "error":
-        continue
-    diagnostic = event["diagnostic"]
-    rule = re.search(r"validation rule at ([^:]+:\d+)", diagnostic["detail"])
-    refusal = rule[1] if rule else f"{diagnostic['summary']}: {diagnostic['detail']}"
-    run = (event.get("@testfile"), event.get("@testrun"))
-    if run in refusals:
-        refusals[run].add(refusal)
-    else:
-        problems.append(f"{module}: {refusal}")
+def refusals(position=None):
+    """Which validations refuse the values of each run, and what else goes wrong in it."""
+    refused = {}
+    with tempfile.TemporaryDirectory() as directory:
+        copy = Path(directory, module.name)
+        # Some values are paths of files that the tests have.
+        ignored = shutil.ignore_patterns(".terraform*", "examples", "*.tf", "*.tftest.hcl")
+        shutil.copytree(module, copy, ignore=ignored)
+        for name, text in configuration(position).items():
+            (copy / name).write_text(text)
+        for name, text in tests.items():
+            (copy / "tests" / name).write_text(text)
+        terraform = ["terraform", f"-chdir={copy}"]
+        initialization = [*terraform, "init", "-no-color", "-backend=false", "-input=false"]
+        if subprocess.run(initialization, env=environment, stdout=subprocess.DEVNULL).returncode:
+            sys.exit(1)
+        test = subprocess.run([*terraform, "test", "-json"], env=environment, stdout=subprocess.PIPE, text=True)
+    for event in map(json.loads, test.stdout.splitlines()):
+        if event["type"] != "diagnostic" or event["diagnostic"]["severity"] != "error":
+            continue
+        diagnostic = event["diagnostic"]
+        refusal = f"{diagnostic['summary']}: {diagnostic['detail']}"
+        if rule := re.search(r"validation rule at ([^:]+:\d+)", diagnostic["detail"]):
+            refusal = rule[1]
+        elif position is not None and (at := diagnostic.get("range")):
+            # Without a guard, such as x != null, the condition that comes after it fails.
+            line = at["start"]["line"]
+            before = [place for place in validations if place.startswith(f"{at['filename']}:") and int(place.rpartition(":")[2]) <= line]
+            refusal = max(before, key=lambda place: int(place.rpartition(":")[2]), default=refusal)
+        refused.setdefault((event.get("@testfile"), event.get("@testrun")), set()).add(refusal)
+    return refused
 
-for (file, run), broken in refusals.items():
+
+rounds = max((len(found) for _, _, found in validations.values()), default=0)
+with ThreadPoolExecutor(2) as pool:
+    answers = pool.map(refusals, [None, *range(rounds)])
+    refused, *without_operand = answers
+
+problems = []
+for run, broken in refused.items():
+    if run not in expectations and not broken <= validations.keys():
+        problems.append(f"{module}: {'; '.join(sorted(broken - validations.keys()))}")
+for file, run in sorted(expectations):
+    broken = refused.get((file, run), set())
     if len(broken) != 1 or not broken <= validations.keys():
         found = "; ".join(sorted(broken)) or "none"
         problems.append(f'{module}/{file}: run "{run}" must break one validation, and breaks: {found} (rule 9)')
-for place, variable in validations.items():
-    if {place} not in refusals.values():
+for place, (variable, condition, found) in validations.items():
+    if not any(refused.get(run) == {place} for run in expectations):
         problems.append(f"{module}/{place}: no run breaks this validation of {variable} alone (rule 9)")
+        continue
+    for (start, end, _), answer in zip(found, without_operand):
+        changed = (run for run in refused.keys() | answer.keys() if (place in refused.get(run, ())) != (place in answer.get(run, ())))
+        if not any(changed):
+            operand = " ".join(condition[start:end].split())
+            problems.append(f"{module}/{place}: no run of {variable} needs this condition: {operand} (rule 9)")
 
-print(f"validations: {len(validations)}, runs that break one: {len(refusals)}")
+total = sum(len(found) for _, _, found in validations.values())
+print(f"validations: {len(validations)}, conditions in them: {total}, runs that break one: {len(expectations)}")
 sys.exit("\n".join(problems) or None)

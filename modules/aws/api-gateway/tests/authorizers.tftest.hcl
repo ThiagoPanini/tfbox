@@ -461,6 +461,36 @@ run "refuses_answers_kept_for_more_than_an_hour" {
   expect_failures = [var.authorizers]
 }
 
+run "refuses_answers_kept_for_a_negative_time" {
+  command = plan
+
+  variables {
+    authorizers = {
+      company = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:authorizer", cache_ttl_in_seconds = -1 } }
+    }
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
+  }
+
+  expect_failures = [var.authorizers]
+}
+
+run "refuses_answers_kept_for_a_fraction_of_a_second" {
+  command = plan
+
+  variables {
+    authorizers = {
+      company = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:authorizer", cache_ttl_in_seconds = 1.5 } }
+    }
+    routes = {
+      "GET /orders" = { integration = "orders", authorization = "iam" }
+    }
+  }
+
+  expect_failures = [var.authorizers]
+}
+
 run "refuses_to_keep_answers_without_identity_sources" {
   command = plan
 

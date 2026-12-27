@@ -256,11 +256,41 @@ run "rejects_a_health_check_without_the_kind_of_command" {
   expect_failures = [var.health_check]
 }
 
+run "rejects_a_health_check_without_a_command" {
+  command = plan
+
+  variables {
+    health_check = { command = ["CMD"] }
+  }
+
+  expect_failures = [var.health_check]
+}
+
+run "rejects_a_health_check_with_an_unknown_kind_of_command" {
+  command = plan
+
+  variables {
+    health_check = { command = ["SHELL", "/healthy"] }
+  }
+
+  expect_failures = [var.health_check]
+}
+
 run "rejects_a_health_check_every_301_seconds" {
   command = plan
 
   variables {
     health_check = { command = ["CMD", "/healthy"], interval = 301 }
+  }
+
+  expect_failures = [var.health_check]
+}
+
+run "rejects_a_health_check_every_4_seconds" {
+  command = plan
+
+  variables {
+    health_check = { command = ["CMD", "/healthy"], interval = 4, timeout = 2 }
   }
 
   expect_failures = [var.health_check]
@@ -276,11 +306,31 @@ run "rejects_a_health_check_that_times_out_after_61_seconds" {
   expect_failures = [var.health_check]
 }
 
+run "rejects_a_health_check_that_times_out_after_1_second" {
+  command = plan
+
+  variables {
+    health_check = { command = ["CMD", "/healthy"], timeout = 1 }
+  }
+
+  expect_failures = [var.health_check]
+}
+
 run "rejects_a_health_check_with_11_retries" {
   command = plan
 
   variables {
     health_check = { command = ["CMD", "/healthy"], retries = 11 }
+  }
+
+  expect_failures = [var.health_check]
+}
+
+run "rejects_a_health_check_without_retries" {
+  command = plan
+
+  variables {
+    health_check = { command = ["CMD", "/healthy"], retries = 0 }
   }
 
   expect_failures = [var.health_check]
@@ -297,11 +347,31 @@ run "rejects_a_start_period_of_zero" {
   expect_failures = [var.health_check]
 }
 
+run "rejects_a_start_period_of_301_seconds" {
+  command = plan
+
+  variables {
+    health_check = { command = ["CMD", "/healthy"], start_period = 301 }
+  }
+
+  expect_failures = [var.health_check]
+}
+
 run "rejects_port_0" {
   command = plan
 
   variables {
     port = 0
+  }
+
+  expect_failures = [var.port]
+}
+
+run "rejects_a_fraction_of_a_port" {
+  command = plan
+
+  variables {
+    port = 80.5
   }
 
   expect_failures = [var.port]
@@ -352,6 +422,16 @@ run "rejects_a_writable_path_without_size" {
 
   variables {
     writable_paths = { "/tmp" = 0 }
+  }
+
+  expect_failures = [var.writable_paths]
+}
+
+run "rejects_a_writable_path_with_a_fraction_of_a_mib" {
+  command = plan
+
+  variables {
+    writable_paths = { "/tmp" = 1.5 }
   }
 
   expect_failures = [var.writable_paths]

@@ -256,6 +256,18 @@ run "rejects_a_name_ecr_does_not_accept_when_it_builds" {
   expect_failures = [var.name]
 }
 
+run "rejects_a_name_too_short_for_ecr_when_it_builds" {
+  command = plan
+
+  variables {
+    name  = "o"
+    image = null
+    build = { source_dir = "tests/source" }
+  }
+
+  expect_failures = [var.name]
+}
+
 run "rejects_a_service_without_an_image" {
   command = plan
 
@@ -314,6 +326,17 @@ run "rejects_a_fraction_of_images_to_keep" {
   variables {
     image = null
     build = { source_dir = "tests/source", keep_images = 1.5 }
+  }
+
+  expect_failures = [var.build]
+}
+
+run "rejects_a_negative_number_of_images_to_keep" {
+  command = plan
+
+  variables {
+    image = null
+    build = { source_dir = "tests/source", keep_images = -1 }
   }
 
   expect_failures = [var.build]

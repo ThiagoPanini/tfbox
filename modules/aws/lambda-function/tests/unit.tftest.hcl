@@ -475,11 +475,31 @@ run "rejects_a_long_timeout" {
   expect_failures = [var.timeout]
 }
 
+run "rejects_a_timeout_of_zero" {
+  command = plan
+
+  variables {
+    timeout = 0
+  }
+
+  expect_failures = [var.timeout]
+}
+
 run "rejects_too_little_memory" {
   command = plan
 
   variables {
     memory_size = 127
+  }
+
+  expect_failures = [var.memory_size]
+}
+
+run "rejects_too_much_memory" {
+  command = plan
+
+  variables {
+    memory_size = 10241
   }
 
   expect_failures = [var.memory_size]
