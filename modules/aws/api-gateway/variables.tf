@@ -77,12 +77,14 @@ variable "routes" {
     Routes of the API, by `METHOD /path`, such as `GET /orders/{id}`, or `$default`, which takes every request that no other route takes. The methods are ANY, DELETE, GET, HEAD, OPTIONS, PATCH, POST and PUT. A path may have parameters, such as `{id}`, and end with a greedy one, such as `{proxy+}`. The module creates an integration of AWS for each route, and an API takes at most 300, a quota that AWS does not raise.
 
     - `integration`: key of the destination in `integrations`.
-    - `authorization`: who may call the route, which every route says: `public`, anyone, or `iam`, only requests signed by who is allowed `execute-api:Invoke` on the route.
+    - `authorization`: who may call the route, which every route says: `public`, anyone; `iam`, only requests signed by who is allowed `execute-api:Invoke` on the route; or the key of an authorizer in `authorizers`.
+    - `scopes`: scopes of which the token must have at least one, up to 10, on a route of a `jwt` authorizer. Without them, an ID token of the same audience is accepted too.
     - `throttling`: limit of the route, instead of the one of `throttling`, with both numbers: `rate_limit`, requests a second, and `burst_limit`, the burst above it.
   EOT
   type = map(object({
     integration   = string
     authorization = string
+    scopes        = optional(list(string), [])
     throttling = optional(object({
       rate_limit  = number
       burst_limit = number
@@ -102,8 +104,19 @@ variable "routes" {
   }
 
   validation {
-    condition     = alltrue([for route in var.routes : try(contains(["public", "iam"], route.authorization), false)])
-    error_message = "routes[*].authorization must be \"public\" or \"iam\"."
+    condition     = alltrue([for route in var.routes : try(contains(concat(["public", "iam"], keys(var.authorizers)), route.authorization), false)])
+    error_message = "routes[*].authorization must be \"public\", \"iam\" or a key of authorizers."
+  }
+
+  # Only a token has scopes. A name that is no authorizer is left to the validation above.
+  validation {
+    condition = alltrue([
+      for route in var.routes : length(route.scopes) == 0 ? true : !contains(
+        concat(["public", "iam"], [for key, authorizer in var.authorizers : key if authorizer.jwt == null]),
+        route.authorization,
+      )
+    ])
+    error_message = "routes[*].scopes is only of a route whose authorization is a jwt authorizer."
   }
 
   # With a limit of 0, the API answers 429 to every request.
@@ -112,6 +125,110 @@ variable "routes" {
       for route in var.routes : route.throttling == null ? true : try(route.throttling.rate_limit > 0 && route.throttling.burst_limit > 0, false)
     ])
     error_message = "routes[*].throttling.rate_limit and routes[*].throttling.burst_limit must be greater than 0."
+  }
+}
+
+variable "authorizers" {
+  description = <<-EOT
+    Authorizers of the routes, by name, with letters, digits, hyphens and underscores, other than `public` and `iam`. A route asks one by naming it in `authorization`, and AWS allows 10 per API, unless it raises the quota. Each one has exactly one of `jwt` and `lambda`.
+
+    - `jwt`: checks the token of a login (JWT) from an OpenID Connect or OAuth 2.0 provider, with no function of your own. Only tokens signed with RSA are accepted.
+      - `issuer`: URL of who issues the tokens, with `https://`. API Gateway reads its public keys from there, so it must answer on the internet.
+      - `audience`: values of which the `aud` of the token, or its `client_id`, must be one.
+      - `identity_source`: where the token is in the request. Defaults to `$request.header.Authorization`.
+    - `lambda`: function of your own that decides. The whole `lambda-function` module fits in it, as in `lambda = module.authorizer`: what is not listed below is ignored. `name` and the key of the authorizer have at most 76 characters together.
+      - `arn`: ARN of the function, of one of its versions or of one of its aliases.
+      - `permission`: whether the module lets the API invoke the function as this authorizer. Set to false for a function of another account, whose owner writes the permission, with `<execution_arn>/authorizers/<ID in authorizer_ids>` as `source_arn`. Defaults to true.
+      - `identity_sources`: values of the request that the function decides by, such as `$request.header.x-api-key`. API Gateway refuses a request without one of them, without calling the function. Defaults to `["$request.header.Authorization"]`.
+      - `cache_ttl_in_seconds`: how long an answer is kept for the same `identity_sources`, up to 3600 seconds. With it, the module adds `$context.routeKey` to them, so that a yes to one route is not a yes to the others. Defaults to 0, which asks the function about every request.
+      - `payload_format_version`: format of the event that the function receives, `2.0` or `1.0`. Defaults to `2.0`.
+      - `simple_responses`: whether the function answers `{"isAuthorized": true}` or `false`, which only format `2.0` takes. Set to false for one that returns an IAM policy, as format `1.0` requires. Defaults to true.
+      - `timeout`: timeout of the function, in seconds. With it, `plan` warns when the function may run longer than the 10 seconds the API waits for it.
+  EOT
+  type = map(object({
+    jwt = optional(object({
+      issuer          = string
+      audience        = list(string)
+      identity_source = optional(string, "$request.header.Authorization")
+    }))
+    lambda = optional(object({
+      arn                    = string
+      permission             = optional(bool, true)
+      identity_sources       = optional(list(string), ["$request.header.Authorization"])
+      cache_ttl_in_seconds   = optional(number, 0)
+      payload_format_version = optional(string, "2.0")
+      simple_responses       = optional(bool, true)
+      timeout                = optional(number)
+    }))
+  }))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition     = alltrue([for key in keys(var.authorizers) : can(regex("^[0-9A-Za-z_-]+$", key))])
+    error_message = "authorizers must have only keys with letters, digits, hyphens and underscores."
+  }
+
+  validation {
+    condition     = length(setintersection(keys(var.authorizers), ["public", "iam"])) == 0
+    error_message = "authorizers must have no key \"public\" or \"iam\", which routes[*].authorization reserves."
+  }
+
+  validation {
+    condition     = alltrue([for authorizer in var.authorizers : (authorizer.jwt == null) != (authorizer.lambda == null)])
+    error_message = "authorizers[*] must have exactly one of jwt and lambda."
+  }
+
+  validation {
+    condition = alltrue([
+      for authorizer in var.authorizers : authorizer.jwt == null ? true : try(startswith(authorizer.jwt.issuer, "https://"), false)
+    ])
+    error_message = "authorizers[*].jwt.issuer must be a URL that starts with \"https://\"."
+  }
+
+  # Without one, a token that was issued for anything else would do.
+  validation {
+    condition     = alltrue([for authorizer in var.authorizers : authorizer.jwt == null ? true : try(length(authorizer.jwt.audience) > 0, false)])
+    error_message = "authorizers[*].jwt.audience must have at least one value."
+  }
+
+  validation {
+    condition = alltrue([
+      for authorizer in var.authorizers : authorizer.lambda == null ? true : can(regex("^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[0-9A-Za-z_-]+(:(\\$LATEST|[0-9A-Za-z_-]+))?$", authorizer.lambda.arn))
+    ])
+    error_message = "authorizers[*].lambda.arn must be the ARN of a function, of one of its versions or of one of its aliases, such as \"arn:aws:lambda:us-east-1:123456789012:function:authorizer\"."
+  }
+
+  # As in integrations: the statement_id of the permission of the function takes 100 characters.
+  validation {
+    condition = alltrue([
+      for key, authorizer in var.authorizers : authorizer.lambda == null ? true : length("${var.name}${key}") <= 76
+    ])
+    error_message = "authorizers keys of a function must have at most 76 characters minus the ones of name, so that the statement_id of its permission fits in 100."
+  }
+
+  validation {
+    condition = alltrue([
+      for authorizer in var.authorizers : authorizer.lambda == null ? true : (
+        authorizer.lambda.cache_ttl_in_seconds >= 0 && authorizer.lambda.cache_ttl_in_seconds <= 3600 && floor(authorizer.lambda.cache_ttl_in_seconds) == authorizer.lambda.cache_ttl_in_seconds
+      )
+    ])
+    error_message = "authorizers[*].lambda.cache_ttl_in_seconds must be a whole number from 0, which keeps no answer, to 3600."
+  }
+
+  # The answers are kept by these values and the route: without one of the caller, the answer to one would be the answer to all.
+  validation {
+    condition = alltrue([
+      for authorizer in var.authorizers : authorizer.lambda == null ? true : authorizer.lambda.cache_ttl_in_seconds <= 0 ? true : length(setsubtract(authorizer.lambda.identity_sources, ["$context.routeKey"])) > 0
+    ])
+    error_message = "authorizers[*].lambda.identity_sources must name what identifies the caller, such as \"$request.header.Authorization\", with cache_ttl_in_seconds above 0."
+  }
+
+  validation {
+    condition = alltrue([
+      for authorizer in var.authorizers : authorizer.lambda == null ? true : !authorizer.lambda.simple_responses || authorizer.lambda.payload_format_version == "2.0"
+    ])
+    error_message = "authorizers[*].lambda.simple_responses is only of payload_format_version \"2.0\": with \"1.0\", set it to false, and have the function answer with an IAM policy."
   }
 }
 

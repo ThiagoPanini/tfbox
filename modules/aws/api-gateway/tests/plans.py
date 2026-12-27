@@ -3,6 +3,11 @@
 The alias and the logs cases guard defects of the provider: it replaces a permission given the ARN of
 an alias in every apply, and it cannot turn the access logs of a stage off. When one of them turns red
 after a new version of the provider, see whether the module still needs its way around it.
+
+The authorizer cases guard the order of AWS: it deletes no authorizer that a route still asks, and
+Terraform would only update such a route after the delete. So the route is replaced, and Terraform
+destroys a replaced route before the authorizer it used. The actions are all that this script can check,
+and not the order, which `terraform graph -plan` shows.
 """
 
 import json
@@ -14,6 +19,7 @@ API_ARN = f"arn:aws:apigateway:{REGION}::/apis/{API_ID}"
 EXECUTION_ARN = f"arn:aws:execute-api:{REGION}:{ACCOUNT}:{API_ID}"
 ENDPOINT = f"https://{API_ID}.execute-api.{REGION}.amazonaws.com"
 FUNCTION = f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:orders"
+AUTHORIZER_FUNCTION = f"arn:aws:lambda:{REGION}:{ACCOUNT}:function:authorizer"
 LOG_GROUP_ARN = f"arn:aws:logs:{REGION}:{ACCOUNT}:log-group:/aws/apigateway/CASE"
 
 STAGE = "aws_apigatewayv2_stage.this"
@@ -39,18 +45,18 @@ FORMAT = json.dumps(
 )
 
 
-def permission(integration, qualifier):
+def permission(statement, qualifier, function=FUNCTION, source="/*/*"):
     """What the provider reads back: the function without its qualifier, and the qualifier apart."""
-    statement = f"CASE-{API_ID}-integration-{integration}"
+    statement = f"CASE-{API_ID}-{statement}"
     return {
         "id": statement,
         "statement_id": statement,
         "statement_id_prefix": "",
         "action": "lambda:InvokeFunction",
-        "function_name": FUNCTION,
+        "function_name": function,
         "qualifier": qualifier,
         "principal": "apigateway.amazonaws.com",
-        "source_arn": f"{EXECUTION_ARN}/*/*",
+        "source_arn": f"{EXECUTION_ARN}{source}",
         "source_account": "",
         "event_source_token": "",
         "function_url_auth_type": "",
@@ -86,15 +92,59 @@ def integration(identifier, function):
     }
 
 
-def route(identifier, key, target):
+# What a route asks of whoever calls it: iam, or one of the authorizers below.
+TYPES = {"iam": ("AWS_IAM", ""), "login": ("JWT", "au-login"), "company": ("CUSTOM", "au-company")}
+
+# The authorizers, as call() declares them.
+LOGIN = 'login = { jwt = { issuer = "https://login.example.com", audience = ["shop"] } }'
+COMPANY = f'company = {{ lambda = {{ arn = "{AUTHORIZER_FUNCTION}:live", cache_ttl_in_seconds = 60 }} }}'
+
+
+def authorizer(key, **attributes):
+    """An authorizer as the provider reads it back, with what its kind does not have left empty."""
+    return {
+        "id": TYPES[key][1],
+        "api_id": API_ID,
+        "name": f"CASE-{key}",
+        "authorizer_credentials_arn": "",
+        "authorizer_payload_format_version": "",
+        "authorizer_result_ttl_in_seconds": 0,
+        "authorizer_uri": "",
+        "enable_simple_responses": False,
+        "jwt_configuration": [],
+        "region": REGION,
+        **attributes,
+    }
+
+
+AUTHORIZERS = {
+    "login": authorizer(
+        "login",
+        authorizer_type="JWT",
+        identity_sources=["$request.header.Authorization"],
+        jwt_configuration=[{"audience": ["shop"], "issuer": "https://login.example.com"}],
+    ),
+    "company": authorizer(
+        "company",
+        authorizer_type="REQUEST",
+        authorizer_payload_format_version="2.0",
+        authorizer_result_ttl_in_seconds=60,
+        authorizer_uri=f"arn:aws:apigateway:{REGION}:lambda:path/2015-03-31/functions/{AUTHORIZER_FUNCTION}:live/invocations",
+        enable_simple_responses=True,
+        identity_sources=["$context.routeKey", "$request.header.Authorization"],
+    ),
+}
+
+
+def route(identifier, key, target, authorization="iam"):
     return {
         "id": identifier,
         "api_id": API_ID,
         "route_key": key,
         "target": f"integrations/{target}",
-        "authorization_type": "AWS_IAM",
+        "authorization_type": TYPES[authorization][0],
         "authorization_scopes": [],
-        "authorizer_id": "",
+        "authorizer_id": TYPES[authorization][1],
         "api_key_required": False,
         "model_selection_expression": "",
         "operation_name": "",
@@ -120,8 +170,17 @@ def stored(value, kind):
     return {"id": "x", "input": typed, "output": typed, "triggers_replace": None}
 
 
-def api(logs=True, qualifier=""):
-    """The state of the API of call(), with the logs on or off, to the function or to one of its aliases."""
+def asks(authorization):
+    """What the module keeps of the authorization of a route, to replace the route when it changes."""
+    value = {"authorization": authorization, "type": TYPES[authorization][0]}
+    return stored(value, ["object", {"authorization": "string", "type": "string"}])
+
+
+def api(logs=True, qualifier="", get="iam", post="iam"):
+    """The state of the API of call(), with the logs on or off, to the function or to one of its aliases.
+
+    get and post are what each of the two routes asks, with the authorizers that they need.
+    """
     function = f"{FUNCTION}:{qualifier}" if qualifier else FUNCTION
     state = {
         "aws_apigatewayv2_api.this": {
@@ -142,11 +201,13 @@ def api(logs=True, qualifier=""):
             "tags": {},
             "tags_all": {},
         },
-        'aws_lambda_permission.integration["orders"]': permission("orders", qualifier),
+        'aws_lambda_permission.integration["orders"]': permission("integration-orders", qualifier),
         'aws_apigatewayv2_integration.this["GET /orders"]': integration("int1", function),
         'aws_apigatewayv2_integration.this["POST /orders"]': integration("int2", function),
-        'aws_apigatewayv2_route.this["GET /orders"]': route("rt1", "GET /orders", "int1"),
-        'aws_apigatewayv2_route.this["POST /orders"]': route("rt2", "POST /orders", "int2"),
+        'aws_apigatewayv2_route.this["GET /orders"]': route("rt1", "GET /orders", "int1", get),
+        'aws_apigatewayv2_route.this["POST /orders"]': route("rt2", "POST /orders", "int2", post),
+        'terraform_data.route_authorization["GET /orders"]': asks(get),
+        'terraform_data.route_authorization["POST /orders"]': asks(post),
         LOGS_SWITCH: stored(logs, "bool"),
         STAGE: {
             "id": "$default",
@@ -168,6 +229,12 @@ def api(logs=True, qualifier=""):
             "tags_all": {},
         },
     }
+    for key in sorted({get, post} - {"iam"}):
+        state[f'aws_apigatewayv2_authorizer.this["{key}"]'] = AUTHORIZERS[key]
+    if "company" in (get, post):
+        state['aws_lambda_permission.authorizer["company"]'] = permission(
+            "authorizer-company", "live", AUTHORIZER_FUNCTION, "/authorizers/au-company"
+        )
     if logs:
         state[LOG_GROUP] = {
             "id": "/aws/apigateway/CASE",
@@ -186,15 +253,15 @@ def api(logs=True, qualifier=""):
     return state
 
 
-def call(*lines, destination="orders", function=FUNCTION):
+def call(*lines, destination="orders", function=FUNCTION, get="iam", post="iam"):
     """Two routes to one function, one of them with a limit of its own."""
     return "\n".join(
         (
             'name = "CASE"',
             f'integrations = {{ {destination} = {{ lambda = {{ arn = "{function}" }} }} }}',
             "routes = {",
-            f'"GET /orders" = {{ integration = "{destination}", authorization = "iam", throttling = {{ rate_limit = 5, burst_limit = 10 }} }}',
-            f'"POST /orders" = {{ integration = "{destination}", authorization = "iam" }}',
+            f'"GET /orders" = {{ integration = "{destination}", authorization = "{get}", throttling = {{ rate_limit = 5, burst_limit = 10 }} }}',
+            f'"POST /orders" = {{ integration = "{destination}", authorization = "{post}" }}',
             "}",
             *lines,
         )
@@ -220,4 +287,28 @@ CASES = {
         call("access_logs = { enabled = false }"), api(), {LOGS_SWITCH: "update", LOG_GROUP: "delete", STAGE: "replace"}
     ),
     "logs_turned_on": case(call(), api(logs=False), {LOGS_SWITCH: "update", LOG_GROUP: "create", STAGE: "replace"}),
+    # https://github.com/hashicorp/terraform-provider-aws/issues/38558
+    "authorizers_unchanged": case(
+        call(f"authorizers = {{ {LOGIN}, {COMPANY} }}", get="login", post="company"), api(get="login", post="company")
+    ),
+    # AWS refuses to delete an authorizer that a route still asks, so the route must go before it.
+    "authorizer_left_by_its_route": case(
+        call(get="iam"),
+        api(get="login"),
+        {
+            'aws_apigatewayv2_authorizer.this["login"]': "delete",
+            'aws_apigatewayv2_route.this["GET /orders"]': "replace",
+            'terraform_data.route_authorization["GET /orders"]': "update",
+        },
+    ),
+    "authorizer_changes_kind": case(
+        call(f'authorizers = {{ login = {{ lambda = {{ arn = "{AUTHORIZER_FUNCTION}" }} }} }}', get="login"),
+        api(get="login"),
+        {
+            'aws_apigatewayv2_authorizer.this["login"]': "update",
+            'aws_lambda_permission.authorizer["login"]': "create",
+            'aws_apigatewayv2_route.this["GET /orders"]': "replace",
+            'terraform_data.route_authorization["GET /orders"]': "update",
+        },
+    ),
 }

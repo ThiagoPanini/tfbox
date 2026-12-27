@@ -14,7 +14,7 @@ output "arn" {
 }
 
 output "execution_arn" {
-  description = "Base of the ARNs of the policies that let someone invoke the API, such as `<execution_arn>/*/GET/orders` for one route. It is also the base of the `source_arn` of the permission that the owner of a function of another account writes: `<execution_arn>/*/*`."
+  description = "Base of the ARNs of the policies that let someone invoke the API, such as `<execution_arn>/*/GET/orders` for one route. It is also the base of the `source_arn` of the permission that the owner of a function of another account writes: `<execution_arn>/*/*` for the function of an integration, and `<execution_arn>/authorizers/<authorizer ID>` for the one of an authorizer."
   value       = module.api.execution_arn
 }
 
@@ -31,6 +31,11 @@ output "host" {
 output "stage_name" {
   description = "Name of the stage, which a mapping of a domain written outside of the module asks for."
   value       = module.api.stage_name
+}
+
+output "authorizer_ids" {
+  description = "ID of each authorizer of `authorizers`, by name, for routes written outside of the module. Stop asking one in them before it leaves `authorizers`: AWS refuses to delete an authorizer that a route still asks."
+  value       = module.api.authorizer_ids
 }
 
 output "log_group_name" {

@@ -1,5 +1,5 @@
-# Every option of the module. Further down are the routes, integrations, authorizers and domain
-# written outside of it, on the APIs that it creates.
+# Every option of the module. Further down are the routes, integrations and domain written outside
+# of it, on the APIs that it creates.
 module "api" {
   source = "../../"
 
@@ -20,11 +20,35 @@ module "api" {
     reports = { lambda = { arn = aws_lambda_function.this["reports"].arn, permission = false } }
   }
 
+  # The token of a login, which the API checks by itself, and a function of your own.
+  authorizers = {
+    # Any public issuer of OpenID Connect serves to show it.
+    login = { jwt = { issuer = "https://token.actions.githubusercontent.com", audience = ["${var.name_prefix}complete"] } }
+
+    # Its yes or no is kept for a minute, only for the route that asked.
+    company = {
+      lambda = { arn = aws_lambda_function.this["authorizer"].arn, cache_ttl_in_seconds = 60, timeout = 10 }
+    }
+
+    # The older format, with an IAM policy for an answer, and asked about every request.
+    partners = {
+      lambda = {
+        arn                    = aws_lambda_function.this["authorizer"].arn
+        identity_sources       = ["$request.header.x-api-key"]
+        payload_format_version = "1.0"
+        simple_responses       = false
+      }
+    }
+  }
+
   routes = {
     "GET /health"      = { integration = "orders", authorization = "public" }
     "GET /orders"      = { integration = "orders", authorization = "iam", throttling = { rate_limit = 5, burst_limit = 10 } }
     "GET /orders/{id}" = { integration = "live", authorization = "iam" }
     "GET /reports"     = { integration = "reports", authorization = "iam" }
+    "GET /account"     = { integration = "orders", authorization = "login", scopes = ["orders/read"] }
+    "GET /company"     = { integration = "orders", authorization = "company" }
+    "GET /partners"    = { integration = "orders", authorization = "partners" }
     "$default"         = { integration = "orders", authorization = "iam" }
   }
 
@@ -82,7 +106,15 @@ data "archive_file" "functions" {
 
       # Refuses every request, so the routes that ask it open nothing.
       def authorize(event, context):
-          return {"isAuthorized": False}
+          if event["version"] == "2.0":
+              return {"isAuthorized": False}
+          return {
+              "principalId": "nobody",
+              "policyDocument": {
+                  "Version": "2012-10-17",
+                  "Statement": [{"Effect": "Deny", "Action": "execute-api:Invoke", "Resource": event["methodArn"]}],
+              },
+          }
     EOT
   }
 }
@@ -141,48 +173,13 @@ resource "aws_lambda_permission" "reports" {
   source_arn    = "${module.api.execution_arn}/*/*"
 }
 
-# Two authorizers: of the token of a login, and a function of your own.
-resource "aws_apigatewayv2_authorizer" "jwt" {
-  api_id           = module.api.id
-  name             = "${var.name_prefix}complete-jwt"
-  authorizer_type  = "JWT"
-  identity_sources = ["$request.header.Authorization"]
-
-  # Any public issuer of OpenID Connect serves to show it.
-  jwt_configuration {
-    issuer   = "https://token.actions.githubusercontent.com"
-    audience = ["${var.name_prefix}complete"]
-  }
-}
-
-resource "aws_apigatewayv2_authorizer" "function" {
-  api_id           = module.api.id
-  name             = "${var.name_prefix}complete-function"
-  authorizer_type  = "REQUEST"
-  authorizer_uri   = aws_lambda_function.this["authorizer"].invoke_arn
-  identity_sources = ["$request.header.Authorization"]
-
-  authorizer_payload_format_version = "2.0"
-  enable_simple_responses           = true
-  # Asks the function about every request.
-  authorizer_result_ttl_in_seconds = 0
-}
-
-resource "aws_lambda_permission" "authorizer" {
-  statement_id  = "${var.name_prefix}complete-authorizer"
-  action        = "lambda:InvokeFunction"
-  function_name = aws_lambda_function.this["authorizer"].function_name
-  principal     = "apigateway.amazonaws.com"
-  source_arn    = "${module.api.execution_arn}/authorizers/${aws_apigatewayv2_authorizer.function.id}"
-}
-
 # A service behind a load balancer and a service of Cloud Map, reached through a VPC link.
 resource "aws_apigatewayv2_route" "load_balancer" {
   api_id             = module.api.id
   route_key          = "ANY /app/{proxy+}"
   target             = "integrations/${aws_apigatewayv2_integration.load_balancer.id}"
   authorization_type = "JWT"
-  authorizer_id      = aws_apigatewayv2_authorizer.jwt.id
+  authorizer_id      = module.api.authorizer_ids["login"]
 }
 
 resource "aws_apigatewayv2_integration" "load_balancer" {
@@ -208,7 +205,7 @@ resource "aws_apigatewayv2_route" "service" {
   route_key          = "ANY /portal/{proxy+}"
   target             = "integrations/${aws_apigatewayv2_integration.service.id}"
   authorization_type = "CUSTOM"
-  authorizer_id      = aws_apigatewayv2_authorizer.function.id
+  authorizer_id      = module.api.authorizer_ids["company"]
 }
 
 resource "aws_apigatewayv2_integration" "service" {
