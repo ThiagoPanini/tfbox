@@ -147,7 +147,7 @@ run "rejects_an_ipv6_range" {
   command = plan
 
   variables {
-    cidr_block = "2001:db8::/20"
+    cidr_block = "2001::/20"
   }
 
   expect_failures = [var.cidr_block]
