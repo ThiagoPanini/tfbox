@@ -588,6 +588,16 @@ Resources:
             Effect: Allow
             Action: apigateway:AddCertificateToDomain
             Resource: !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnames
+          # The tags of a creation, which AWS checks apart, on the collection. It is a
+          # permission and not a request: nothing is created with it alone, the POST of
+          # the creation is what confines it, and no resource that exists is under it.
+          - Sid: TagApiGatewayOnCreation
+            Effect: Allow
+            Action: apigateway:TagResource
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/apis/*/stages
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/vpclinks
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnames
           # What is inside an API, such as a route, is under its ARN. The API mappings
           # of a domain name are under the one of the domain.
           - Sid: ChangeTestApis
@@ -627,21 +637,13 @@ Resources:
                 aws:RequestTag/Name: tfbox-test-*
               ForAnyValue:StringEquals:
                 aws:TagKeys: Name
-          # ACM does not tell the tag of an import from one added later: a certificate
-          # that has a name already is refused. One that ACM issued never gets a tag.
+          # AWS checks the tags of an import apart, on an asterisk in the place of the id
+          # of the certificate. To IAM, ${*} is that asterisk and not a wildcard, so this
+          # gives no tag to a certificate that exists.
           - Sid: TagCertificatesOnImport
             Effect: Allow
             Action: acm:AddTagsToCertificate
-            Resource: !Sub arn:${AWS::Partition}:acm:ca-central-1:${AWS::AccountId}:certificate/*
-            Condition:
-              StringLike:
-                aws:RequestTag/Name: tfbox-test-*
-              ForAnyValue:StringEquals:
-                aws:TagKeys: Name
-              StringEqualsIfExists:
-                acm:CertificateKeyPairOrigin: CUSTOMER_PROVIDED
-              "Null":
-                aws:ResourceTag/Name: "true"
+            Resource: !Sub arn:${AWS::Partition}:acm:ca-central-1:${AWS::AccountId}:certificate/${!*}
           - Sid: ChangeTestCertificates
             Effect: Allow
             Action:
