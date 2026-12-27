@@ -234,6 +234,128 @@ run "tags_every_resource" {
   }
 }
 
+run "runs_outside_any_network_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(aws_lambda_function.this.vpc_config) == 0 && output.security_group_id == null
+    error_message = "A function must join no network and get no security group unless asked."
+  }
+}
+
+run "joins_a_network_with_security_groups_that_exist" {
+  command = plan
+
+  variables {
+    vpc = {
+      subnet_ids         = ["subnet-a", "subnet-b"]
+      security_group_ids = ["sg-shared"]
+    }
+  }
+
+  assert {
+    condition = (
+      toset(aws_lambda_function.this.vpc_config[0].subnet_ids) == toset(["subnet-a", "subnet-b"]) &&
+      toset(aws_lambda_function.this.vpc_config[0].security_group_ids) == toset(["sg-shared"]) &&
+      output.security_group_id == null
+    )
+    error_message = "The function must be in the given subnets with the given security groups, and the module must create none."
+  }
+}
+
+# Not in the real apply, because of time: AWS keeps the network interfaces of a function, and with them
+# its security group, for up to 35 minutes, and the cleanup of the tests only retries for 8.
+run "creates_a_security_group_of_its_own_with_only_the_given_egress_rules" {
+  command = plan
+
+  variables {
+    tags = { team = "orders" }
+    vpc = {
+      subnet_ids = ["subnet-a"]
+      security_group = {
+        vpc_id = "vpc-main"
+        egress_rules = {
+          database = { ip_protocol = "tcp", from_port = 5432, to_port = 5432, referenced_security_group_id = "sg-database", description = "To the database" }
+          internal = { ip_protocol = "tcp", from_port = 443, to_port = 443, cidr_ipv4 = "10.0.0.0/16" }
+          ipv6     = { ip_protocol = "-1", cidr_ipv6 = "fd00:1234::/32" }
+          s3       = { ip_protocol = "tcp", from_port = 443, to_port = 443, prefix_list_id = "pl-s3" }
+        }
+      }
+    }
+  }
+
+  override_resource {
+    target          = aws_security_group.this[0]
+    override_during = plan
+    values = {
+      id = "sg-own"
+    }
+  }
+
+  assert {
+    condition = (
+      aws_security_group.this[0].name == "orders" &&
+      aws_security_group.this[0].description == "Lambda function of the same name" &&
+      aws_security_group.this[0].vpc_id == "vpc-main" &&
+      aws_security_group.this[0].tags == tomap({ team = "orders" })
+    )
+    error_message = "The group must have the name and the tags of the function, a fixed description and the given VPC."
+  }
+
+  assert {
+    condition = (
+      length(aws_vpc_security_group_egress_rule.this) == 4 &&
+      alltrue([for rule in aws_vpc_security_group_egress_rule.this : rule.security_group_id == "sg-own"]) &&
+      aws_vpc_security_group_egress_rule.this["database"].referenced_security_group_id == "sg-database" &&
+      aws_vpc_security_group_egress_rule.this["database"].description == "To the database" &&
+      aws_vpc_security_group_egress_rule.this["database"].ip_protocol == "tcp" &&
+      aws_vpc_security_group_egress_rule.this["database"].from_port == 5432 &&
+      aws_vpc_security_group_egress_rule.this["database"].to_port == 5432 &&
+      aws_vpc_security_group_egress_rule.this["internal"].cidr_ipv4 == "10.0.0.0/16" &&
+      aws_vpc_security_group_egress_rule.this["ipv6"].cidr_ipv6 == "fd00:1234::/32" &&
+      aws_vpc_security_group_egress_rule.this["s3"].prefix_list_id == "pl-s3"
+    )
+    error_message = "The group must have the given egress rules."
+  }
+
+  assert {
+    condition = (
+      toset(aws_lambda_function.this.vpc_config[0].security_group_ids) == toset(["sg-own"]) &&
+      output.security_group_id == "sg-own"
+    )
+    error_message = "The function must use the group, and the output must give it, for whoever it reaches to let it in."
+  }
+}
+
+# The same reason as the run above for being out of the real apply.
+run "uses_its_own_security_group_along_with_the_ones_that_exist" {
+  command = plan
+
+  variables {
+    vpc = {
+      subnet_ids         = ["subnet-a"]
+      security_group_ids = ["sg-shared"]
+      security_group     = { vpc_id = "vpc-main", egress_rules = {} }
+    }
+  }
+
+  override_resource {
+    target          = aws_security_group.this[0]
+    override_during = plan
+    values = {
+      id = "sg-own"
+    }
+  }
+
+  assert {
+    condition = (
+      toset(aws_lambda_function.this.vpc_config[0].security_group_ids) == toset(["sg-shared", "sg-own"]) &&
+      length(aws_vpc_security_group_egress_rule.this) == 0
+    )
+    error_message = "The function must use both, and a group with no egress rules lets nothing out."
+  }
+}
+
 run "accepts_a_name_of_64_characters_when_there_is_no_schedule" {
   command = plan
 
@@ -256,6 +378,14 @@ run "every_name_fits_the_prefix_of_the_real_apply" {
 
   variables {
     name_prefix = "tfbox-test-12345-1-lambda-function-"
+  }
+
+  # The simulated provider lists no zone, and the example puts the function in the first two.
+  override_data {
+    target = data.aws_availability_zones.available
+    values = {
+      names = ["ca-central-1a", "ca-central-1b"]
+    }
   }
 
   assert {
@@ -383,4 +513,50 @@ run "rejects_a_schedule_that_is_neither_cron_nor_rate" {
   }
 
   expect_failures = [var.schedule]
+}
+
+run "rejects_a_network_without_subnets" {
+  command = plan
+
+  variables {
+    vpc = { subnet_ids = [], security_group_ids = ["sg-shared"] }
+  }
+
+  expect_failures = [var.vpc]
+}
+
+run "rejects_a_network_without_security_groups" {
+  command = plan
+
+  variables {
+    vpc = { subnet_ids = ["subnet-a"] }
+  }
+
+  expect_failures = [var.vpc]
+}
+
+run "rejects_an_egress_rule_without_destination" {
+  command = plan
+
+  variables {
+    vpc = {
+      subnet_ids     = ["subnet-a"]
+      security_group = { vpc_id = "vpc-main", egress_rules = { all = { ip_protocol = "-1" } } }
+    }
+  }
+
+  expect_failures = [var.vpc]
+}
+
+run "rejects_an_egress_rule_with_two_destinations" {
+  command = plan
+
+  variables {
+    vpc = {
+      subnet_ids     = ["subnet-a"]
+      security_group = { vpc_id = "vpc-main", egress_rules = { all = { ip_protocol = "-1", cidr_ipv4 = "10.0.0.0/16", prefix_list_id = "pl-s3" } } }
+    }
+  }
+
+  expect_failures = [var.vpc]
 }
