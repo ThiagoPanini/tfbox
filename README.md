@@ -11,6 +11,7 @@ Terraform modules for AWS, secure by default and versioned one by one. Every ver
 | Module | What it creates |
 | --- | --- |
 | [`acm-certificate`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95acm%E2%80%92certificate) | Public ACM certificate, already issued when its ARN comes out, with the Route 53 records that prove its domains |
+| [`api-gateway`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95api%E2%80%92gateway) | HTTP API of API Gateway with routes to Lambda functions, private services, public URLs and AWS actions, with a request limit, access logs and, optionally, authorizers, CORS and a custom domain |
 | [`dynamodb-table`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95dynamodb%E2%80%92table) | DynamoDB table protected against deletion and with continuous backup and, optionally, global indexes, a stream, TTL, a consumption limit, a KMS key, an access policy and the diagnosis of its throttling |
 | [`ecs-cluster`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95ecs%E2%80%92cluster) | ECS cluster, with its capacity providers and default capacity provider strategy |
 | [`ecs-service`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95ecs%E2%80%92service) | ECS service on Fargate from an image or from the directory of the code, with its log group and, optionally, a security group, autoscaling and traffic from a load balancer |
