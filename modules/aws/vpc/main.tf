@@ -33,6 +33,10 @@
  * A NAT gateway and each paid endpoint are charged by the hour and by the GB
  * (https://aws.amazon.com/vpc/pricing/ and https://aws.amazon.com/privatelink/pricing/).
  *
+ * `flow_log = {}` records the connections of the VPC in a log group that the module creates,
+ * for 30 days, and `flow_log.s3` sends them to a bucket instead, for half the price. It is off
+ * by default and charged by the GB.
+ *
  * The range of the VPC is divided into four layers of eight zones, and the fourth is free.
  * The place of a subnet comes from its layer and from the letter of its zone, so adding,
  * removing or reordering zones never changes the subnets of the others. In `10.0.0.0/16`,

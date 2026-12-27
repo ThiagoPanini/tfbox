@@ -1,5 +1,5 @@
 variable "name" {
-  description = "Name of the VPC, in its `Name` tag. The name of everything the module creates starts with it. Changing it renames them in place, except the security group of the interface endpoints, which is replaced."
+  description = "Name of the VPC, in its `Name` tag. The name of everything the module creates starts with it. With the flow log in CloudWatch, up to 55 characters. Changing it renames them in place, except the security group of the interface endpoints, which is replaced, and the log group and the role of the flow log, which are created again: the old log group is deleted with its records."
   type        = string
   nullable    = false
 
@@ -151,6 +151,83 @@ variable "interface_endpoints" {
       )
     ])
     error_message = "interface_endpoints[*].availability_zones must have at least one zone, and only zones of availability_zones."
+  }
+}
+
+variable "flow_log" {
+  description = <<-EOT
+    Flow log of the VPC, which records the connections of everything in it, or null for none, the default. `{}` records every connection in a log group that the module creates, `/aws/vpc/<name>`, for 30 days, with the role that writes in it. CloudWatch charges for each GB, US$ 0.55 in `ca-central-1`, and a bucket takes it for half of that (https://aws.amazon.com/cloudwatch/pricing/, December 2026). Changing almost any attribute creates the flow log again, without losing what is already recorded. Turning it off, moving it to a bucket or changing `name` deletes the log group of the module, with its records.
+
+    - `traffic_type`: Connections to record: `ALL`, the default, `ACCEPT` or `REJECT`, for only what a security group or a network ACL refused.
+    - `retention_in_days`: Days that the log group keeps the records, 30 by default, or 0 to keep them forever. Only for CloudWatch.
+    - `kms_key_arn`: ARN of a KMS key that encrypts the log group, whose key policy must let CloudWatch Logs use it. Only for CloudWatch.
+    - `permissions_boundary_arn`: ARN of the permissions boundary of the role. Only for CloudWatch.
+    - `s3`: Bucket that takes the records instead of CloudWatch. The module creates no role and no policy: the policy of the bucket must already let `delivery.logs.amazonaws.com` write in it. Without that, AWS writes a policy of its own in place of the one of the bucket. The `s3-bucket` module writes it with `log_delivery = { sources = ["vpc_flow_logs"] }`, and its `ready.arn`, given as `bucket_arn`, waits for it. With a bucket of another kind, write its ARN with the name taken from the `bucket` of its `aws_s3_bucket_policy`, so the flow log waits for the policy. A `depends_on` on this module would also do, but it leaves the zone warning for the apply. The bucket decides how long the records stay.
+    - `s3.bucket_arn`: ARN of the bucket.
+    - `s3.prefix`: Folder of the bucket where the records go, such as `network`. The root by default.
+  EOT
+  type = object({
+    traffic_type = optional(string, "ALL")
+    # Without a default, to tell who asks for a time from who does not, and refuse it along with s3.
+    retention_in_days        = optional(number)
+    kms_key_arn              = optional(string)
+    permissions_boundary_arn = optional(string)
+    s3 = optional(object({
+      bucket_arn = string
+      prefix     = optional(string)
+    }))
+  })
+  default = null
+
+  validation {
+    condition     = var.flow_log == null ? true : contains(["ALL", "ACCEPT", "REJECT"], var.flow_log.traffic_type)
+    error_message = "flow_log.traffic_type must be ALL, ACCEPT or REJECT."
+  }
+
+  validation {
+    condition = var.flow_log == null ? true : var.flow_log.retention_in_days == null ? true : contains(
+      [0, 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653],
+      var.flow_log.retention_in_days
+    )
+    error_message = "flow_log.retention_in_days must be 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653, or 0 to keep the log forever."
+  }
+
+  validation {
+    condition = var.flow_log == null ? true : var.flow_log.kms_key_arn == null ? true : (
+      can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/.+$", var.flow_log.kms_key_arn))
+    )
+    error_message = "flow_log.kms_key_arn must be the ARN of a KMS key, and not of an alias, such as arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555."
+  }
+
+  validation {
+    condition = var.flow_log == null ? true : var.flow_log.permissions_boundary_arn == null ? true : (
+      can(regex("^arn:[a-z-]+:iam::(aws|[0-9]{12}):policy/.+$", var.flow_log.permissions_boundary_arn))
+    )
+    error_message = "flow_log.permissions_boundary_arn must be the ARN of an IAM policy, such as arn:aws:iam::123456789012:policy/boundary."
+  }
+
+  validation {
+    condition = var.flow_log == null ? true : var.flow_log.s3 == null ? true : (
+      can(regex("^arn:aws[a-z-]*:s3:::[^/]+$", var.flow_log.s3.bucket_arn))
+    )
+    error_message = "flow_log.s3.bucket_arn must be the ARN of a bucket, such as arn:aws:s3:::logs, with nothing after its name. A folder goes in flow_log.s3.prefix."
+  }
+
+  validation {
+    condition     = var.flow_log == null ? true : var.flow_log.s3 == null ? true : try(!can(regex("^/|/$|(^|/)AWSLogs(/|$)", var.flow_log.s3.prefix)), true)
+    error_message = "flow_log.s3.prefix must not start or end with a slash, nor have a folder named AWSLogs, which AWS reserves."
+  }
+
+  validation {
+    condition = var.flow_log == null ? true : var.flow_log.s3 == null ? true : (
+      var.flow_log.retention_in_days == null && var.flow_log.kms_key_arn == null && var.flow_log.permissions_boundary_arn == null
+    )
+    error_message = "flow_log.retention_in_days, flow_log.kms_key_arn and flow_log.permissions_boundary_arn are only for CloudWatch, and cannot be set with flow_log.s3."
+  }
+
+  validation {
+    condition     = var.flow_log == null ? true : var.flow_log.s3 != null || length(var.name) <= 55
+    error_message = "name must have at most 55 characters with flow_log in CloudWatch, because the role that writes the log is named <name>-flow-log."
   }
 }
 

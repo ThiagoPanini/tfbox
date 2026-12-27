@@ -91,3 +91,13 @@ output "endpoint_security_group_id" {
   description = "ID of the security group of the interface endpoints, or null when there is none."
   value       = one(aws_security_group.endpoints[*].id)
 }
+
+output "log_group_name" {
+  description = "Name of the log group of the flow log, for queries and alarms, or null when the flow log is off or goes to a bucket."
+  value       = one(aws_cloudwatch_log_group.flow_log[*].name)
+}
+
+output "log_group_arn" {
+  description = "ARN of the log group of the flow log, or null when the flow log is off or goes to a bucket."
+  value       = one(aws_cloudwatch_log_group.flow_log[*].arn)
+}

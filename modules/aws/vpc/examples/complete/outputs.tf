@@ -78,6 +78,16 @@ output "endpoint_security_group_id" {
   value       = module.vpc.endpoint_security_group_id
 }
 
+output "log_group_name" {
+  description = "Name of the log group of the flow log."
+  value       = module.vpc.log_group_name
+}
+
+output "log_group_arn" {
+  description = "ARN of the log group of the flow log."
+  value       = module.vpc.log_group_arn
+}
+
 output "written_ranges_vpc_id" {
   description = "ID of the VPC with written ranges."
   value       = module.written_ranges.vpc_id

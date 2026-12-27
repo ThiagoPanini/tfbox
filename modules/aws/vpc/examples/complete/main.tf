@@ -21,6 +21,11 @@ module "vpc" {
     }
   }
 
+  # Every connection, in CloudWatch, with a log group and a role that the module creates.
+  flow_log = {
+    permissions_boundary_arn = var.permissions_boundary_arn
+  }
+
   tags = {
     example = "complete"
   }
@@ -44,6 +49,17 @@ module "written_ranges" {
   nat_gateways = { (local.zones[0]) = { elastic_ip = { allocation_id = aws_eip.nat.allocation_id } } }
 
   gateway_endpoints = {}
+
+  # Only what was refused, in a folder of a bucket, at half the price. The name of the bucket comes from
+  # its policy, so the flow log waits for it: without one that lets the delivery in, AWS writes its own, in
+  # place of whatever is there. A depends_on on this block would also hold back the zones that the module reads.
+  flow_log = {
+    traffic_type = "REJECT"
+    s3 = {
+      bucket_arn = "arn:${data.aws_partition.current.partition}:s3:::${aws_s3_bucket_policy.flow_log.bucket}"
+      prefix     = "network"
+    }
+  }
 }
 
 # Two zones that the account has without asking, leaving out the ones that the VPC links of API Gateway
@@ -71,91 +87,6 @@ resource "aws_eip" "nat" {
   tags = {
     Name = "${var.name_prefix}written-nat"
   }
-}
-
-# The module records no connection, so the flow log of each VPC is written here, apart from it. The first
-# one goes to CloudWatch, with everything.
-resource "aws_flow_log" "cloudwatch" {
-  vpc_id               = module.vpc.vpc_id
-  traffic_type         = "ALL"
-  log_destination_type = "cloud-watch-logs"
-  log_destination      = aws_cloudwatch_log_group.flow_log.arn
-  iam_role_arn         = aws_iam_role.flow_log.arn
-
-  tags = {
-    Name = "${var.name_prefix}complete"
-  }
-
-  # AWS accepts a flow log whose role cannot write, and only says so in its status.
-  depends_on = [aws_iam_role_policy.flow_log]
-}
-
-resource "aws_cloudwatch_log_group" "flow_log" {
-  name              = "/aws/vpc/${var.name_prefix}complete"
-  retention_in_days = 30
-}
-
-resource "aws_iam_role" "flow_log" {
-  name                 = "${var.name_prefix}complete-flow-log"
-  assume_role_policy   = data.aws_iam_policy_document.flow_log_trust.json
-  permissions_boundary = var.permissions_boundary_arn
-}
-
-resource "aws_iam_role_policy" "flow_log" {
-  name   = "${var.name_prefix}complete-flow-log"
-  role   = aws_iam_role.flow_log.id
-  policy = data.aws_iam_policy_document.flow_log.json
-}
-
-data "aws_iam_policy_document" "flow_log_trust" {
-  statement {
-    actions = ["sts:AssumeRole"]
-
-    principals {
-      type        = "Service"
-      identifiers = ["vpc-flow-logs.amazonaws.com"]
-    }
-
-    condition {
-      test     = "StringEquals"
-      variable = "aws:SourceAccount"
-      values   = [data.aws_caller_identity.current.account_id]
-    }
-
-    condition {
-      test     = "ArnLike"
-      variable = "aws:SourceArn"
-      values   = ["arn:${data.aws_partition.current.partition}:ec2:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:vpc-flow-log/*"]
-    }
-  }
-}
-
-# Without logs:CreateLogGroup: a flow log that outlives its log group would create one that never expires.
-data "aws_iam_policy_document" "flow_log" {
-  statement {
-    actions   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-    resources = ["${aws_cloudwatch_log_group.flow_log.arn}:*"]
-  }
-
-  statement {
-    actions   = ["logs:DescribeLogGroups", "logs:DescribeLogStreams"]
-    resources = ["*"]
-  }
-}
-
-# The second one goes to a bucket, with only what was refused.
-resource "aws_flow_log" "s3" {
-  vpc_id               = module.written_ranges.vpc_id
-  traffic_type         = "REJECT"
-  log_destination_type = "s3"
-  log_destination      = "${aws_s3_bucket.flow_log.arn}/network"
-
-  tags = {
-    Name = "${var.name_prefix}written"
-  }
-
-  # Without a policy that lets the delivery in, AWS writes one of its own, in place of whatever is there.
-  depends_on = [aws_s3_bucket_policy.flow_log]
 }
 
 resource "aws_s3_bucket" "flow_log" {
