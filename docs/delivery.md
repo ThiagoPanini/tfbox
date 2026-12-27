@@ -36,11 +36,11 @@ while git ls-remote --exit-code origin refs/heads/feature/harness >/dev/null; do
 
 git fetch --prune origin
 git worktree add --no-track -b harness-<n> ~/.cache/tfbox-worktrees/harness-<n> origin/main
-# no worktree, já com um commit
+# no worktree, já com um commit; os pushes seguintes são iguais
 git push -u origin HEAD:refs/heads/feature/harness
 ```
 
-- **Push recusado**: outra sessão chegou antes. Volte a esperar.
+- **Push recusado**: outra sessão chegou antes. Volte a esperar e, na sua vez, rode `git rebase origin/main` e o gate antes de tentar de novo.
 - **O papel vem antes da limpeza**: [reaplique-o](aws-test-role.md#aplicar-e-reaplicar) antes do push que leva a limpeza nova, porque ela lista os tipos novos em toda execução.
 - **O PR** sai com `gh pr create --head feature/harness` e segue o passo 4. No merge, leve a `main` para a branch da spec com `git merge origin/main`, e apague o worktree e a branch local.
 - **Uma permissão que falte depois** volta por aqui, num PR pequeno. Com o papel reaplicado, rode de novo o apply que falhou, sem esperar o merge: `gh run rerun <id> --failed`. Já um conserto na limpeza pode ir na branch da spec.
@@ -88,8 +88,8 @@ Um subagente que implementa recebe o número do ticket, o caminho do worktree e 
 - Acompanhe a CI de cada push com `mise run ci:watch`, que também serve antes de o PR existir. Ele espera a execução terminar, resume os jobs e o que cada exemplo criou e, se algum falhar, mostra o log dele: corrija na branch de trabalho.
 - Para fazer vários pushes seguidos, espere entre eles com `mise run ci:watch --checks`. Um push novo cancela os checks do anterior, mas nunca um apply: os de todas as specs entram numa fila, um por vez.
 - Confira o comentário do plano de release: ele lista cada módulo alterado e a versão que vai sair. Mudança só em testes ou exemplos não gera versão. Módulo ou versão inesperada se corrige nos commits, antes do merge.
-- Com todos os tickets entregues, rode `gh pr ready` e `gh pr merge --auto --squash`. O PR entra sozinho quando `gate` ficar verde.
-- **Se outra spec entrou antes**, o GitHub segura o merge até a branch ter tudo o que está na `main`: `gh pr view --json state,mergeStateStatus` mostra `BEHIND`. Rode `gh pr update-branch` e `git pull --ff-only`, e acompanhe a execução nova, que não aplica de novo o que já foi provado. Se mostrar `DIRTY`, há conflito: rode `git merge origin/main`, resolva, passe o gate e faça o push. Esse merge não vai para o changelog, porque não toca o módulo da spec.
+- Com todos os tickets entregues, rode `gh pr ready` e `gh pr merge --auto --squash`. O PR entra sozinho quando `gate` ficar verde. Ele só está entregue quando `gh pr view --json state` mostrar `MERGED`.
+- **`gate` verde e PR parado**: outra spec entrou antes, e o GitHub espera a branch ter tudo o que está na `main`. Rode `gh pr update-branch` e `git pull --ff-only`, e acompanhe a execução nova, que não aplica de novo o que já foi provado. Se o comando recusar por conflito, rode `git merge origin/main`, resolva, passe o gate e faça o push. Esse merge não vai para o changelog, porque não toca o módulo da spec.
 
 ## 5. Encerrar a spec
 
