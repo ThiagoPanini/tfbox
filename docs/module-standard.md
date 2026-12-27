@@ -143,3 +143,5 @@ mise exec -- env -u TF_CLI_CONFIG_FILE terraform -chdir=tests/providers provider
 ```
 
 O `tls` está na lista só para os exemplos, que geram com ele um certificado autoassinado na própria execução, sem domínio. Nenhum módulo o usa.
+
+O `random` existe para sortear valores efêmeros. Nenhum módulo usa os recursos dele, que guardam o valor no state.

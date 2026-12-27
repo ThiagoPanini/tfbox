@@ -393,8 +393,8 @@ sed '0,/== "orders"/s//== "invoices"/' "$copy/tests/unit.tftest.hcl" >"$copy/tes
 defect no-unit-test-ran unit 'no unit test ran'
 sed -i '/^run/,$d' "$copy/tests/unit.tftest.hcl"
 
-defect unavailable-provider unit 'hashicorp/random'
-sed -i 's/^  required_providers {$/&\n    random = {\n      source  = "hashicorp\/random"\n      version = ">= 3.0"\n    }/' "$copy/versions.tf"
+defect unavailable-provider unit 'hashicorp/null'
+sed -i 's/^  required_providers {$/&\n    null = {\n      source  = "hashicorp\/null"\n      version = ">= 3.0"\n    }/' "$copy/versions.tf"
 
 # --- plans ---
 
