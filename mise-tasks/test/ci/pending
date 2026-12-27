@@ -7,7 +7,7 @@ set -euo pipefail
 . tests/ci/lib.sh
 use_fakes
 
-export GITHUB_REPOSITORY=owner/repo GITHUB_REF_NAME=feature/improving-modules GITHUB_RUN_ID=51
+export GITHUB_REPOSITORY=owner/repo GITHUB_REF_NAME=feature/spec-1 GITHUB_RUN_ID=51
 export MODULES='["aws/alpha", "aws/beta"]'
 
 # The Docker of the runner, which ci:pending asks only for its version.
@@ -35,7 +35,7 @@ new_pending_case() {
 # Records on GitHub the proof of alpha, left by run 40, in which alpha was
 # applied and the account was cleaned. The arguments change that.
 prove_alpha() {
-  local branch=feature/improving-modules repository=1 expired=false cleanup=success module=success proof
+  local branch=feature/spec-1 repository=1 expired=false cleanup=success module=success proof
   local "$@"
   expect passes "pending=" ci/pending
   proof=$(sed -n 's/^pending=.*"aws\/alpha", "proof": "\([^"]*\)".*/\1/p' <<<"$output")
@@ -90,7 +90,11 @@ for changed in modules/aws/alpha/examples/basic/main.tf tests/providers/.terrafo
   expect_pending "$alpha, $beta"
 done
 
-new_pending_case "proof from another branch"
+new_pending_case "proof from another work branch"
+prove_alpha branch=feature/harness
+expect_pending "$beta"
+
+new_pending_case "proof from a branch that does not reach AWS"
 prove_alpha branch=renovate/terraform-1.x
 expect_pending "$alpha, $beta"
 
@@ -116,7 +120,7 @@ prove_alpha
 expect_pending "$beta"
 
 new_pending_case "proof of a longer name"
-echo '{"name": "apply-alpha", "expired": false, "workflow_run": {"id": 40, "repository_id": 1, "head_repository_id": 1, "head_branch": "feature/improving-modules"}}' >"$FAKE_GITHUB/artifacts"
+echo '{"name": "apply-alpha", "expired": false, "workflow_run": {"id": 40, "repository_id": 1, "head_repository_id": 1, "head_branch": "feature/spec-1"}}' >"$FAKE_GITHUB/artifacts"
 expect_pending "$alpha, $beta"
 
 new_pending_case "module whose gate failed"

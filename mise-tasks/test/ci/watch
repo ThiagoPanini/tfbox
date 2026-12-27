@@ -67,11 +67,11 @@ expect passes "checks over" ci/watch
 output=$(<"$FAKE_GITHUB/run-51")
 expect_absent running
 
-# And here twice, or the apply would still be running.
+# And here too: the apply that was waiting is only running by then.
 new_run "checks over while the apply waits for its turn" "success 1 check / aws/alpha" "queued 1 apply / pending"
 expect passes "checks over" ci/watch
 output=$(<"$FAKE_GITHUB/run-51")
-expect_absent running
+expect_absent queued
 
 new_run "check that failed" "failure 1 check / aws/alpha" "skipped 1 check / harness" "running 1 apply / pending"
 expect fails "did not succeed: check / aws/alpha" ci/watch

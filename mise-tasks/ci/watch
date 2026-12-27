@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # MISE description="Wait for the CI run of a pushed commit and sum up its jobs"
 # USAGE arg "[commit]" help="Commit that was pushed; none means HEAD"
-# USAGE flag "--checks" help="Wait only until a new push no longer cancels anything: the checks are over and the apply has begun"
+# USAGE flag "--checks" help="Wait only until a new push no longer cancels anything: the checks are over"
 # USAGE flag "--timeout <seconds>" help="How long to wait for GitHub to create the run; none means 60"
 # USAGE flag "--interval <seconds>" help="How long to wait before looking at the checks again; none means 5"
 """Works before the PR exists, when `gh pr checks` has nothing to show.
@@ -64,15 +64,13 @@ def view(run, fields):
 
 
 def wait_for_checks(run, interval):
-    """And for the apply to begin: until then, it waits for the one of another run, and a
-    new push takes its place. The checks all start at the same time, once it is known what
-    the branch changed."""
+    """The apply is not waited for: a new push goes behind it in the line. The checks all
+    start at the same time, once it is known what the branch changed."""
     while True:
         summary = view(run, "conclusion,jobs,url")
         checks = [job for job in summary["jobs"] if job["name"].startswith("check / ")]
         over = checks and all(job["status"] == "completed" for job in checks)
-        begun = any(job["name"].startswith("apply") and job["status"] in ("in_progress", "completed") for job in summary["jobs"])
-        if summary["conclusion"] or over and begun:
+        if summary["conclusion"] or over:
             return summary["url"], checks
         time.sleep(interval)
 

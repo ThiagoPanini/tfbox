@@ -77,6 +77,26 @@ else
   status=1
 fi
 
+# By default, a run that starts to wait cancels the one that was waiting, and that may be
+# of another branch.
+queue=$(sed -n '/^  apply:/,/^  gate:/s/^      queue: //p' .github/workflows/ci.yml)
+if [[ $queue == max ]] && grep -qx "  queue: max" .github/workflows/apply.yml; then
+  echo "ok   ci.yml and apply.yml: whatever reaches AWS waits in line, and cancels nothing"
+else
+  echo "FAIL ci.yml and apply.yml: the concurrency group of the real apply must have queue: max in both" >&2
+  status=1
+fi
+
+# The same branches, in the three places that say which ones reach AWS.
+if grep -qF "startsWith(github.ref, 'refs/heads/feature/')" .github/workflows/ci.yml &&
+  grep -qF 'startswith("feature/")' mise-tasks/ci/pending &&
+  grep -qF '{ "type": "branch", "name": "feature/*" }' infra/github/settings.json; then
+  echo "ok   ci.yml, ci/pending and the settings agree on the branches that reach AWS"
+else
+  echo "FAIL ci.yml, ci/pending and infra/github/settings.json must agree on the branches that reach AWS" >&2
+  status=1
+fi
+
 prefix=$(sed -n 's/^  "branchPrefix": "\(.*\)",$/\1/p' renovate.json)
 if [[ -n $prefix ]] && grep -qxF "      - \"$prefix**\"" .github/workflows/ci.yml; then
   echo "ok   ci.yml: runs on the branches of Renovate"

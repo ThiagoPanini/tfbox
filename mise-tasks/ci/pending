@@ -10,9 +10,9 @@ A module whose gate failed in this run is in neither.
 
 The proof is an artifact, left by the job that applied the module. Its name
 carries everything that takes part in the apply, so that a change in any of it
-asks for a new one. It is accepted if it comes from this branch of this
-repository and from a run that also cleaned the account: otherwise, a push that
-applies nothing would hide what that run left there.
+asks for a new one. It is accepted if it comes from a work branch of this
+repository, the only ones that reach AWS, and from a run that also cleaned the
+account: otherwise, a push that applies nothing would hide what that run left there.
 """
 
 import hashlib
@@ -74,7 +74,7 @@ def proven(module, proof):
         run = artifact["workflow_run"]
         if (
             not artifact["expired"]
-            and run["head_branch"] == os.environ["GITHUB_REF_NAME"]
+            and run["head_branch"].startswith("feature/")
             and run["head_repository_id"] == run["repository_id"]
         ):
             jobs = conclusions(run["id"])

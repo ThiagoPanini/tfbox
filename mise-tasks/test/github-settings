@@ -55,7 +55,7 @@ BEFORE = {
             "wait_timer": 0,
             "reviewers": [],
             "deployment_branch_policy": {"protected_branches": False, "custom_branch_policies": True},
-            "branch_policies": [{"id": 1, "name": "feature/improving-modules", "type": "branch"}],
+            "branch_policies": [{"id": 1, "name": "feature/*", "type": "branch"}],
         }
     },
     "rulesets": [],
@@ -136,6 +136,10 @@ check(
 check(
     "main requires the gate job of GitHub Actions, and only it",
     rules["main"]["required_status_checks"]["required_status_checks"] == [{"context": "gate", "integration_id": 15368}],
+)
+check(
+    "main only takes a branch that was checked on top of it",
+    rules["main"]["required_status_checks"]["strict_required_status_checks_policy"] is True,
 )
 check("main can be neither force-pushed nor deleted", {"non_fast_forward", "deletion"} <= rules["main"].keys())
 check("the ruleset of main covers the default branch", rulesets["main"]["conditions"]["ref_name"]["include"] == ["~DEFAULT_BRANCH"])
@@ -232,16 +236,16 @@ drift(
 )
 drift(
     "another branch reaches aws-test",
-    'branch feature/**: {"id": 9, "name": "feature/**", "type": "branch"} -> (unset)',
+    'branch renovate/*: {"id": 9, "name": "renovate/*", "type": "branch"} -> (unset)',
     lambda state: state["environments"]["aws-test"]["branch_policies"].append(
-        {"id": 9, "name": "feature/**", "type": "branch"}
+        {"id": 9, "name": "renovate/*", "type": "branch"}
     ),
 )
 drift(
-    "a tag named after the branch reaches aws-test",
-    "tag feature/improving-modules: ",
+    "a tag named after the branches reaches aws-test",
+    "tag feature/*: ",
     lambda state: state["environments"]["aws-test"]["branch_policies"].append(
-        {"id": 9, "name": "feature/improving-modules", "type": "tag"}
+        {"id": 9, "name": "feature/*", "type": "tag"}
     ),
 )
 drift(
