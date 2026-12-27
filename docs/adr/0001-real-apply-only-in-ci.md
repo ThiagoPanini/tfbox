@@ -30,11 +30,20 @@ O `ecs-service` precisa de mais por causa da limpeza: o exemplo dele tem um list
 
 O estágio vai da escolha dos módulos, o job `pending`, ao fim da limpeza. `mise run ci:watch` mostra o tempo dele e o limite que vale para os módulos aplicados.
 
+## Módulo que a CI não aplica
+
+O `acm-certificate` é publicado sem apply real, e é o único. A AWS só emite certificado para um domínio registrado, e o mantenedor decidiu, em 2026-12-26, não comprar um para os testes. É o motivo de custo do [padrão de módulo](../module-standard.md#testes), que aqui vale para o módulo inteiro, e não para uma opção.
+
+A lista dos módulos que a CI nunca aplica fica em `mise-tasks/ci/pending`, cada um com o motivo, e **só o mantenedor acrescenta outro**. O gate do módulo continua obrigatório, o log da execução diz que ele não foi aplicado e por quê, e, para o resto da CI, ele fica como um módulo já provado.
+
+A exceção reabre quando houver um domínio de teste.
+
 ## Consequências
 
 - Que o `terraform destroy` funciona não é provado: um módulo que a AWS cria e o Terraform não consegue destruir passa.
 - Se uma execução deixa sobras e a seguinte volta os módulos a um conteúdo já provado, nada é aplicado, e as sobras ficam na conta até o próximo apply ou a [limpeza à mão](../aws-test-role.md#limpar-sobras).
 - O que só a AWS recusa aparece depois do push. Na máquina, o retorno vem do gate, que dispensa credencial.
+- No `acm-certificate`, o que só a AWS recusa aparece no primeiro uso real.
 - Uma permissão que falte ao papel custa um login do mantenedor: o agente corrige o template e o reaplica ([`docs/aws-test-role.md`](../aws-test-role.md)).
 - Enquanto a sessão está aberta, o agente pode o que o usuário do mantenedor pode. O que limita isso é a regra do `AGENTS.md`, e não o IAM.
 - Só as branches `feature/` podem assumir o papel. As atualizações do Renovate passam pelo gate, sem apply real: uma quebra de apply causada por elas aparece na execução seguinte de uma branch de trabalho.

@@ -203,8 +203,16 @@ def check_nulls():
 
 
 def check_region():
+    """An example runs where the environment says. A unit test reaches no account, and may set the
+    region variable of the module, but not the region of a provider."""
     for name, text in texts.items():
-        if name.startswith(("examples/", "tests/")) and re.search(r"^\s*region\s*=", text, re.M):
+        if name.startswith("tests/"):
+            # Both forms of the block: one argument on its line, or a body on several.
+            provider = r'^provider "[^"]+" \{([^\n]*\}|\n.*?^\})'
+            text = "\n".join(re.findall(provider, without_comments(text), re.M | re.S))
+        elif not name.startswith("examples/"):
+            continue
+        if re.search(r"^\s*region\s*=", text, re.M):
             report(name, "must not set the region, which comes from the environment (rule 1)")
 
 

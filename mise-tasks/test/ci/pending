@@ -136,6 +136,30 @@ new_pending_case "module that no job checked"
 jobs 51 "success 1 changes" "success 1 check / aws/alpha-two" "success 1 apply / aws/alpha"
 expect passes $'pending=[]\nmodules=[]' ci/pending
 
+# The module is there, as in a real push: without the exception, it would be pending.
+add_certificate_module() {
+  commit "feat(acm-certificate): adds the module" modules/aws/acm-certificate/main.tf
+}
+
+new_pending_case "module that is never applied, next to one that is"
+add_certificate_module
+MODULES='["aws/acm-certificate", "aws/alpha"]'
+jobs 51 "success 1 check / aws/acm-certificate" "success 1 check / aws/alpha"
+expect passes 'modules=["aws/acm-certificate", "aws/alpha"]' ci/pending
+expect passes 'aws/acm-certificate is not applied: AWS only issues a certificate for a registered domain' ci/pending
+expect passes 'pending=[{"module": "aws/alpha", ' ci/pending
+
+new_pending_case "module that is never applied, by itself"
+add_certificate_module
+MODULES='["aws/acm-certificate"]'
+jobs 51 "success 1 check / aws/acm-certificate"
+expect passes $'pending=[]\nmodules=["aws/acm-certificate"]' ci/pending
+
+new_pending_case "module that is never applied and whose gate failed"
+jobs 51 "failure 1 check / aws/acm-certificate"
+expect passes $'pending=[]\nmodules=[]' ci/pending
+MODULES='["aws/alpha", "aws/beta"]'
+
 new_pending_case "failed listing of jobs"
 GITHUB_RUN_ID=52 expect fails "" ci/pending
 

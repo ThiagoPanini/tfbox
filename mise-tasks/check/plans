@@ -49,7 +49,8 @@ def case(arguments, state=None, changes=None, refused=None):
     """A call of the module, in HCL without the source, and what its plan must do.
 
     state: {address inside the module: attributes}, with schema_version among them if the
-    provider does not use 0 for that resource.
+    provider does not use 0 for that resource, and sensitive_attributes, the names of the ones
+    that its schema marks as sensitive: without them, the plan updates what did not change.
     changes: {address: "create", "update", "replace" or "delete"}; none means no change.
     refused: a text of the error that must stop the plan.
     """
@@ -77,8 +78,12 @@ def resources_of(name, state):
         )
         instance = {
             "schema_version": attributes.get("schema_version", 0),
-            "attributes": {key: value for key, value in attributes.items() if key != "schema_version"},
-            "sensitive_attributes": [],
+            "attributes": {
+                key: value for key, value in attributes.items() if key not in ("schema_version", "sensitive_attributes")
+            },
+            "sensitive_attributes": [
+                [{"type": "get_attr", "value": key}] for key in attributes.get("sensitive_attributes", [])
+            ],
         }
         if parts["key"]:
             instance["index_key"] = json.loads(parts["key"])
