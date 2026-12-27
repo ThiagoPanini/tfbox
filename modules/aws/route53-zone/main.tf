@@ -9,13 +9,15 @@
  * the subdomain, with no manual step, as `examples/complete` does.
  *
  * Terraform refuses to destroy the zone: a zone created again gets other name servers, and
- * the domain may stop answering for up to 48 hours. The refusal covers changing `name`, which
- * would create another zone, running `terraform destroy` and removing one item from the
- * `for_each` of the `module` block. It does not cover removing the whole block from the code,
- * which is how to delete a zone on purpose: its records and its log go with it. To delete one
- * zone of a `for_each`, first move it, with a `moved` block, to a `module` block of its own,
- * apply, and then remove that block. AWS still refuses to delete a zone that has records
- * created outside this call, and by then Terraform has already deleted the records of the call.
+ * the domain may stop answering for up to 48 hours. The refusal covers changing `name` or
+ * `delegation_set_id`, which would create another zone, running `terraform destroy` and
+ * removing one item from the `for_each` of the `module` block. It does not cover removing the
+ * whole block from the code, which is how to delete a zone on purpose: its records and its log
+ * go with it. To delete one zone of a `for_each`, first move it, with a `moved` block, to a
+ * `module` block of its own, apply, and then remove that block. AWS still refuses to delete a
+ * zone that has records created outside this call, and by then Terraform has already deleted
+ * the records of the call. With `force_destroy`, applied before the block is removed, those
+ * other records are deleted too, and the zone with them.
  *
  * Each item of `records` is one record, with its full name, such as `www.example.com`, or the
  * name of the zone for its root. All the values of one name and type go in the same item: all
@@ -57,8 +59,13 @@
  */
 
 resource "aws_route53_zone" "this" {
-  name    = var.name
-  comment = var.comment
+  name              = var.name
+  comment           = var.comment
+  delegation_set_id = var.delegation_set_id
+  force_destroy     = var.force_destroy
+
+  # Sent even when false: the provider leaves it on in a zone that has it when the argument is out.
+  enable_accelerated_recovery = var.accelerated_recovery
 
   tags = var.tags
 

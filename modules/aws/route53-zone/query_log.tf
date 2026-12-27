@@ -6,6 +6,7 @@ resource "aws_cloudwatch_log_group" "queries" {
   # The name that AWS itself gives it.
   name              = "/aws/route53/${var.name}"
   retention_in_days = var.query_log.retention_in_days
+  kms_key_id        = var.query_log.kms_key_arn
 
   tags = var.tags
 }

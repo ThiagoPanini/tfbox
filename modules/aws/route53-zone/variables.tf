@@ -140,9 +140,11 @@ variable "query_log" {
     Log of the DNS queries that the zone receives, in CloudWatch Logs, or null to keep none. The module creates the log group `/aws/route53/<name>` in us-east-1, the only region that Route 53 writes to, and the permission for Route 53 to write to it. No provider of us-east-1 is needed.
 
     - `retention_in_days`: days CloudWatch keeps the log, 30 by default. It takes 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653 days, and 0 keeps the log forever.
+    - `kms_key_arn`: ARN of a KMS key of yours in us-east-1, and not of an alias, that encrypts the log group, or null, the default, to leave it to the encryption of CloudWatch Logs. The policy of the key has to let CloudWatch Logs of us-east-1, the principal `logs.us-east-1.amazonaws.com`, use it.
   EOT
   type = object({
     retention_in_days = optional(number, 30)
+    kms_key_arn       = optional(string)
   })
   default = null
 
@@ -153,6 +155,32 @@ variable "query_log" {
     )
     error_message = "query_log.retention_in_days must be 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653, or 0 to keep the log forever."
   }
+
+  # The log group only takes a key of its own region.
+  validation {
+    condition     = var.query_log == null ? true : var.query_log.kms_key_arn == null ? true : can(regex("^arn:aws:kms:us-east-1:[0-9]{12}:key/.+$", var.query_log.kms_key_arn))
+    error_message = "query_log.kms_key_arn must be the ARN of a KMS key of us-east-1, where the log group is, and not of an alias, such as \"arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab\", or null."
+  }
+}
+
+variable "accelerated_recovery" {
+  description = "Turns on accelerated recovery, which lets the records of the zone be changed while us-east-1, where Route 53 takes the changes, is out. It cannot be used with a CloudFront flat-rate pricing plan. Turning it on can take hours, more than the 30 minutes that the provider waits. Turn it on in a zone that already exists: if the wait runs out while the zone is being created, Terraform marks it to be replaced, and then refuses every plan until you clear the mark with `terraform untaint`."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "delegation_set_id" {
+  description = "ID of a reusable delegation set of yours, without the `/delegationset/` prefix, such as the `id` of an `aws_route53_delegation_set`, or null for name servers that AWS picks. The zone takes the four name servers of the set, so that a zone created again in it keeps them. It can only be chosen when the zone is created: changing it would create another zone, which Terraform refuses. A zone and the zone of one of its subdomains cannot use the same delegation set."
+  type        = string
+  default     = null
+}
+
+variable "force_destroy" {
+  description = "Lets Terraform delete a zone that still has records, which AWS refuses, by deleting them first, including the records that other configurations created in it. It only takes effect once applied: turn it on, apply, and only then remove the `module` block. It does not lift the refusal of Terraform to destroy the zone."
+  type        = bool
+  default     = false
+  nullable    = false
 }
 
 variable "tags" {

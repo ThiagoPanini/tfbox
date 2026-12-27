@@ -33,6 +33,11 @@ run "logs_the_queries_to_a_log_group_of_us_east_1" {
   }
 
   assert {
+    condition     = aws_cloudwatch_log_group.queries[0].kms_key_id == null
+    error_message = "Without a key of yours, CloudWatch Logs encrypts the log with its own."
+  }
+
+  assert {
     condition = (
       aws_cloudwatch_log_resource_policy.queries[0].region == "us-east-1" &&
       aws_cloudwatch_log_resource_policy.queries[0].resource_arn == "arn:aws:logs:us-east-1:123456789012:log-group:/aws/route53/example.com"
@@ -61,6 +66,23 @@ run "logs_the_queries_to_a_log_group_of_us_east_1" {
       aws_route53_query_log.this[0].cloudwatch_log_group_arn == "arn:aws:logs:us-east-1:123456789012:log-group:/aws/route53/example.com"
     )
     error_message = "The zone must log its queries to the log group."
+  }
+}
+
+# Left out of the real apply because of the security boundary: the test role never creates a key.
+run "encrypts_the_log_with_the_given_key" {
+  command = plan
+
+  variables {
+    query_log = { kms_key_arn = "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555" }
+  }
+
+  assert {
+    condition = (
+      aws_cloudwatch_log_group.queries[0].kms_key_id == "arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555" &&
+      aws_cloudwatch_log_group.queries[0].retention_in_days == 30
+    )
+    error_message = "The log group must be encrypted with the given key, and keep the default retention."
   }
 }
 
@@ -113,6 +135,27 @@ run "rejects_a_retention_that_cloudwatch_does_not_take" {
 
   variables {
     query_log = { retention_in_days = 2 }
+  }
+
+  expect_failures = [var.query_log]
+}
+
+# Route 53 only writes to a log group of us-east-1, which only takes a key of its region.
+run "rejects_a_key_of_another_region" {
+  command = plan
+
+  variables {
+    query_log = { kms_key_arn = "arn:aws:kms:ca-central-1:123456789012:key/11111111-2222-3333-4444-555555555555" }
+  }
+
+  expect_failures = [var.query_log]
+}
+
+run "rejects_an_alias_of_a_key" {
+  command = plan
+
+  variables {
+    query_log = { kms_key_arn = "arn:aws:kms:us-east-1:123456789012:alias/logs" }
   }
 
   expect_failures = [var.query_log]

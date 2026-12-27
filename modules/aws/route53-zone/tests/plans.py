@@ -11,9 +11,15 @@ NAME_SERVERS = ["ns-1.awsdns-01.com", "ns-2.awsdns-02.net", "ns-3.awsdns-03.org"
 
 ZONE = "aws_route53_zone.this"
 WWW = 'aws_route53_record.this["www"]'
+# The resources of query_log.
+QUERY_LOG = [
+    "aws_cloudwatch_log_group.queries[0]",
+    "aws_cloudwatch_log_resource_policy.queries[0]",
+    "aws_route53_query_log.this[0]",
+]
 
 
-def zone():
+def zone(**changed):
     """A zone with the defaults of the module."""
     return {
         "id": ZONE_ID,
@@ -29,6 +35,7 @@ def zone():
         "tags": {},
         "tags_all": {},
         "vpc": [],
+        **changed,
     }
 
 
@@ -50,10 +57,14 @@ def record():
     }
 
 
-def call(*records, name="example.test"):
-    """A call of the module whose records, in HCL, are given by their keys and bodies."""
+def call(*records, name="example.test", **arguments):
+    """A call of the module whose records, in HCL, are given by their keys and bodies.
+
+    The other arguments are given in HCL too.
+    """
     body = "\n".join(f"{key} = {{ {fields} }}" for key, fields in records)
-    return f'name = "{name}"\nrecords = {{\n{body}\n}}'
+    others = "".join(f"\n{argument} = {value}" for argument, value in arguments.items())
+    return f'name = "{name}"\nrecords = {{\n{body}\n}}{others}'
 
 
 def www(name="www.example.test", kind="A", values='["192.0.2.10"]'):
@@ -90,10 +101,20 @@ CASES = {
         {ZONE: zone(), WWW: record()},
         {WWW: "update"},
     ),
+    # The provider keeps it on when the argument is left out, so the module always sends it.
+    "accelerated_recovery_removed": case(call(), {ZONE: zone(enable_accelerated_recovery=True)}, {ZONE: "update"}),
+    # A delegation set is only chosen when a zone is created: to add one is to create another zone.
+    "delegation_set_added": case(
+        call(delegation_set_id='"N1PA6795SAM86S"'), {ZONE: zone()}, refused="has lifecycle.prevent_destroy set"
+    ),
     # No check refuses what it cannot see yet.
     "values_known_only_at_the_apply": case(
         call(*UNKNOWN),
         changes={ZONE: "create"} | {f'aws_route53_record.this["{key}"]': "create" for key, _ in UNKNOWN},
+    ),
+    # A key made in the same apply, whose ARN no check can see yet.
+    "key_known_only_at_the_apply": case(
+        call(query_log="{ kms_key_arn = module.CASE.arn }"), changes={ZONE: "create"} | dict.fromkeys(QUERY_LOG, "create")
     ),
     # And what it cannot see does not hide the mistake of another item, here the @ of the last one.
     "mistake_beside_values_known_only_at_the_apply": case(

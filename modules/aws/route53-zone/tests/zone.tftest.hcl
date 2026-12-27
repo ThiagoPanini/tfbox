@@ -17,6 +17,21 @@ run "creates_a_public_zone_with_the_defaults" {
   }
 
   assert {
+    condition     = aws_route53_zone.this.enable_accelerated_recovery == false
+    error_message = "The module must say that the accelerated recovery is off, or a change could not turn it off."
+  }
+
+  assert {
+    condition     = aws_route53_zone.this.delegation_set_id == null
+    error_message = "The name servers of the zone are picked by AWS by default."
+  }
+
+  assert {
+    condition     = aws_route53_zone.this.force_destroy == false
+    error_message = "AWS must be left to refuse the deletion of a zone that has records."
+  }
+
+  assert {
     condition     = length(aws_route53_record.this) == 0
     error_message = "No record is expected by default."
   }
@@ -74,6 +89,64 @@ run "takes_the_comment_and_the_tags_of_the_zone" {
       aws_route53_zone.this.tags == tomap({ team = "platform" })
     )
     error_message = "The zone must have the given comment and tags."
+  }
+}
+
+# Left out of the real apply because of the time: turning it on can take hours.
+run "turns_on_the_accelerated_recovery" {
+  command = plan
+
+  variables {
+    accelerated_recovery = true
+  }
+
+  assert {
+    condition     = aws_route53_zone.this.enable_accelerated_recovery == true
+    error_message = "The zone must have the accelerated recovery on."
+  }
+}
+
+# From a variable of whoever calls that has no value: it must not leave the argument out.
+run "takes_a_null_accelerated_recovery_as_off" {
+  command = plan
+
+  variables {
+    accelerated_recovery = null
+  }
+
+  assert {
+    condition     = aws_route53_zone.this.enable_accelerated_recovery == false
+    error_message = "A null must turn the accelerated recovery off, as the default does."
+  }
+}
+
+# Left out of the real apply because of the security boundary: the test role would have to create
+# delegation sets, which IAM cannot confine to the test ones.
+run "takes_the_name_servers_of_a_delegation_set" {
+  command = plan
+
+  variables {
+    delegation_set_id = "N1PA6795SAM86S"
+  }
+
+  assert {
+    condition     = aws_route53_zone.this.delegation_set_id == "N1PA6795SAM86S"
+    error_message = "The zone must be created in the given delegation set."
+  }
+}
+
+# Left out of the real apply: it only acts when Terraform deletes the zone, and the CI never runs
+# terraform destroy, so a deletion by Terraform is not proven there (ADR-0001).
+run "deletes_a_zone_with_records_when_asked_to" {
+  command = plan
+
+  variables {
+    force_destroy = true
+  }
+
+  assert {
+    condition     = aws_route53_zone.this.force_destroy == true
+    error_message = "The zone must take force_destroy."
   }
 }
 
