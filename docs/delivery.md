@@ -81,12 +81,20 @@ Um subagente que implementa recebe o número do ticket, o caminho do worktree e 
 - O `terraform-ls` é do editor do mantenedor, e continua rodando mesmo que ocupe muita memória.
 - O relato traz os commits, o gate que rodou, os critérios que só a CI prova e o que foi decidido além do ticket.
 
+Comece cada ticket com um subagente novo, que lê o que precisa: uma cópia da sessão paga de novo por toda a conversa dela. Integre pelo relato e pelo gate verde. A leitura do código é da revisão.
+
+### Revisão
+
+Com o último ticket integrado, e antes do push que o leva, revise o diff inteiro da spec contra ela e contra o `docs/module-standard.md`, com revisores que não escreveram o código. Assim a CI aplica uma vez só o que já foi corrigido.
+
+Faça cada correção com `git commit --fixup=<commit>`, no commit que trouxe o erro, e antes do push junte todas com `git rebase --autosquash <base>`, em que a base é o último commit já publicado, ou a `main`. O erro de um commit já publicado leva um commit próprio.
+
 ## 4. Abrir o PR
 
 - Um por spec, da branch de trabalho para a `main`, em rascunho enquanto faltar ticket. O da `feature/harness` é outro, e entra antes.
 - O título, em inglês, segue o formato dos commits, porque vira o título do commit de squash na `main` e abre o changelog de cada módulo alterado. Nenhum check o lê. O corpo é em português e não vai para o changelog.
 - O corpo traz um `Closes #<n>` para cada ticket entregue. A spec fica de fora: ela só fecha no passo 5.
-- Acompanhe a CI de cada push com `mise run ci:watch`, que também serve antes de o PR existir. Ele espera a execução terminar, resume os jobs e o que cada exemplo criou e, se algum falhar, mostra o log dele: corrija na branch de trabalho.
+- Acompanhe a CI de cada push com `mise run ci:watch` em segundo plano, e siga quando ele terminar: consultar a execução no meio só gasta contexto. Ele também serve antes de o PR existir. No fim, resume os jobs e o que cada exemplo criou e esperou e, se algum falhar, mostra o log dele: corrija na branch de trabalho.
 - Para fazer vários pushes seguidos, espere entre eles com `mise run ci:watch --checks`. Um push novo cancela os checks do anterior, mas nunca um apply: os de todas as specs entram numa fila, um por vez.
 - Confira o comentário do plano de release: ele lista cada módulo alterado e a versão que vai sair. Mudança só em testes ou exemplos não gera versão. Módulo ou versão inesperada se corrige nos commits, antes do merge.
 - Com todos os tickets entregues, rode `gh pr ready` e `gh pr merge --auto --squash`. O PR entra sozinho quando `gate` ficar verde. Ele só está entregue quando `gh pr view --json state` mostrar `MERGED`.
