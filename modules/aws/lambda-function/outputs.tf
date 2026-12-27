@@ -12,3 +12,8 @@ output "role_arn" {
   description = "ARN of the role the function runs with."
   value       = aws_lambda_function.this.role
 }
+
+output "timeout" {
+  description = "Time the function may run, in seconds."
+  value       = aws_lambda_function.this.timeout
+}
