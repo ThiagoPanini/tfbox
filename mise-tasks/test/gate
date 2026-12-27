@@ -637,6 +637,9 @@ sed -i 's|:server-certificate/tfbox-test-\*$|:server-certificate/*|' "$copy"
 template_defect bucket-beyond-the-tests 'TestBuckets allows s3:* on arn:aws:s3:::*'
 sed -i 's|:s3:::tfbox-test-\*$|:s3:::*|' "$copy"
 
+template_defect secret-beyond-the-tests 'TestSecrets allows secretsmanager:* on arn:aws:secretsmanager:ca-central-1:123456789012:secret:*'
+sed -i '/Sid: TestSecrets$/,/Resource:/s|:secret:tfbox-test-\*$|:secret:*|' "$copy"
+
 # Confinement by the Name tag, in the second policy of a throwaway template. As it
 # is, the template must pass.
 tagged=tests/test-role/template.yaml
