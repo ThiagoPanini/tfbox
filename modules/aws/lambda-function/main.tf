@@ -38,6 +38,11 @@
  * and its role needs more permissions: read the description of `vpc` first.
  */
 
+locals {
+  # What the module creates the security group of the function from, or null when it creates none.
+  own_security_group = var.vpc == null ? null : var.vpc.security_group
+}
+
 data "archive_file" "package" {
   type             = "zip"
   source_dir       = var.source_dir
@@ -130,12 +135,12 @@ resource "aws_cloudwatch_event_target" "schedule" {
 # interfaces of the function then stay in the account for good. Without it, the provider waits and
 # deletes them along with the group.
 resource "aws_security_group" "this" {
-  count = var.vpc == null ? 0 : var.vpc.security_group == null ? 0 : 1
+  count = local.own_security_group == null ? 0 : 1
 
   name = var.name
   # Fixed, because a new description recreates the group.
   description = "Lambda function of the same name"
-  vpc_id      = var.vpc.security_group.vpc_id
+  vpc_id      = local.own_security_group.vpc_id
 
   tags = var.tags
 
@@ -146,7 +151,7 @@ resource "aws_security_group" "this" {
 }
 
 resource "aws_vpc_security_group_egress_rule" "this" {
-  for_each = var.vpc == null ? {} : var.vpc.security_group == null ? {} : var.vpc.security_group.egress_rules
+  for_each = local.own_security_group == null ? {} : local.own_security_group.egress_rules
 
   security_group_id = aws_security_group.this[0].id
   description       = each.value.description
