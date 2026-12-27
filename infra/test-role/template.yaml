@@ -822,6 +822,25 @@ Resources:
                   - CreateSubnet
                   - CreateVpc
                   - CreateVpcEndpoint
+          # A rule of a security group with tags in the request is a resource of its own,
+          # which AWS checks along with the group. ChangeSecurityGroups still asks for the
+          # name of the group. The egress rules of the modules take no tag.
+          - Sid: CreateSecurityGroupRulesWithTheName
+            Effect: Allow
+            Action: ec2:AuthorizeSecurityGroupIngress
+            Resource: !Sub arn:${AWS::Partition}:ec2:ca-central-1:${AWS::AccountId}:security-group-rule/*
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          - Sid: TagSecurityGroupRulesOnCreation
+            Effect: Allow
+            Action: ec2:CreateTags
+            Resource: !Sub arn:${AWS::Partition}:ec2:ca-central-1:${AWS::AccountId}:security-group-rule/*
+            Condition:
+              StringEquals:
+                ec2:CreateAction: AuthorizeSecurityGroupIngress
           # Everything that exists is checked here, also the parent of a creation: nothing
           # is added to a VPC that lacks the tag, such as the default one.
           - Sid: ChangeAndBuildOnTestNetworks

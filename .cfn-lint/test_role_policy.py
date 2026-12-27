@@ -115,6 +115,10 @@ ALLOWED_BY_CONDITION = (
         r".+:security-group/\*",
         GIVES_THE_NAME | {"Null": {"aws:ResourceTag/Name": "true"}, "ArnNotEquals": {"ec2:Vpc": DEFAULT_VPC_ARN}},
     ),
+    # A rule of a group is a resource of its own, which AWS only checks when the
+    # request gives it tags. Its group is checked apart, by its name.
+    (r"ec2:AuthorizeSecurityGroupIngress", r".+:security-group-rule/\*", GIVES_THE_NAME),
+    (r"ec2:CreateTags", r".+:security-group-rule/\*", {"StringEquals": {"ec2:CreateAction": "AuthorizeSecurityGroupIngress"}}),
     # Lambda leaves interfaces without a tag. AWS refuses to delete one in use.
     (r"ec2:DeleteNetworkInterface", r".+:network-interface/\*", {"ArnEquals": {"ec2:Vpc": DEFAULT_VPC_ARN}}),
     # For the boundary: what Lambda asks of the role of a function in a VPC, on every

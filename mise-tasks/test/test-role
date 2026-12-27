@@ -231,6 +231,12 @@ expect_refused "tag written along with another creation" TagNetworksOnCreation \
 expect_refused "network built on one of someone else" ChangeAndBuildOnTestNetworks "$no_condition" \
   "ec2:CreateFlowLogs on $ec2:*"
 
+# A rule that takes tags is a resource of its own for AWS.
+expect_refused "rule of a group created without the name of the tests" CreateSecurityGroupRulesWithTheName \
+  "$no_condition" "ec2:AuthorizeSecurityGroupIngress on $ec2:security-group-rule/*"
+expect_refused "tag written on a rule of a group at any time" TagSecurityGroupRulesOnCreation "$no_condition" \
+  "ec2:CreateTags on $ec2:security-group-rule/*"
+
 # The group that is born with a VPC has no tag yet.
 expect_refused "group of the default VPC named" NameTheDefaultGroupOfTestVpcs '{/ArnNotEquals:/,/ec2:Vpc:/d}' \
   "ec2:CreateTags on $ec2:security-group/*"

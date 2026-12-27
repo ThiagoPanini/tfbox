@@ -53,6 +53,22 @@ Resources:
                   - CreateSubnet
                   - CreateVpc
                   - CreateVpcEndpoint
+          - Sid: CreateSecurityGroupRulesWithTheName
+            Effect: Allow
+            Action: ec2:AuthorizeSecurityGroupIngress
+            Resource: !Sub arn:${AWS::Partition}:ec2:ca-central-1:${AWS::AccountId}:security-group-rule/*
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          - Sid: TagSecurityGroupRulesOnCreation
+            Effect: Allow
+            Action: ec2:CreateTags
+            Resource: !Sub arn:${AWS::Partition}:ec2:ca-central-1:${AWS::AccountId}:security-group-rule/*
+            Condition:
+              StringEquals:
+                ec2:CreateAction: AuthorizeSecurityGroupIngress
           - Sid: ChangeAndBuildOnTestNetworks
             Effect: Allow
             Action:
