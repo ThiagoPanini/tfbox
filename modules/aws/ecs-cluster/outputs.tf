@@ -14,3 +14,8 @@ output "arn" {
   # For the same reason as the name.
   depends_on = [aws_ecs_cluster_capacity_providers.this]
 }
+
+output "namespace_id" {
+  description = "ID of the namespace of `service_discovery`, which the `service_discovery` of the `ecs-service` module takes, or null when there is none."
+  value       = one(aws_service_discovery_private_dns_namespace.this[*].id)
+}

@@ -30,6 +30,11 @@ run "creates_a_cluster_ready_for_fargate_by_default" {
     }
     error_message = "A service without a launch type or a strategy must run on FARGATE by default."
   }
+
+  assert {
+    condition     = length(aws_service_discovery_private_dns_namespace.this) == 0 && output.namespace_id == null
+    error_message = "No list of addresses of the services must be created by default, so the output must be null."
+  }
 }
 
 run "null_takes_the_defaults" {
@@ -152,6 +157,66 @@ run "tags_the_cluster" {
   }
 }
 
+run "creates_the_list_of_addresses_of_the_services_on_request" {
+  command = plan
+
+  variables {
+    service_discovery = { name = "shop.internal", vpc_id = "vpc-main" }
+    tags              = { team = "orders" }
+  }
+
+  override_resource {
+    target          = aws_service_discovery_private_dns_namespace.this
+    override_during = plan
+    values = {
+      id = "ns-e4anhexample0004"
+    }
+  }
+
+  assert {
+    condition = (
+      aws_service_discovery_private_dns_namespace.this[0].name == "shop.internal" &&
+      aws_service_discovery_private_dns_namespace.this[0].vpc == "vpc-main" &&
+      aws_service_discovery_private_dns_namespace.this[0].tags == tomap({ team = "orders" })
+    )
+    error_message = "A private DNS namespace with the given name must be created in the given VPC, with the tags of the module."
+  }
+
+  assert {
+    condition     = output.namespace_id == "ns-e4anhexample0004"
+    error_message = "The output must give the ID that the ecs-service module registers in."
+  }
+}
+
+run "accepts_a_namespace_of_a_single_label" {
+  command = plan
+
+  variables {
+    service_discovery = { name = "local", vpc_id = "vpc-main" }
+  }
+
+  assert {
+    condition     = aws_service_discovery_private_dns_namespace.this[0].name == "local"
+    error_message = "A domain name of a single label must be accepted."
+  }
+}
+
+run "accepts_a_namespace_of_253_characters" {
+  command = plan
+
+  variables {
+    service_discovery = {
+      name   = join(".", [for size in [63, 63, 63, 61] : join("", [for _ in range(size) : "x"])])
+      vpc_id = "vpc-main"
+    }
+  }
+
+  assert {
+    condition     = length(aws_service_discovery_private_dns_namespace.this[0].name) == 253
+    error_message = "The longest domain name must be accepted."
+  }
+}
+
 run "identifies_the_cluster_in_the_outputs" {
   command = plan
 
@@ -257,4 +322,48 @@ run "rejects_a_strategy_with_two_bases" {
   }
 
   expect_failures = [var.default_capacity_provider_strategy]
+}
+
+run "rejects_a_namespace_that_is_not_a_domain_name" {
+  command = plan
+
+  variables {
+    service_discovery = { name = "shop internal", vpc_id = "vpc-main" }
+  }
+
+  expect_failures = [var.service_discovery]
+}
+
+run "rejects_a_namespace_with_a_label_of_64_characters" {
+  command = plan
+
+  variables {
+    service_discovery = { name = "${join("", [for _ in range(64) : "x"])}.internal", vpc_id = "vpc-main" }
+  }
+
+  expect_failures = [var.service_discovery]
+}
+
+run "rejects_a_namespace_of_254_characters" {
+  command = plan
+
+  variables {
+    service_discovery = {
+      name   = join(".", [for size in [63, 63, 63, 62] : join("", [for _ in range(size) : "x"])])
+      vpc_id = "vpc-main"
+    }
+  }
+
+  expect_failures = [var.service_discovery]
+}
+
+# It comes from an output or a variable without a value.
+run "rejects_a_namespace_without_a_name" {
+  command = plan
+
+  variables {
+    service_discovery = { name = null, vpc_id = "vpc-main" }
+  }
+
+  expect_failures = [var.service_discovery]
 }
