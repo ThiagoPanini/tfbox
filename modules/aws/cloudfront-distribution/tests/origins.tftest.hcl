@@ -244,6 +244,16 @@ run "a_reserved_port" {
   expect_failures = [var.origins]
 }
 
+run "a_port_above_65535" {
+  command = plan
+
+  variables {
+    origins = { site = { s3 = { arn = "arn:aws:s3:::example-site", bucket_regional_domain_name = "example-site.s3.ca-central-1.amazonaws.com" } }, api = { http = { host = "api.example.com" }, port = 65536 } }
+  }
+
+  expect_failures = [var.origins]
+}
+
 # CloudFront would ignore it.
 run "a_port_of_a_bucket" {
   command = plan

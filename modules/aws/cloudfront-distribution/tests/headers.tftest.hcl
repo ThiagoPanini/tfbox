@@ -195,6 +195,16 @@ run "a_preload_without_the_subdomains" {
   expect_failures = [var.response_headers]
 }
 
+run "a_preload_with_an_age_under_a_year" {
+  command = plan
+
+  variables {
+    response_headers = { hsts = { preload = true, include_subdomains = true, max_age_in_seconds = 31535999 } }
+  }
+
+  expect_failures = [var.response_headers]
+}
+
 run "a_security_header_in_custom" {
   command = plan
 
