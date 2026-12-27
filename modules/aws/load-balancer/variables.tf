@@ -124,7 +124,7 @@ variable "https" {
   description = <<-EOT
     HTTPS listener of an Application Load Balancer, or null to create none.
 
-    - `certificate_arn`: ARN of the default certificate: one from ACM, already issued, or a server certificate from IAM. The listener uses it when the client asks for no domain, or for one that no other certificate has. The certificate of a service is added next to it, by the service.
+    - `certificate_arn`: ARN of the default certificate: one from ACM, already issued and in the region of the load balancer, such as the `arn` of the `acm-certificate` module, or a server certificate from IAM. The listener uses it when the client asks for no domain, or for one that no other certificate has. The certificate of a service is added next to it, by the service.
     - `ssl_policy`: security policy, which says the TLS versions and the ciphers that the listener accepts. Defaults to `ELBSecurityPolicy-TLS13-1-2-Res-PQ-2025-09`, the one AWS recommends, with TLS 1.2 and 1.3.
     - `port`: port the listener takes requests on. Defaults to 443.
   EOT

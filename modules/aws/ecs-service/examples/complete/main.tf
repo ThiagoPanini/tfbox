@@ -94,6 +94,13 @@ module "service" {
     }
   }
 
+  # What calls the service finds its tasks in the namespace, without a load balancer, and the module
+  # writes the rules between the two groups.
+  service_discovery = {
+    namespace_id   = aws_service_discovery_private_dns_namespace.main.id
+    security_group = { id = aws_security_group.api.id }
+  }
+
   # The service has no tasks until a message arrives. None does while this example is applied as a
   # test, so no task runs.
   autoscaling = {
@@ -355,6 +362,29 @@ resource "aws_security_group" "clients" {
 
   tags = {
     Name = "${var.name_prefix}complete-clients"
+  }
+}
+
+# In the place of the VPC link of an HTTP API, which finds the service in the namespace.
+resource "aws_security_group" "api" {
+  name        = "${var.name_prefix}complete-api"
+  description = "VPC link that calls the service ${var.name_prefix}complete"
+  vpc_id      = data.aws_vpc.default.id
+
+  tags = {
+    Name = "${var.name_prefix}complete-api"
+  }
+}
+
+# A namespace of its own, for the test alone. The ecs-cluster module creates one with
+# service_discovery.
+resource "aws_service_discovery_private_dns_namespace" "main" {
+  name = "${var.name_prefix}complete.internal"
+  vpc  = data.aws_vpc.default.id
+
+  # The test role only creates a namespace with a Name tag that has the prefix of the tests.
+  tags = {
+    Name = "${var.name_prefix}complete"
   }
 }
 

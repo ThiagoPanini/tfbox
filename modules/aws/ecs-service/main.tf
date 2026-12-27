@@ -1,16 +1,16 @@
 /**
  * Creates an ECS service on Fargate, with the task definition of its single
  * container and its log group. Optionally, it also creates the image and its ECR
- * repository, a security group, what puts the service behind a load balancer, and
- * what scales the number of tasks: the scaling target, its policies and the alarms
- * of a queue. The cluster, the load balancer, the subnets and the roles come from
- * outside.
+ * repository, a security group, what puts the service behind a load balancer, the
+ * Cloud Map service where its tasks register, and what scales the number of tasks:
+ * the scaling target, its policies and the alarms of a queue. The cluster, the load
+ * balancer, the namespace of Cloud Map, the subnets and the roles come from outside.
  *
  * A service behind an Application Load Balancer only needs the listener and the
  * host. The module creates the target group and the listener rule, lets the traffic
  * through the two security groups, and creates the service after all of it. With the
- * modules of this library, this is the whole declaration of a cluster, an Application
- * Load Balancer and a service:
+ * modules of this library, and a certificate from the `acm-certificate` one, this is the
+ * whole declaration of a cluster, an Application Load Balancer and a service:
  *
  * ```hcl
  * module "cluster" {
@@ -25,7 +25,7 @@
  *   name       = "main"
  *   type       = "application"
  *   subnet_ids = var.subnet_ids
- *   https      = { certificate_arn = var.certificate_arn }
+ *   https      = { certificate_arn = module.certificate.arn }
  *
  *   # Who may connect to the load balancer.
  *   security_group = {
@@ -72,17 +72,88 @@
  *     load_balancer_arn = module.load_balancer.arn
  *     port              = 6380
  *     protocol          = "TLS"
- *     certificate_arn   = var.certificate_arn
+ *     certificate_arn   = module.certificate.arn
  *   }
  * }
  * ```
  *
  * The service only takes ARNs and IDs, so the load balancer can be in another state
- * and serve many services. One with a domain of its own adds its certificate, created
- * outside the module, to the listener of an Application Load Balancer. Whoever applies
- * the service needs permission in Elastic Load Balancing, for the target group and the
- * rule, with that certificate, or the listener, and in the security group of the load
- * balancer, which receives a rule.
+ * and serve many services. One with a domain that the certificate of the listener does
+ * not cover adds its own, such as another one from `acm-certificate`, to the listener
+ * of an Application Load Balancer. Whoever applies the service needs permission in
+ * Elastic Load Balancing, for the target group and the rule, with that certificate, or
+ * the listener, and in the security group of the load balancer, which receives a rule.
+ *
+ * An HTTP API of the `api-gateway` module can be in front of a service, with a load
+ * balancer or without one. Behind a load balancer, the `orders` service above does not
+ * change. The load balancer, which stays internal, gets `ingress_rules = {}` in place
+ * of the `clients` rule, because the API writes the rule that lets it in, and its
+ * certificate must come from a public authority: the documentation of the
+ * `load-balancer` module shows that declaration. Without a load balancer,
+ * `service_discovery` registers each task in a namespace of AWS Cloud Map, where the
+ * API finds it. That takes `service_discovery = { name = "shop.internal", vpc_id = var.vpc_id }`
+ * in the `cluster` above. This is a `portal` service registered there, and the API in
+ * front of both services:
+ *
+ * ```hcl
+ * module "portal" {
+ *   source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/ecs-service/vX.Y.Z"
+ *
+ *   name               = "portal"
+ *   cluster_arn        = module.cluster.arn
+ *   subnet_ids         = var.subnet_ids
+ *   execution_role_arn = var.execution_role_arn
+ *   image              = "123456789012.dkr.ecr.us-east-1.amazonaws.com/portal:2.0.0"
+ *
+ *   # What service_discovery requires.
+ *   port         = 8080
+ *   health_check = { command = ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"] }
+ *
+ *   # Time for the application to keep answering for a while after the SIGTERM of a deployment.
+ *   stop_timeout = 60
+ *
+ *   security_group = {
+ *     vpc_id = var.vpc_id
+ *     egress_rules = {
+ *       https = { ip_protocol = "tcp", from_port = 443, to_port = 443, cidr_ipv4 = "0.0.0.0/0" }
+ *     }
+ *   }
+ *
+ *   # The module writes the two rules between the VPC link of the API and the tasks.
+ *   service_discovery = {
+ *     namespace_id   = module.cluster.namespace_id
+ *     security_group = { id = module.api.vpc_link_security_group_id }
+ *   }
+ * }
+ *
+ * module "api" {
+ *   source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/api-gateway/vX.Y.Z"
+ *
+ *   name     = "shop"
+ *   vpc_link = { vpc_id = var.vpc_id, subnet_ids = var.subnet_ids }
+ *
+ *   integrations = {
+ *     orders = {
+ *       load_balancer = {
+ *         listener_arn   = module.load_balancer.https_listener_arn
+ *         server_name    = "orders.example.com" # the host of the rule of the service
+ *         security_group = { id = module.load_balancer.security_group_id }
+ *       }
+ *     }
+ *     portal = { service_discovery = { arn = module.portal.service_discovery_arn } }
+ *   }
+ *
+ *   routes = {
+ *     "ANY /orders/{proxy+}" = { integration = "orders", authorization = "iam" }
+ *     "ANY /portal/{proxy+}" = { integration = "portal", authorization = "iam" }
+ *   }
+ * }
+ * ```
+ *
+ * Without a load balancer, requests can get a 503 during a deployment: the description
+ * of `service_discovery` says why, and how to lose fewer. Whoever applies
+ * `service_discovery` needs permission in Cloud Map and, to write the rules, in the
+ * security group of the caller, which receives one.
  *
  * `image` runs a ready image. `build` makes one from a directory with a Dockerfile
  * and sends it to a repository that goes away with the service. For that, the
@@ -204,6 +275,16 @@ resource "aws_ecs_service" "this" {
   # Only the health checks of a load balancer need it.
   health_check_grace_period_seconds = var.load_balancer == null ? null : var.load_balancer.health_check_grace_period_seconds
 
+  dynamic "service_registries" {
+    for_each = aws_service_discovery_service.this[*].arn
+
+    content {
+      registry_arn   = service_registries.value
+      container_name = var.name
+      container_port = var.port
+    }
+  }
+
   # AWS keeps these when they are left out, and the plan would hide a change made outside Terraform.
   platform_version              = "LATEST"
   availability_zone_rebalancing = "ENABLED"
@@ -233,8 +314,10 @@ resource "aws_ecs_service" "this" {
     aws_lb_listener.this,
     aws_lb_listener_rule.this,
     aws_vpc_security_group_egress_rule.load_balancer,
+    aws_vpc_security_group_egress_rule.service_discovery,
     aws_vpc_security_group_egress_rule.this,
     aws_vpc_security_group_ingress_rule.load_balancer,
+    aws_vpc_security_group_ingress_rule.service_discovery,
     aws_vpc_security_group_ingress_rule.this,
   ]
 }
@@ -282,6 +365,16 @@ resource "aws_ecs_service" "autoscaled" {
 
   health_check_grace_period_seconds = var.load_balancer == null ? null : var.load_balancer.health_check_grace_period_seconds
 
+  dynamic "service_registries" {
+    for_each = aws_service_discovery_service.this[*].arn
+
+    content {
+      registry_arn   = service_registries.value
+      container_name = var.name
+      container_port = var.port
+    }
+  }
+
   platform_version              = "LATEST"
   availability_zone_rebalancing = "ENABLED"
 
@@ -308,8 +401,10 @@ resource "aws_ecs_service" "autoscaled" {
     aws_lb_listener.this,
     aws_lb_listener_rule.this,
     aws_vpc_security_group_egress_rule.load_balancer,
+    aws_vpc_security_group_egress_rule.service_discovery,
     aws_vpc_security_group_egress_rule.this,
     aws_vpc_security_group_ingress_rule.load_balancer,
+    aws_vpc_security_group_ingress_rule.service_discovery,
     aws_vpc_security_group_ingress_rule.this,
   ]
 

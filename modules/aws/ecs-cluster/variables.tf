@@ -79,8 +79,31 @@ variable "default_capacity_provider_strategy" {
   }
 }
 
+variable "service_discovery" {
+  description = <<-EOT
+    Creates the list where the services of the cluster register the addresses of their tasks, a private DNS namespace of AWS Cloud Map, or null to create none. A service of the `ecs-service` module registers in it with its own `service_discovery`, and an HTTP API of the `api-gateway` module then finds the tasks without a load balancer. AWS charges US$ 0.50 a month for the private zone of the namespace. A change of `name` or `vpc_id` recreates the namespace, which AWS refuses while a service is registered in it.
+
+    - `name`: domain name of the namespace, in lowercase, such as `shop.internal`.
+    - `vpc_id`: ID of the VPC of the services, where the names of the namespace resolve.
+  EOT
+  type = object({
+    name   = string
+    vpc_id = string
+  })
+  default = null
+
+  validation {
+    condition = var.service_discovery == null ? true : try(
+      length(var.service_discovery.name) <= 253 &&
+      can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?([.][a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$", var.service_discovery.name)),
+      false
+    )
+    error_message = "service_discovery.name must be a domain name, such as \"shop.internal\": up to 253 characters, in labels of 1 to 63 lowercase letters, digits and hyphens, with a letter or digit at both ends of each one, separated by dots and without a final one."
+  }
+}
+
 variable "tags" {
-  description = "Tags of the cluster. The association of capacity providers does not take tags."
+  description = "Tags of the cluster and of the namespace of `service_discovery`. The association of capacity providers does not take tags."
   type        = map(string)
   default     = {}
   nullable    = false

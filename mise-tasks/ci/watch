@@ -29,7 +29,7 @@ ERROR = re.compile(r"FAIL|ERROR|Error:|##\[error\]")
 # How many minutes ADR-0001 allows for the real apply of a module by itself. The limit
 # of ecs-service also counts when others are applied along with it.
 LIMIT = 3
-HIGHER_LIMITS = {"aws/route53-zone": 4, "aws/load-balancer": 6, "aws/ecs-service": 10}
+HIGHER_LIMITS = {"aws/route53-zone": 4, "aws/load-balancer": 6, "aws/api-gateway": 6, "aws/ecs-service": 10}
 
 
 def output_of(*command):

@@ -129,6 +129,20 @@ run "applies_the_function_settings" {
   }
 }
 
+# Whoever waits for the function, such as an API, compares this with how long it waits.
+run "tells_how_long_the_function_may_run" {
+  command = plan
+
+  variables {
+    timeout = 29
+  }
+
+  assert {
+    condition     = output.timeout == 29
+    error_message = "The timeout output must be the time the function may run."
+  }
+}
+
 run "keeps_logs_forever_only_on_request" {
   command = plan
 

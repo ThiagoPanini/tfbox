@@ -67,3 +67,8 @@ output "listener_arn" {
   description = "ARN of the listener created for the service in a Network Load Balancer, or null when there is none."
   value       = one(aws_lb_listener.this[*].arn)
 }
+
+output "service_discovery_arn" {
+  description = "ARN of the Cloud Map service where ECS registers the tasks, which an integration of the `api-gateway` module takes in `service_discovery.arn`, or null when there is none."
+  value       = one(aws_service_discovery_service.this[*].arn)
+}

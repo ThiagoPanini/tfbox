@@ -24,6 +24,8 @@ Critério de abandono: o apply real sai da CI se o estágio passar de 3 minutos 
 
 O limite sobe para 6 minutos num push que altera só o `load-balancer`, e para 10 num que altera o `ecs-service`. Os exemplos dos dois criam load balancers, e a AWS leva de 2min11s a 2min54s para criar um.
 
+Num que altera só o `api-gateway`, ele também é de 6 minutos: o exemplo `complete` cria uma ponte para a rede privada (VPC link) e um load balancer, e a AWS leva minutos para criar cada um. A estimativa do estágio, feita antes do primeiro apply, é de 4 minutos, com as duas criações em paralelo.
+
 Num que altera só o `route53-zone`, ele é de 4 minutos. O provider espera pelo menos 15 segundos a cada escrita no Route 53, e a estimativa, feita antes do primeiro apply, vai de 175 a 205 segundos.
 
 O `ecs-service` precisa de mais por causa da limpeza: o exemplo dele tem um listener TLS num Network Load Balancer, e a AWS segura o certificado por cerca de 3min30s depois de o load balancer ser apagado. Em 2026-12-26, com os nove módulos em paralelo, o estágio levou 8min17s. A alternativa era tirar esse listener do apply real, o que perderia a prova e deixaria o estágio em cerca de 6 minutos, ainda no limite.
