@@ -7,8 +7,9 @@ infra/test-role/template.yaml, or from the one in $FAKE_AWS_TEMPLATE.
 
 Of the conditions, it knows the region, the tags of the request and of the
 resource, the permissions boundary, which every role of the account has, the names
-of the records that a change writes and the VPC of a new zone. One that it does not
-know never opens anything: an Allow with it is left out, and a Deny with it applies.
+of the records that a change writes, the VPC of a new zone and that no request is
+one of an AWS service. One that it does not know never opens anything: an Allow with
+it is left out, and a Deny with it applies.
 
 The keys of the account are the kinds of resource below, where a security group
 and a scalable target go with their tags, a service with how many tasks it wants, a
@@ -79,6 +80,7 @@ MANY_VALUES = {"aws:TagKeys", "route53:ChangeResourceRecordSetsNormalizedRecordN
 # How each operator compares, whether any value of the request or all of them have to
 # match, and whether it asks for that or for the opposite.
 OPERATORS = {
+    "BoolIfExists": (operator.eq, any, True),
     "StringEquals": (operator.eq, any, True),
     "StringNotEquals": (operator.eq, any, False),
     "StringLike": (fnmatch.fnmatchcase, any, True),
@@ -214,6 +216,9 @@ def values_of(key, resource, part_of):
     if name == "route53:VPCs":
         # Only a private zone is created with one.
         return options.get("vpc", [])
+    if name == "aws:ViaAWSService":
+        # The fake only takes what the role asks by itself.
+        return ["false"]
     if name == "iam:PermissionsBoundary" and target in account.get("roles", {}):
         return [BOUNDARY]
     if name == "ec2:CreateAction":

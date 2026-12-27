@@ -170,4 +170,13 @@ echo '{}' >"$FAKE_AWS"
 expect fails "$denied CreateHostedZone" "${create_zone[@]}" --vpc VPCRegion=ca-central-1,VPCId=vpc-1
 expect_account '{}'
 
+# The denial of private zones spares what an AWS service asks for the role, as Cloud
+# Map does, and no request here is one. Turned around, it lets this same request in:
+# what refused it above is that the role asked by itself.
+new_zone_case "private zone, with the denial turned to the requests of a service"
+export FAKE_AWS_TEMPLATE=$repo/test-role.yaml
+sed 's/aws:ViaAWSService: "false"$/aws:ViaAWSService: "true"/' "$root/infra/test-role/template.yaml" >"$FAKE_AWS_TEMPLATE"
+echo '{}' >"$FAKE_AWS"
+expect passes '"Id": "/hostedzone/Z1"' "${create_zone[@]}" --vpc VPCRegion=ca-central-1,VPCId=vpc-1
+
 exit "$status"
