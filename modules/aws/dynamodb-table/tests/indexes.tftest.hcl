@@ -335,6 +335,21 @@ run "rejects_an_empty_index_key_name" {
   expect_failures = [var.global_secondary_indexes]
 }
 
+run "rejects_an_index_key_name_of_256_characters" {
+  command = plan
+
+  variables {
+    global_secondary_indexes = {
+      by_email = {
+        partition_keys = [{ name = "email" }]
+        sort_keys      = [{ name = join("", [for _ in range(256) : "x"]) }]
+      }
+    }
+  }
+
+  expect_failures = [var.global_secondary_indexes]
+}
+
 run "rejects_a_null_index_key_name" {
   command = plan
 

@@ -207,6 +207,16 @@ run "rejects_an_empty_partition_key_name" {
   expect_failures = [var.partition_key]
 }
 
+run "rejects_a_partition_key_name_of_256_characters" {
+  command = plan
+
+  variables {
+    partition_key = { name = join("", [for _ in range(256) : "x"]) }
+  }
+
+  expect_failures = [var.partition_key]
+}
+
 run "rejects_an_unknown_partition_key_type" {
   command = plan
 
@@ -222,6 +232,16 @@ run "rejects_an_empty_sort_key_name" {
 
   variables {
     sort_key = { name = "" }
+  }
+
+  expect_failures = [var.sort_key]
+}
+
+run "rejects_a_sort_key_name_of_256_characters" {
+  command = plan
+
+  variables {
+    sort_key = { name = join("", [for _ in range(256) : "x"]) }
   }
 
   expect_failures = [var.sort_key]
