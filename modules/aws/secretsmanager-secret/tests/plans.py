@@ -233,6 +233,10 @@ CASES = {
         secret(),
         {SECRET: "update"},
     ),
+    # AWS keeps the key and gives it back, so every plan shows the removal again.
+    "the_alias_of_the_aws_key_removed": case(
+        call(), secret(kms_key_id="alias/aws/secretsmanager"), {SECRET: "update"}
+    ),
     "one_replica_less": case(
         call("replicas = { us-east-2 = {} }"),
         secret(

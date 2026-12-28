@@ -109,7 +109,7 @@ variable "encryption" {
   description = <<-EOT
     Encryption of the secret, with the key that AWS manages (`aws/secretsmanager`) by default, which has no monthly cost.
 
-    - `kms_key_arn`: ARN of the KMS key that replaces it, which another account needs to read the secret. Whoever reads the secret then needs `kms:Decrypt` on the key too. Removing the attribute does not bring back the key of AWS: apply `alias/aws/secretsmanager` first, and only then remove it.
+    - `kms_key_arn`: ARN of the KMS key that replaces it, which another account needs to read the secret. Whoever reads the secret then needs `kms:Decrypt` on the key too. Removing the attribute does not bring back the key of AWS: set it to `alias/aws/secretsmanager`, and keep it there, because removing it after that shows as a change in every plan.
   EOT
   type = object({
     kms_key_arn = optional(string)
