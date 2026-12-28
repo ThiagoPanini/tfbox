@@ -97,7 +97,7 @@ O que foge disto recebe `AccessDenied`:
 - Nenhum exemplo grava objeto num bucket. A trava de objetos só aparece no modo `GOVERNANCE`, por 1 dia e num bucket sem objetos. O modo `COMPLIANCE`, que ninguém desfaz, é recusado por `check:standard`.
 - Um serviço ECS não tem IP público.
 - Um load balancer é interno.
-- Um banco do RDS não tem endereço público e é `db.t3.micro`, `db.t4g.micro` ou `db.t4g.small`. Um nó do Aurora também não tem, e é `db.serverless`, `db.r6g.large` ou `db.r5.large`. O exemplo de um banco ou de um cluster leva a `Name` de teste nas tags: sem ela, o papel não cria o security group dele.
+- Um banco do RDS não tem endereço público e é `db.t3.micro`, `db.t4g.micro` ou `db.t4g.small`. Um nó do Aurora também não tem, e é `db.serverless`, `db.r6g.large` ou `db.r5.large`. A lista de classes do papel é uma só: ele não nega a um banco as classes dos nós, mas os exemplos ficam nas menores, pelo custo. O exemplo de um banco ou de um cluster leva a `Name` de teste nas tags: sem ela, o papel não cria o security group dele.
 - O certificado de um listener é um certificado de servidor do IAM (`aws_iam_server_certificate`). O do domínio de uma API é importado no ACM (`aws_acm_certificate`), porque o API Gateway só aceita certificado de lá.
 - A rede é a VPC padrão da região, lida por data sources. Só os exemplos do `vpc` criam a própria rede.
 - Nenhum exemplo põe serviço ECS, load balancer ou função numa rede nova. O serviço e a função, o IAM recusa.
