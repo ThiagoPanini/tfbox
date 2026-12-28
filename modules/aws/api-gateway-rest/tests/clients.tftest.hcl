@@ -211,3 +211,136 @@ run "rejects_a_name_that_no_stack_takes" {
 
   expect_failures = [var.usage_plans]
 }
+
+# The name of the stack is <name>-client-<client>, and CloudFormation takes 128 characters.
+run "takes_a_client_of_116_characters_in_an_api_of_4" {
+  command = plan
+
+  variables {
+    usage_plans = {
+      free = { clients = { "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" = {} } }
+    }
+  }
+
+  assert {
+    condition     = one([for stack in aws_cloudformation_stack.client : length(stack.name)]) == 128
+    error_message = "The stack of the longest client must take the longest name that CloudFormation does."
+  }
+}
+
+run "rejects_a_client_too_long_for_its_stack" {
+  command = plan
+
+  variables {
+    usage_plans = {
+      free = { clients = { "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" = {} } }
+    }
+  }
+
+  expect_failures = [var.usage_plans]
+}
+
+run "rejects_a_client_that_no_stack_takes" {
+  command = plan
+
+  variables {
+    usage_plans = { free = { clients = { "acme_corp" = {} } } }
+  }
+
+  expect_failures = [var.usage_plans]
+}
+
+run "takes_any_name_for_a_client_whose_key_exists" {
+  command = plan
+
+  variables {
+    usage_plans = { pro = { clients = { "Acme Corp." = { key = { id = "own0001" } } } } }
+  }
+
+  assert {
+    condition     = output.client_key_ids == { "Acme Corp." = "own0001" }
+    error_message = "A client without a stack may have any name."
+  }
+}
+
+run "rejects_a_key_of_two_clients" {
+  command = plan
+
+  variables {
+    usage_plans = {
+      free = { clients = { acme = { key = { id = "own0001" } } } }
+      pro  = { clients = { globex = { key = { id = "own0001" } } } }
+    }
+  }
+
+  expect_failures = [var.usage_plans]
+}
+
+run "rejects_a_key_without_an_id" {
+  command = plan
+
+  variables {
+    usage_plans = { pro = { clients = { contoso = { key = { id = null } } } } }
+  }
+
+  expect_failures = [var.usage_plans]
+}
+
+run "rejects_a_plan_with_a_rate_of_zero" {
+  command = plan
+
+  variables {
+    usage_plans = { free = { throttling = { rate_limit = 0, burst_limit = 5 } } }
+  }
+
+  expect_failures = [var.usage_plans]
+}
+
+run "rejects_a_plan_with_a_burst_of_zero" {
+  command = plan
+
+  variables {
+    usage_plans = { free = { throttling = { rate_limit = 10, burst_limit = 0 } } }
+  }
+
+  expect_failures = [var.usage_plans]
+}
+
+run "rejects_a_quota_of_zero" {
+  command = plan
+
+  variables {
+    usage_plans = { free = { quota = { limit = 0, period = "DAY" } } }
+  }
+
+  expect_failures = [var.usage_plans]
+}
+
+run "rejects_a_period_that_aws_does_not_have" {
+  command = plan
+
+  variables {
+    usage_plans = { free = { quota = { limit = 1000, period = "YEAR" } } }
+  }
+
+  expect_failures = [var.usage_plans]
+}
+
+run "takes_a_quota_by_day_and_by_week" {
+  command = plan
+
+  variables {
+    usage_plans = {
+      daily  = { quota = { limit = 1, period = "DAY" } }
+      weekly = { quota = { limit = 1, period = "WEEK" } }
+    }
+  }
+
+  assert {
+    condition = (
+      one(aws_api_gateway_usage_plan.this["daily"].quota_settings).period == "DAY" &&
+      one(aws_api_gateway_usage_plan.this["weekly"].quota_settings).period == "WEEK"
+    )
+    error_message = "A quota may be of a day or of a week."
+  }
+}

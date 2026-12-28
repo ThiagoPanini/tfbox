@@ -818,11 +818,19 @@ variable "throttling" {
 
 variable "usage_plans" {
   description = <<-EOT
-    Plans that limit each client that sends an API key, by name. The module creates the key of each client in a CloudFormation stack, so that its value never reaches the state, and links it to the plan.
+    Plans that limit the clients that send their API key in the `x-api-key` header to the routes with `api_key_required`, by the name of the plan. A key identifies and limits its client, but does not authenticate it: whoever has it is taken for the client, so `authorization` of each route still says who may call it. AWS applies the limit and the quota of a plan as targets, not as guarantees.
 
-    - `throttling`: limit of each client of the plan, with `rate_limit`, requests a second, and `burst_limit`.
+    The module creates the key of each client in a CloudFormation stack of its own, named `<name>-client-<client>`, so that its value never reaches the state, and links it to the plan. Whoever applies needs permission in CloudFormation. To hand a client its key, read it by the ID in the `client_key_ids` output:
+
+    ```sh
+    aws apigateway get-api-key --api-key <id> --include-value --query value --output text
+    ```
+
+    A client that moves to another plan keeps its key, and gets 403 for a few seconds. A renamed client, a client of a renamed API and one that takes or leaves `key` get another key. A key that the module creates goes with its client, or with the API, also for the other APIs that take it by ID. AWS puts a key in up to 10 plans, and takes up to 300 plans and 10,000 keys in a region.
+
+    - `throttling`: limit of each client of the plan, with `rate_limit`, requests a second, and `burst_limit`, the burst above it.
     - `quota`: requests that each client of the plan may make in a period, with `limit` and `period`: `DAY`, `WEEK` or `MONTH`.
-    - `clients`: clients of the plan, by name. A client is in one plan.
+    - `clients`: clients of the plan, by name. A client is in one plan. The name of one whose key the module creates has letters, digits and hyphens, with at most 120 characters minus the ones of `name`.
       - `key`: `{ id = <ID of a key that exists> }`, such as the one of another API, for the client to have one key only. Without it, the module creates one.
       - `enabled`: false suspends the client without deleting its key, of a key that the module creates. Defaults to true.
   EOT
@@ -867,6 +875,48 @@ variable "usage_plans" {
   validation {
     condition     = alltrue([for plan in var.usage_plans : alltrue([for client in plan.clients : client.key != null])]) || can(regex("^[A-Za-z][0-9A-Za-z-]*$", var.name))
     error_message = "name must start with a letter and have only letters, digits and hyphens when the module creates the key of a client."
+  }
+
+  # The stack of a key is named <name>-client-<client>, and CloudFormation takes 128 characters.
+  validation {
+    condition = alltrue(flatten([
+      for plan in var.usage_plans : [
+        for client, own in plan.clients : own.key != null || (can(regex("^[0-9A-Za-z-]+$", client)) && length("${var.name}${client}") <= 120)
+      ]
+    ]))
+    error_message = "usage_plans[*].clients must name each client whose key the module creates with letters, digits and hyphens, and with at most 120 characters minus the ones of name, because the two name its CloudFormation stack."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for plan in var.usage_plans : [for client in plan.clients : client.key == null ? true : client.key.id != null]
+    ]))
+    error_message = "usage_plans[*].clients[*].key.id must be the ID of a key that exists, such as one of the output client_key_ids of another API. To have the module create the key, leave out the whole key."
+  }
+
+  validation {
+    condition = alltrue([
+      for ids in [compact(flatten([for plan in var.usage_plans : [for client in plan.clients : try(client.key.id, null)]]))] : length(distinct(ids)) == length(ids)
+    ])
+    error_message = "usage_plans[*].clients[*].key.id must be of one client only: AWS takes a key in one plan of a stage at a time."
+  }
+
+  # With a limit of 0, the API answers 429 to every request of the client.
+  validation {
+    condition = alltrue([
+      for plan in var.usage_plans : plan.throttling == null ? true : try(plan.throttling.rate_limit > 0 && plan.throttling.burst_limit > 0, false)
+    ])
+    error_message = "usage_plans[*].throttling.rate_limit and usage_plans[*].throttling.burst_limit must be greater than 0."
+  }
+
+  validation {
+    condition     = alltrue([for plan in var.usage_plans : plan.quota == null ? true : try(plan.quota.limit > 0, false)])
+    error_message = "usage_plans[*].quota.limit must be greater than 0."
+  }
+
+  validation {
+    condition     = alltrue([for plan in var.usage_plans : plan.quota == null ? true : try(contains(["DAY", "WEEK", "MONTH"], plan.quota.period), false)])
+    error_message = "usage_plans[*].quota.period must be \"DAY\", \"WEEK\" or \"MONTH\"."
   }
 }
 
