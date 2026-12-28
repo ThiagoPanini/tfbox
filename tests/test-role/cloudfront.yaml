@@ -141,6 +141,10 @@ Resources:
             Effect: Allow
             Action: wafv2:*
             Resource: !Sub arn:${AWS::Partition}:wafv2:ca-central-1:${AWS::AccountId}:regional/webacl/tfbox-test-*
+          - Sid: ReadWebAclAssociations
+            Effect: Allow
+            Action: wafv2:GetWebACLForResource
+            Resource: !Sub arn:${AWS::Partition}:wafv2:ca-central-1:${AWS::AccountId}:regional/webacl/*/*
           - Sid: UseManagedRules
             Effect: Allow
             Action:

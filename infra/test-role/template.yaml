@@ -1313,6 +1313,12 @@ Resources:
               - !Sub arn:${AWS::Partition}:wafv2:us-east-1:${AWS::AccountId}:global/webacl/tfbox-test-*
               - !Sub arn:${AWS::Partition}:wafv2:us-east-1:${AWS::AccountId}:global/ipset/tfbox-test-*
               - !Sub arn:${AWS::Partition}:elasticloadbalancing:ca-central-1:${AWS::AccountId}:loadbalancer/app/tfbox-test-*
+          # To say which web ACL a resource has, AWS also checks an asterisk for the name and one
+          # for the id, as a load balancer and a stage of a REST API show.
+          - Sid: ReadWebAclAssociations
+            Effect: Allow
+            Action: wafv2:GetWebACLForResource
+            Resource: !Sub arn:${AWS::Partition}:wafv2:ca-central-1:${AWS::AccountId}:regional/webacl/*/*
           # A web ACL is also checked against the groups of rules that it takes from AWS.
           - Sid: UseManagedRules
             Effect: Allow

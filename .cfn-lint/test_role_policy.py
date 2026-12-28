@@ -91,6 +91,8 @@ ALLOWED = (
         r"wafv2:(Create|Update)WebACL",
         rf"arn:aws:wafv2:(ca-central-1:{ACCOUNT}:regional|us-east-1:{ACCOUNT}:global)/managedruleset/\*",
     ),
+    # To say which web ACL a resource has, AWS also checks this pair of asterisks. It only reads.
+    (r"wafv2:GetWebACLForResource", rf"arn:aws:wafv2:ca-central-1:{ACCOUNT}:regional/webacl/\*/\*"),
     # AWS WAF only writes to a log group whose name starts with aws-waf-logs-.
     (r"logs:\*", rf"arn:aws:logs:ca-central-1:{ACCOUNT}:log-group:aws-waf-logs-tfbox-test-\*"),
 )

@@ -495,6 +495,9 @@ expect_refused "another action on the groups of rules of AWS" UseManagedRules 's
   "wafv2:DeleteWebACL on $waf/managedruleset/*"
 expect_refused "groups of rules of another region" UseManagedRules 's|:wafv2:ca-central-1:|:wafv2:eu-west-1:|' \
   "wafv2:CreateWebACL on arn:aws:wafv2:eu-west-1:123456789012:regional/managedruleset/*"
+# The read of the web ACL of a resource is checked against a pair of asterisks, and only it goes there.
+expect_refused "another read of every web ACL" ReadWebAclAssociations \
+  's/wafv2:GetWebACLForResource$/wafv2:GetWebACL/' "wafv2:GetWebACL on $waf/webacl/*/*"
 # AWS WAF only writes to a log group whose name starts with aws-waf-logs-, so the one of the tests comes after it.
 expect_refused "any log group of a web ACL" WebAclLogGroups \
   's|:log-group:aws-waf-logs-tfbox-test-\*$|:log-group:aws-waf-logs-*|' \
