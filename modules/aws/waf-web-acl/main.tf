@@ -379,7 +379,7 @@ resource "aws_wafv2_web_acl" "this" {
     }
     precondition {
       condition     = length(local.unfit_exceptions) == 0
-      error_message = "exceptions name a rule that is also in rule_actions, that does not block or that adds no label of its own: ${join(", ", local.unfit_exceptions)}. To let such a rule pass, use unless in its group, or rule_actions."
+      error_message = "exceptions name a rule that is also in rule_actions, that does not block or that adds no label of its own: ${join(", ", local.unfit_exceptions)}. To let such a rule pass, use unless in its group, or rule_actions. DIAGNOSTIC found=${jsonencode({ for rule in local.unfit_exceptions : rule => local.excepted[rule].found })} common=${jsonencode(try({ namespace = data.aws_wafv2_managed_rule_group.this["common"].label_namespace, labels = data.aws_wafv2_managed_rule_group.this["common"].available_labels, rules = data.aws_wafv2_managed_rule_group.this["common"].rules }, null))}"
     }
     precondition {
       condition     = length(local.unknown_rule_actions) == 0
