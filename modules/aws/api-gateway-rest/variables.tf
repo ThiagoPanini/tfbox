@@ -950,14 +950,32 @@ variable "policy" {
 
 variable "private" {
   description = <<-EOT
-    Makes the API private, answering only through endpoints of `execute-api` in a network, or null for a public one. Unless `policy` is given, the module writes one that lets in every request through these endpoints, so that a route of `iam` takes any signed request: give `policy` to say who.
+    Makes the API private, which only answers through endpoints of `execute-api` in a network, or null for a public one. Its addresses are always IPv4 and IPv6. Without `domain`, the `url` output goes through the first of the endpoints.
 
-    - `vpc_endpoint_ids`: IDs of the interface endpoints of `execute-api` that reach the API.
+    Unless `policy` is given, the module writes one that lets in every request that comes through these endpoints, and no other. With it:
+
+    - a route of `iam` takes every identity of the account of the API, with or without `execute-api:Invoke`, and every identity of another account that its own account allows to invoke the API;
+    - a `lambda` authorizer that answers with neither an Allow nor a Deny of the route lets the request in, so have it answer with a Deny.
+
+    Give `policy`, which replaces the one of the module, to say who.
+
+    With `domain`, a private API answers at a name of your own, which takes long: AWS takes about 15 minutes to create the domain, which the `apply` waits for, and about another 15 for an endpoint to find it, which it does not. The `apply` ends before the name answers.
+
+    With the private DNS of an endpoint of `execute-api` on, as the `vpc` module has it, nothing in that network reaches a public API by the address that AWS gives it, `<id>.execute-api.<region>.amazonaws.com`. The custom domain name of a public API keeps working.
+
+    A private API that turns public takes a second `apply`, because the first one leaves its endpoints in the state (https://github.com/hashicorp/terraform-provider-aws/issues/42169).
+
+    - `vpc_endpoint_ids`: IDs of the interface endpoints of `execute-api` that reach the API, at least one.
   EOT
   type = object({
     vpc_endpoint_ids = list(string)
   })
   default = null
+
+  validation {
+    condition     = var.private == null ? true : try(length(var.private.vpc_endpoint_ids) > 0 && alltrue([for id in var.private.vpc_endpoint_ids : startswith(id, "vpce-")]), false)
+    error_message = "private.vpc_endpoint_ids must have at least one ID of an interface endpoint of execute-api, such as \"vpce-0123456789abcdef0\"."
+  }
 }
 
 variable "vpc_link" {
@@ -999,17 +1017,19 @@ variable "domain" {
   description = <<-EOT
     Custom domain the API answers at, or null for none. With it, the address that AWS gives the API closes, unless `execute_api_endpoint` is true, and the `url` and `host` outputs are those of the domain. The module writes no DNS record.
 
-    - `name`: the domain, such as `api.example.com`.
+    - `name`: the domain, such as `api.example.com`, in lowercase and without a final dot. `*.example.com` takes every name under `example.com`: it needs a certificate of ACM validated by DNS or by email, and `url` and `host` then keep the `*`, in whose place callers put any name.
     - `id`: ID of a private domain that exists, only to map a private API to it, as the output `domain_id` of the API that created it.
     - `path`: path of the domain that leads to the API, such as `shop` or `shop/v1`, with no slash at either end. Defaults to `""`, the whole domain. Each API on a domain takes a path of its own.
-    - `certificate`: `{ arn = <ARN of a certificate of ACM, in the region of the API> }`. With it, the module creates the domain: regional, or private for a private API. Without it, the module only maps the API to a domain that exists.
-    - `security_policy`: versions of TLS that the domain takes, `TLS_1_2` or one of the `SecurityPolicy_...` of API Gateway. Defaults to `TLS_1_2`.
-    - `mutual_tls`: asks every client for a certificate that the truststore trusts (mutual TLS). Only with `certificate`.
+    - `certificate`: `{ arn = <ARN of a certificate> }`. With it, the module creates the domain: regional, or private for a private API. The certificate is from ACM, in the region of the API, already issued and covering `name`: a server certificate of IAM does not serve. Without it, the module only maps the API to a domain that exists.
+    - `security_policy`: versions of TLS that a domain that the module creates takes, `TLS_1_2`, the default, or one of the `SecurityPolicy_...` of API Gateway. `TLS_1_0` is refused. `mutual_tls`, a `path` with more than one level and an HTTP API on the same domain take `TLS_1_2`.
+    - `mutual_tls`: asks every client for a certificate that the truststore trusts (mutual TLS). Only with `certificate`, because it is a setting of the domain. The address of AWS asks for none, so keep it closed.
       - `truststore_uri`: `s3://<bucket>/<key>` of the PEM file with the certificate authorities that the domain trusts.
       - `truststore_version`: version of that object, in a bucket with versioning.
       - `ownership_verification_certificate_arn`: ARN of a public certificate of ACM for `name`, which proves that the domain is yours, and which AWS requires when `certificate` was imported or issued by a private authority.
 
-    The domain lives and dies with the API that creates it: destroying that API, or taking `certificate` off it, deletes the domain, and the addresses of the other APIs on it go with it.
+    A private API takes a name of its own without `*`, without `mutual_tls` and with one level of `path` at most. The module writes the policy of the domain, which lets in the same endpoints, and lets each of them find the name. AWS turns no public domain into a private one. An endpoint of a network cannot serve two private domains of the same name, and one that reaches a public custom domain should not be given a private one.
+
+    Another API of this module shares the domain with `name = module.<name>.domain_name` and a `path` of its own, and, for a private one, `id = module.<name>.domain_id`. Without `certificate`, a public API takes a regional domain of the same account and region. The domain lives and dies with the API that creates it: destroying that API, or taking `certificate` off it, deletes the domain, and the addresses of the other APIs on it go with it.
   EOT
   type = object({
     name            = string
@@ -1026,8 +1046,53 @@ variable "domain" {
   default = null
 
   validation {
+    condition     = var.domain == null ? true : can(regex("^(\\*\\.)?([a-z0-9-]+\\.)+[a-z0-9-]+$", var.domain.name))
+    error_message = "domain.name must be a domain name in lowercase, without a final dot, such as \"api.example.com\", or \"*.example.com\" for every name under it."
+  }
+
+  validation {
+    condition     = var.domain == null ? true : !startswith(var.domain.path, "/") && !endswith(var.domain.path, "/")
+    error_message = "domain.path must not start or end with a slash, such as \"shop\" or \"shop/v1\", or be \"\" for the whole domain."
+  }
+
+  validation {
+    condition     = var.domain == null ? true : var.domain.mutual_tls == null ? true : var.domain.certificate != null
+    error_message = "domain.mutual_tls is only taken with domain.certificate: a domain that exists keeps its own."
+  }
+
+  validation {
+    condition     = var.domain == null ? true : var.domain.certificate == null ? true : can(regex("^arn:aws[a-z-]*:acm:[a-z0-9-]+:[0-9]{12}:certificate/.+$", var.domain.certificate.arn))
+    error_message = "domain.certificate.arn must be the ARN of a certificate of ACM, such as \"arn:aws:acm:us-east-1:123456789012:certificate/11111111-2222-3333-4444-555555555555\". A server certificate of IAM does not serve."
+  }
+
+  validation {
+    condition     = var.domain == null ? true : can(regex("^(TLS_1_2|SecurityPolicy_[0-9A-Za-z_]+)$", var.domain.security_policy))
+    error_message = "domain.security_policy must be \"TLS_1_2\" or one of the \"SecurityPolicy_...\" of API Gateway, such as \"SecurityPolicy_TLS13_1_3_2025_09\". \"TLS_1_0\" is refused, which takes old and unsafe versions of TLS."
+  }
+
+  validation {
+    condition     = var.domain == null ? true : var.domain.certificate != null ? true : var.domain.security_policy == "TLS_1_2"
+    error_message = "domain.security_policy is only of a domain that the module creates with domain.certificate: a domain that exists keeps its own."
+  }
+
+  validation {
+    condition     = var.domain == null ? true : var.domain.mutual_tls == null ? true : var.domain.security_policy == "TLS_1_2"
+    error_message = "domain.mutual_tls is only taken with the security_policy \"TLS_1_2\"."
+  }
+
+  validation {
+    condition     = var.domain == null ? true : !strcontains(var.domain.path, "/") ? true : var.domain.security_policy == "TLS_1_2"
+    error_message = "domain.path with more than one level, such as \"shop/v1\", is only taken with the security_policy \"TLS_1_2\"."
+  }
+
+  validation {
     condition     = var.domain == null ? true : var.private == null ? true : var.domain.mutual_tls == null && !startswith(var.domain.name, "*.") && !strcontains(var.domain.path, "/")
     error_message = "domain of a private API takes neither mutual_tls, nor a name with \"*\", nor a path with more than one level."
+  }
+
+  validation {
+    condition     = var.domain == null ? true : var.domain.id == null ? true : var.private != null && var.domain.certificate == null
+    error_message = "domain.id is only of a private domain that exists, which a private API takes without certificate: leave it out of a public domain and of one that the module creates."
   }
 
   # The name alone does not say which one: a private name may exist more than once.
@@ -1038,7 +1103,7 @@ variable "domain" {
 }
 
 variable "execute_api_endpoint" {
-  description = "Whether the API answers at the address that AWS gives it, `https://<id>.execute-api.<region>.amazonaws.com/<stage_name>`. Null, the default, keeps it open without `domain` and closes it with one, so that callers reach the API only through the domain."
+  description = "Whether the API answers at the address that AWS gives it, `https://<id>.execute-api.<region>.amazonaws.com/<stage_name>`. Null, the default, keeps it open without `domain` and closes it with one, so that callers reach the API only through the domain. Set to true to keep it open with `domain`, such as for a content delivery network whose origin is that address, and to false to close it without `domain`, for a domain mapped outside of the module."
   type        = bool
   default     = null
 }
@@ -1048,6 +1113,11 @@ variable "ip_address_type" {
   type        = string
   default     = "ipv4"
   nullable    = false
+
+  validation {
+    condition     = contains(["ipv4", "dualstack"], var.ip_address_type)
+    error_message = "ip_address_type must be \"ipv4\" or \"dualstack\"."
+  }
 }
 
 variable "stage_name" {

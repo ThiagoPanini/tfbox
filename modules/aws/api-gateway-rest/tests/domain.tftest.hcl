@@ -87,9 +87,7 @@ run "answers_at_a_domain_of_its_own" {
   }
 }
 
-# mutual_tls is left out of the apply of the examples as a security boundary: the test role reads no object of a
-# bucket, where the truststore is.
-run "takes_another_policy_and_asks_for_a_certificate" {
+run "takes_another_security_policy" {
   command = plan
 
   variables {
@@ -99,6 +97,30 @@ run "takes_another_policy_and_asks_for_a_certificate" {
       name            = "shop.example.com"
       certificate     = { arn = "arn:aws:acm:ca-central-1:123456789012:certificate/1" }
       security_policy = "SecurityPolicy_TLS13_1_3_2025_09"
+    }
+  }
+
+  assert {
+    condition = (
+      aws_api_gateway_domain_name.this[0].security_policy == "SecurityPolicy_TLS13_1_3_2025_09" &&
+      aws_api_gateway_domain_name.this[0].endpoint_access_mode == "BASIC" &&
+      aws_api_gateway_domain_name.this[0].endpoint_configuration[0].ip_address_type == "dualstack" &&
+      aws_api_gateway_rest_api.this.disable_execute_api_endpoint == false &&
+      output.url == "https://shop.example.com"
+    )
+    error_message = "The domain must take what was asked, and keep the address of AWS open when told."
+  }
+}
+
+# mutual_tls is left out of the apply of the examples as a security boundary: the test role reads no object of a
+# bucket, where the truststore is.
+run "asks_every_client_for_a_certificate" {
+  command = plan
+
+  variables {
+    domain = {
+      name        = "shop.example.com"
+      certificate = { arn = "arn:aws:acm:ca-central-1:123456789012:certificate/1" }
       mutual_tls = {
         truststore_uri                         = "s3://trust/roots.pem"
         truststore_version                     = "v1"
@@ -109,15 +131,11 @@ run "takes_another_policy_and_asks_for_a_certificate" {
 
   assert {
     condition = (
-      aws_api_gateway_domain_name.this[0].endpoint_access_mode == "BASIC" &&
-      aws_api_gateway_domain_name.this[0].endpoint_configuration[0].ip_address_type == "dualstack" &&
       aws_api_gateway_domain_name.this[0].mutual_tls_authentication[0].truststore_uri == "s3://trust/roots.pem" &&
       aws_api_gateway_domain_name.this[0].mutual_tls_authentication[0].truststore_version == "v1" &&
-      aws_api_gateway_domain_name.this[0].ownership_verification_certificate_arn == "arn:aws:acm:ca-central-1:123456789012:certificate/2" &&
-      aws_api_gateway_rest_api.this.disable_execute_api_endpoint == false &&
-      output.url == "https://shop.example.com"
+      aws_api_gateway_domain_name.this[0].ownership_verification_certificate_arn == "arn:aws:acm:ca-central-1:123456789012:certificate/2"
     )
-    error_message = "The domain must take what was asked, and keep the address of AWS open when told."
+    error_message = "The domain must ask for the certificate of the clients."
   }
 }
 
@@ -367,4 +385,175 @@ run "rejects_a_private_name_that_exists_without_its_id" {
   }
 
   expect_failures = [var.domain]
+}
+
+run "rejects_a_domain_name_with_capital_letters" {
+  command = plan
+
+  variables {
+    domain = { name = "Shop.example.com" }
+  }
+
+  expect_failures = [var.domain]
+}
+
+run "rejects_a_domain_without_a_name" {
+  command = plan
+
+  variables {
+    domain = { name = null }
+  }
+
+  expect_failures = [var.domain]
+}
+
+run "rejects_a_path_with_a_slash_at_its_start" {
+  command = plan
+
+  variables {
+    domain = { name = "api.example.com", path = "/shop" }
+  }
+
+  expect_failures = [var.domain]
+}
+
+run "rejects_a_path_with_a_slash_at_its_end" {
+  command = plan
+
+  variables {
+    domain = { name = "api.example.com", path = "shop/" }
+  }
+
+  expect_failures = [var.domain]
+}
+
+run "rejects_mutual_tls_on_a_domain_that_exists" {
+  command = plan
+
+  variables {
+    domain = { name = "api.example.com", mutual_tls = { truststore_uri = "s3://trust/roots.pem" } }
+  }
+
+  expect_failures = [var.domain]
+}
+
+run "rejects_a_certificate_of_iam" {
+  command = plan
+
+  variables {
+    domain = { name = "api.example.com", certificate = { arn = "arn:aws:iam::123456789012:server-certificate/shop" } }
+  }
+
+  expect_failures = [var.domain]
+}
+
+run "rejects_tls_1_0" {
+  command = plan
+
+  variables {
+    domain = { name = "api.example.com", certificate = { arn = "arn:aws:acm:ca-central-1:123456789012:certificate/1" }, security_policy = "TLS_1_0" }
+  }
+
+  expect_failures = [var.domain]
+}
+
+run "rejects_mutual_tls_with_another_security_policy" {
+  command = plan
+
+  variables {
+    domain = {
+      name            = "api.example.com"
+      certificate = { arn = "arn:aws:acm:ca-central-1:123456789012:certificate/1" }
+      security_policy = "SecurityPolicy_TLS13_1_3_2025_09"
+      mutual_tls      = { truststore_uri = "s3://trust/roots.pem" }
+    }
+  }
+
+  expect_failures = [var.domain]
+}
+
+run "rejects_two_levels_of_path_with_another_security_policy" {
+  command = plan
+
+  variables {
+    domain = {
+      name            = "api.example.com"
+      path            = "shop/v1"
+      certificate = { arn = "arn:aws:acm:ca-central-1:123456789012:certificate/1" }
+      security_policy = "SecurityPolicy_TLS13_1_3_2025_09"
+    }
+  }
+
+  expect_failures = [var.domain]
+}
+
+run "rejects_a_security_policy_for_a_domain_that_exists" {
+  command = plan
+
+  variables {
+    domain = { name = "api.example.com", security_policy = "SecurityPolicy_TLS13_1_3_2025_09" }
+  }
+
+  expect_failures = [var.domain]
+}
+
+run "rejects_the_id_of_a_public_domain" {
+  command = plan
+
+  variables {
+    domain = { name = "api.example.com", id = "abc123" }
+  }
+
+  expect_failures = [var.domain]
+}
+
+run "rejects_the_id_of_a_domain_that_the_module_creates" {
+  command = plan
+
+  variables {
+    private = { vpc_endpoint_ids = ["vpce-1"] }
+    domain  = { name = "shop.internal.example.com", id = "abc123", certificate = { arn = "arn:aws:acm:ca-central-1:123456789012:certificate/1" } }
+  }
+
+  expect_failures = [var.domain]
+}
+
+run "rejects_a_private_api_without_endpoints" {
+  command = plan
+
+  variables {
+    private = { vpc_endpoint_ids = [] }
+  }
+
+  expect_failures = [var.private]
+}
+
+run "rejects_what_is_not_an_endpoint" {
+  command = plan
+
+  variables {
+    private = { vpc_endpoint_ids = ["vpc-0123456789abcdef0"] }
+  }
+
+  expect_failures = [var.private]
+}
+
+run "rejects_a_private_api_without_a_list_of_endpoints" {
+  command = plan
+
+  variables {
+    private = { vpc_endpoint_ids = null }
+  }
+
+  expect_failures = [var.private]
+}
+
+run "rejects_addresses_that_aws_does_not_take" {
+  command = plan
+
+  variables {
+    ip_address_type = "ipv6"
+  }
+
+  expect_failures = [var.ip_address_type]
 }
