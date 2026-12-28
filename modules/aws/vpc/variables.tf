@@ -128,6 +128,8 @@ variable "interface_endpoints" {
   description = <<-EOT
     Paid endpoints of other AWS services, in the private subnets, by the short name of the service, such as `{ secretsmanager = {} }`. They answer by the usual name of the service, so nothing changes in who calls it, and they take HTTPS only from the range of the VPC. None by default. Each one is charged by the hour in each zone and by the GB, even when idle: about US$ 7 a month in each zone in `us-east-1` and US$ 15 in `sa-east-1`, plus the GB (https://aws.amazon.com/privatelink/pricing/, December 2026). An ECS service with endpoints alone, without a NAT gateway, costs more: the two of ECR, the logs and the secrets in two zones add up to about US$ 58 a month in `us-east-1`. A VPC takes only one endpoint of each service with its usual name, so it belongs to the VPC and not to an application.
 
+    With `execute-api`, nothing in the VPC reaches a public API of API Gateway by the address that AWS gives it, `<id>.execute-api.<region>.amazonaws.com`, because the private DNS of the endpoint answers for those names too. The custom domain name of a public API keeps working (https://docs.aws.amazon.com/apigateway/latest/developerguide/apigateway-private-api-create.html).
+
     - `service_name`: Whole name of the service, for one that does not follow `com.amazonaws.<region>.<key>`, such as `aws.sagemaker.us-east-1.notebook`.
     - `availability_zones`: Zones of `availability_zones` where the endpoint has an address, to pay for fewer. All of them by default.
   EOT

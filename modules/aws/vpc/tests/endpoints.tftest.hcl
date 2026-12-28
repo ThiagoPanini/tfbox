@@ -60,16 +60,31 @@ override_resource {
   values          = { id = "subnet-private-b" }
 }
 
+# AWS gives several names to an endpoint: the one of every zone, one of each zone and, with private DNS,
+# the usual one of the service.
 override_resource {
   target          = aws_vpc_endpoint.interface["secretsmanager"]
   override_during = plan
-  values          = { id = "vpce-secretsmanager" }
+  values = {
+    id = "vpce-secretsmanager"
+    dns_entry = [
+      { dns_name = "vpce-secretsmanager.secretsmanager.us-east-1.vpce.amazonaws.com", hosted_zone_id = "Z-regional" },
+      { dns_name = "vpce-secretsmanager-us-east-1a.secretsmanager.us-east-1.vpce.amazonaws.com", hosted_zone_id = "Z-regional" },
+      { dns_name = "secretsmanager.us-east-1.amazonaws.com", hosted_zone_id = "Z-private" },
+    ]
+  }
 }
 
 override_resource {
   target          = aws_vpc_endpoint.interface["notebook"]
   override_during = plan
-  values          = { id = "vpce-notebook" }
+  values = {
+    id = "vpce-notebook"
+    dns_entry = [
+      { dns_name = "vpce-notebook.notebook.us-east-1.vpce.sagemaker.aws", hosted_zone_id = "Z-notebook" },
+      { dns_name = "vpce-notebook-us-east-1b.notebook.us-east-1.vpce.sagemaker.aws", hosted_zone_id = "Z-notebook" },
+    ]
+  }
 }
 
 variables {
@@ -159,7 +174,7 @@ run "charges_for_no_endpoint_by_default" {
     condition = (
       length(aws_vpc_endpoint.interface) == 0 && length(aws_security_group.endpoints) == 0
       && length(aws_vpc_security_group_ingress_rule.endpoints) == 0 && output.endpoint_security_group_id == null
-      && length(output.interface_endpoint_ids) == 0
+      && length(output.interface_endpoint_ids) == 0 && length(output.interface_endpoint_dns) == 0
     )
     error_message = "There must be no paid endpoint, and no security group for them."
   }
@@ -221,6 +236,14 @@ run "puts_the_endpoints_of_other_services_in_the_private_subnets" {
   assert {
     condition     = output.interface_endpoint_ids == { notebook = "vpce-notebook", secretsmanager = "vpce-secretsmanager" }
     error_message = "The IDs of the endpoints must come out, by the key."
+  }
+
+  assert {
+    condition = output.interface_endpoint_dns == {
+      notebook       = { dns_name = "vpce-notebook.notebook.us-east-1.vpce.sagemaker.aws", zone_id = "Z-notebook" }
+      secretsmanager = { dns_name = "vpce-secretsmanager.secretsmanager.us-east-1.vpce.amazonaws.com", zone_id = "Z-regional" }
+    }
+    error_message = "The name of every zone of each endpoint and the zone of that name must come out, by the key."
   }
 }
 
