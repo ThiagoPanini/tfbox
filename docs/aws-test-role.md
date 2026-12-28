@@ -67,6 +67,18 @@ AWS_PROFILE=tfbox aws iam create-service-linked-role --aws-service-name ops.apig
 
 As permissões dela também são fixadas pela AWS, e ela fica na conta: nem a stack nem a limpeza a apagam.
 
+### Service-linked role do RDS
+
+O RDS usa uma role própria, `AWSServiceRoleForRDS`, que a AWS cria com o primeiro banco da conta, se quem pede puder. O papel de teste não pode. Se a conta nunca teve um banco, ela precisa ser criada uma vez, antes do primeiro apply que cria um, por quem cria a do Elastic Load Balancing e com a mesma sessão:
+
+```bash
+AWS_PROFILE=tfbox aws iam get-role --role-name AWSServiceRoleForRDS --query Role.RoleName
+# só se a resposta for NoSuchEntity
+AWS_PROFILE=tfbox aws iam create-service-linked-role --aws-service-name rds.amazonaws.com --query Role.RoleName
+```
+
+As permissões dela também são fixadas pela AWS, e ela fica na conta: nem a stack nem a limpeza a apagam.
+
 ## Regras para exemplos e testes
 
 O que foge disto recebe `AccessDenied`:
@@ -85,6 +97,7 @@ O que foge disto recebe `AccessDenied`:
 - Nenhum exemplo grava objeto num bucket. A trava de objetos só aparece no modo `GOVERNANCE`, por 1 dia e num bucket sem objetos. O modo `COMPLIANCE`, que ninguém desfaz, é recusado por `check:standard`.
 - Um serviço ECS não tem IP público.
 - Um load balancer é interno.
+- Um banco do RDS não tem endereço público e é `db.t3.micro`, `db.t4g.micro` ou `db.t4g.small`. As tags do exemplo levam a `Name` de teste: sem ela, o papel não cria o security group do banco.
 - O certificado de um listener é um certificado de servidor do IAM (`aws_iam_server_certificate`). O do domínio de uma API é importado no ACM (`aws_acm_certificate`), porque o API Gateway só aceita certificado de lá.
 - A rede é a VPC padrão da região, lida por data sources. Só os exemplos do `vpc` criam a própria rede.
 - Nenhum exemplo põe serviço ECS, load balancer ou função numa rede nova. O serviço e a função, o IAM recusa.
@@ -94,7 +107,7 @@ Três regras o IAM não cobra:
 
 - **Nenhum exemplo inicia uma tarefa ECS.** O serviço pede zero tarefas, e a escala dele tem mínimo zero, porque com mínimo 1 o Application Auto Scaling iniciaria uma em segundos. A opção que exige uma tarefa fica fora do apply real, pelo motivo de fronteira de segurança do [padrão de módulo](module-standard.md#testes).
 - **Nenhuma política de exemplo nega exclusão.** Uma política de bucket que nega `s3:DeleteBucket` ou `s3:DeleteObject*` a todos vale também para a limpeza, e o bucket fica na conta.
-- **Nenhum exemplo guarda num segredo um valor que sirva para alguma coisa.** O papel lê o valor de todo segredo de teste, e o exemplo está num repositório público: o valor é inventado.
+- **Nenhum exemplo guarda num segredo um valor que sirva para alguma coisa.** O papel lê o valor de todo segredo de teste, e o exemplo está num repositório público: o valor é inventado. A senha de um banco de teste é a exceção: o módulo a sorteia, e o banco vive minutos numa rede privada.
 
 ## Pedir uma permissão nova
 
@@ -113,20 +126,20 @@ Antes de escrever a permissão, confira as fontes:
 
 Para um serviço novo:
 
-- acrescente `<serviço>:*` e o ARN com o prefixo `tfbox-test-` à declaração `TestResources`. O que só uma parte opcional de um módulo usa, ou não cabe mais na primeira política, vai na segunda, `TestRoleOptionalPolicy`, e o que é do API Gateway, do ACM ou do Cloud Map, na terceira, `TestRoleApiPolicy`. O que é das redes fica em `TestRoleNetworkPolicy`, o que é do CloudFront e do log dele, em `TestRoleCloudFrontPolicy`, e o que é do Secrets Manager, em `TestRoleSecretsPolicy`;
+- acrescente `<serviço>:*` e o ARN com o prefixo `tfbox-test-` à declaração `TestResources`. O que só uma parte opcional de um módulo usa, ou não cabe mais na primeira política, vai na segunda, `TestRoleOptionalPolicy`, e o que é do API Gateway, do ACM ou do Cloud Map, na terceira, `TestRoleApiPolicy`. O que é das redes fica em `TestRoleNetworkPolicy`, o que é do CloudFront e do log dele, em `TestRoleCloudFrontPolicy`, o que é do Secrets Manager, em `TestRoleSecretsPolicy`, e o que é dos bancos, com os logs deles, em `TestRoleDatabasePolicy`;
 - se o ARN só leva um identificador, confine pela tag `Name`, como nas declarações de security group: criar só com a tag no pedido, escrever tag só como parte da criação, e agir só sobre o que já a leva. Use uma declaração por tipo de recurso, porque a política permite todo par de ação e recurso de uma declaração;
 - se o ARN só leva um identificador e o recurso não aceita condição por tag, como uma zona do Route 53, procure na referência de autorização uma condição sobre aquilo em que a ação mexe, como o nome do registro em `route53:ChangeResourceRecordSets`. Com `ForAllValues`, exija também `Null`, porque esse operador passa quando a chave não vem no pedido. O que nenhuma condição confina alcança a conta toda: libere só o que o módulo precisar e registre em ["Limites conhecidos"](#limites-conhecidos) o que fica ao alcance;
 - acrescente à declaração `List` a ação de listagem de que a limpeza precisa;
 - acrescente à declaração `DenyDataAccessInvocationAndNewKeys` as ações que leem dados ou executam código;
 - ensine a limpeza, em `mise-tasks/ci/sweep`, a listar e apagar os recursos dele, com o caso em `mise-tasks/test/ci/sweep`, que roda sozinho com `mise run test:ci:sweep`.
 
-`mise run check:test-role` mostra o tamanho de cada política. Ele recusa a que passa do limite do IAM, de 6144 caracteres sem contar espaços, e a que permite algo fora do prefixo, no nome ou na tag `Name`, sem exceção declarada. Listar passa em qualquer recurso, menos as distribuições do CloudFront (`cloudfront:ListDistributions*`). As exceções (`ALLOWED`) e as formas aceitas de confinar por uma condição, na tag `Name`, no nome do registro, na região ou na VPC (`ALLOWED_BY_CONDITION`), estão em `.cfn-lint/test_role_policy.py`, e acrescentar uma é mudar a fronteira de segurança. A exceção nova leva, em `mise-tasks/test/test-role`, o caso em que a forma mais larga é recusada, e `mise run test:test-role` o roda.
+`mise run check:test-role` mostra o tamanho de cada política. Ele recusa a que passa do limite do IAM, de 6144 caracteres sem contar espaços, e a que permite algo fora do prefixo, no nome ou na tag `Name`, sem exceção declarada. Listar passa em qualquer recurso, menos as distribuições do CloudFront (`cloudfront:ListDistributions*`). As exceções (`ALLOWED`) e as formas aceitas de confinar por uma condição, na tag `Name`, no nome do registro, na região, na VPC ou em quem faz o pedido (`ALLOWED_BY_CONDITION`), estão em `.cfn-lint/test_role_policy.py`, e acrescentar uma é mudar a fronteira de segurança. A exceção nova leva, em `mise-tasks/test/test-role`, o caso em que a forma mais larga é recusada, e `mise run test:test-role` o roda.
 
 O `apply.sh` envia o template sem as linhas que são só comentário: com elas, ele passa dos 51.200 bytes que o CloudFormation aceita sem um bucket. `mise run check:test-role` mostra o tamanho enviado, recusa o que passa do limite e recusa o template que, sem essas linhas, não é lido igual.
 
 ## O que o papel pode e não pode
 
-- Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch, EventBridge, ECS, ECR, EC2, Application Auto Scaling, Elastic Load Balancing, S3, IAM, API Gateway, ACM, Cloud Map, CloudFront e Secrets Manager. As exceções ao prefixo e à região são o Route 53, o CloudFront e o log dos dois, nos três itens seguintes.
+- Age sobre recursos `tfbox-test-*`, só em `ca-central-1` (o IAM é global), nos serviços SQS, SNS, DynamoDB, Lambda, CloudWatch, EventBridge, ECS, ECR, EC2, Application Auto Scaling, Elastic Load Balancing, S3, IAM, API Gateway, ACM, Cloud Map, CloudFront, RDS e Secrets Manager. As exceções ao prefixo e à região são o Route 53, o CloudFront e o log dos dois, nos três itens seguintes.
 - No Route 53, que é global e que o IAM avalia como `us-east-1`, cria, lê, marca com tag e apaga zonas públicas, liga o log de consultas delas e só muda registro cujo nome casa com `*tfbox-test-*.test`. Só cria zona privada por meio de um serviço da AWS (`aws:ViaAWSService`), como o Cloud Map faz com a de um namespace. Não muda o comentário, a recuperação acelerada nem o DNSSEC de uma zona, e não registra nem transfere domínio. O que ele alcança numa zona de verdade está em ["Limites conhecidos"](#zonas-do-route-53).
 - No CloudWatch Logs em `us-east-1`, cria, altera e apaga os log groups `/aws/route53/tfbox-test-*` e `/aws/cloudfront/tfbox-test-*`, e as fontes e os destinos de entrega de log com o prefixo. Cria entregas de log entre uma fonte e um destino de teste, e só lê e apaga as que levam a tag de teste. Nessa região e em `ca-central-1`, cria, troca e apaga as políticas de recurso de log da conta. Em outra região, não age sobre logs.
 - No CloudFront, que é global e que o IAM avalia como `us-east-1`, cria distribuições, origens em VPC, funções e KeyValueStores com a tag de teste. Numa função com o prefixo no nome, faz tudo menos rodá-la com `TestFunction`, que a política nega. Lê, muda e apaga as distribuições com a tag e liga o log delas. Das origens em VPC e dos KeyValueStores que a levam, lê e apaga. O ARN de um KeyValueStore leva um identificador, e não o nome: quem o confina é essa tag, e não o prefixo. Numa distribuição e numa origem em VPC, a tag só é escrita na criação. Cria controles de acesso e políticas de cabeçalhos com qualquer nome, e lê e apaga qualquer um, sem mudar nenhum. Não cria política de cache nem de pedido à origem, e não invalida o cache de uma distribuição. **Não lista distribuições**: a listagem mostra os cabeçalhos que cada uma manda às origens, onde costuma haver um segredo. O que ele alcança fora dos testes está em ["Limites conhecidos"](#cloudfront).
@@ -145,11 +158,30 @@ O `apply.sh` envia o template sem as linhas que são só comentário: com elas, 
 - No API Gateway, cria APIs do `apigatewayv2` (HTTP e WebSocket), pontes para a rede privada e domínios. Muda e apaga as APIs e as pontes com a tag de teste, e os domínios cujo nome começa com o prefixo. Para o log de acesso, cria, muda e apaga entregas de log, só em `ca-central-1`. Um stage, uma ponte e um domínio nascem marcados, e a AWS confere isso à parte, em `apigateway:TagResource`, na coleção. Não cria REST API e não chama API.
 - No ACM, importa certificados com a tag de teste, e lê e apaga os que a levam. Lista e descreve todos os da região. Não pede certificado ao ACM, não exporta chave privada, só marca um certificado na importação e não reimporta um que existe, porque a reimportação não leva tags.
 - No Cloud Map, cria namespaces de DNS privado e serviços de descoberta com a tag de teste, e muda e apaga os que a levam. Não registra nem tira instância: quem registra é o ECS, pela role dele. Lista as de um serviço, porque o provider as lista antes de apagar um serviço com `force_destroy`.
-- Toda role que ele cria leva o boundary, que ele não consegue remover. As exceções são três service-linked roles, as únicas desse tipo que ele pode criar: a do ECS, a do Application Auto Scaling para o ECS e a das origens em VPC do CloudFront. As permissões delas são fixadas pela AWS, e só o serviço de cada uma a assume. A do [Elastic Load Balancing](#service-linked-role-do-elastic-load-balancing), a do [Contributor Insights do DynamoDB](#service-linked-role-do-contributor-insights-do-dynamodb) e a do [API Gateway](#service-linked-role-do-api-gateway) são criadas à parte. Só passa roles de teste, e só ao Lambda, às tarefas do ECS, ao API Gateway, ao S3 e ao registro de conexões de uma rede.
+- Toda role que ele cria leva o boundary, que ele não consegue remover. As exceções são três service-linked roles, as únicas desse tipo que ele pode criar: a do ECS, a do Application Auto Scaling para o ECS e a das origens em VPC do CloudFront. As permissões delas são fixadas pela AWS, e só o serviço de cada uma a assume. A do [Elastic Load Balancing](#service-linked-role-do-elastic-load-balancing), a do [Contributor Insights do DynamoDB](#service-linked-role-do-contributor-insights-do-dynamodb), a do [API Gateway](#service-linked-role-do-api-gateway) e a do [RDS](#service-linked-role-do-rds) são criadas à parte. Só passa roles de teste, e só ao Lambda, às tarefas do ECS, ao API Gateway, ao S3, ao registro de conexões de uma rede e ao monitoramento do RDS.
 - Não altera a si mesmo, as próprias políticas nem o boundary.
 - Só é assumido por este repositório, pelo environment `aws-test`, que só aceita as branches `feature/*`.
 
 **Nenhum contêiner de teste roda, mas não é o IAM que garante isso.** O IAM não limita quantas tarefas um serviço pede, e o auto scaling pode aumentá-las com a própria role. A garantia vem de duas coisas: os exemplos pedem zero tarefas, e uma tarefa de teste não teria IP público nem outra rota para a internet, de onde vem a imagem. O IAM cobra a rota: um serviço só vai às subnets da VPC padrão, que não tem NAT, endpoint nem IPv6. Sem a imagem, o contêiner não começa.
+
+### Bancos do RDS
+
+O módulo relê a senha que guarda com a permissão dos [segredos de teste](#secrets-manager): é a única leitura de dados que um banco pede, e a senha que o RDS guarda o papel não lê.
+
+| Permite | Como fica confinado |
+| --- | --- |
+| Criar, mudar e apagar bancos, snapshots, assinaturas de aviso e grupos de subnets, parâmetros e opções | Pelo nome, `tfbox-test-*` |
+| Criar e mudar um banco no grupo de opções padrão da AWS (`og:default:*`) | Ninguém muda esse grupo. É o que a AWS confere num banco sem opções |
+| Criar, mudar e apagar log groups `/aws/rds/instance/tfbox-test-*` | Pelo nome |
+| Criar e marcar o segredo de uma senha gerida pelo RDS, `rds!db-*` | Só quando o pedido vem de um serviço da AWS (`aws:ViaAWSService`). O nome não diz de que banco é, mas o papel só alcança bancos de teste |
+| Listar bancos, snapshots, grupos e assinaturas | A região inteira, porque a AWS não aceita condição |
+| Passar uma role de teste a `monitoring.rds.amazonaws.com` | Pelo nome da role |
+
+| Nega | Por quê |
+| --- | --- |
+| Criar ou restaurar um banco com endereço público | `rds:PubliclyAccessible` |
+| Uma classe fora de `db.t3.micro`, `db.t4g.micro` e `db.t4g.small` | Custo. A chave `rds:DatabaseClass` não vem nos pedidos dos grupos, daí o `Null` |
+| Baixar logs, e exportar e compartilhar snapshot | Leem dados ou os levam para fora |
 
 ## Limpar sobras
 
@@ -173,7 +205,7 @@ gh workflow run apply.yml --ref <branch>
 
 O IAM não fecha estes pontos. Quem controla o código que roda numa branch `feature/` controla o que o papel faz.
 
-- `ca-central-1` é reservada aos testes: **não crie nada nela**. Listagens não aceitam restrição por prefixo, e a limpeza depende delas, então o papel enxerga o que existir na região, inclusive as variáveis de ambiente das funções Lambda (`lambda:ListFunctions`) e das task definitions (`ecs:DescribeTaskDefinition`), e o nome de todo cluster, serviço, repositório, alarme, load balancer e target group. Vê também, com as tags, as APIs, os domínios, as pontes, os certificados, os namespaces e os serviços do Cloud Map, com as instâncias deles.
+- `ca-central-1` é reservada aos testes: **não crie nada nela**. Listagens não aceitam restrição por prefixo, e a limpeza depende delas, então o papel enxerga o que existir na região, inclusive as variáveis de ambiente das funções Lambda (`lambda:ListFunctions`) e das task definitions (`ecs:DescribeTaskDefinition`), e o nome de todo cluster, serviço, repositório, alarme, load balancer, target group, banco, snapshot e segredo, este com a descrição e as tags. Vê também, com as tags, as APIs, os domínios, as pontes, os certificados, os namespaces e os serviços do Cloud Map, com as instâncias deles.
 - **A VPC padrão não pode ganhar NAT, endpoint nem IPv6.** O internet gateway que ela já tem só atende quem tem IP público. Qualquer outra saída deixaria uma tarefa de teste puxar a imagem e rodar. Uma rede de teste pode ter saída, porque nenhum serviço vai para ela. A [limpeza](#limpar-sobras) reprova se a VPC padrão ganhar uma das três.
 - Quem controla a branch pode pedir uma tarefa, no serviço ou no mínimo da escala. Ela ficaria sem rota e falharia ao puxar a imagem.
 - Duas permissões só aceitam `*`. Desregistrar task definition (`ecs:DeregisterTaskDefinition`) alcançaria uma de fora dos testes. O token de login do ECR (`ecr:GetAuthorizationToken`) vale por 12 horas, mais que a sessão da CI, mas só abre o que a política já permite: os repositórios de teste.
@@ -181,6 +213,9 @@ O IAM não fecha estes pontos. Quem controla o código que roda numa branch `fea
 - Nenhuma ação que cria um listener ou uma regra é conferida contra o target group de destino, e a política não olha os security groups nem as subnets de um load balancer. Um load balancer de teste poderia encaminhar para um target group de fora dos testes, se a região tivesse um.
 - O ARN de um bucket não leva a conta nem a região. O papel alcançaria um bucket `tfbox-test-*` de outra conta que o deixasse entrar. O nome também é único entre todas as contas: se alguém já o usa, a criação falha.
 - O S3 pode chamar uma função de teste, e o IAM não exige `source_arn` em `lambda:AddPermission`: um exemplo que o omitisse abriria a função aos avisos de qualquer bucket, inclusive de outra conta.
+- **Um banco de teste que já exista pode virar público:** `rds:PubliclyAccessible` não vale em `ModifyDBInstance`. Os security groups de teste e a falta de dados limitam o estrago. Também não está provado que a negação veja um pedido de criação que não diz se o banco é público: sem grupo de subnets, ou no grupo `default`, o RDS o faria público.
+- **Um banco de teste que já exista pode crescer:** a AWS liga `rds:DatabaseClass` ao banco, e não está provado que numa mudança a chave traga a classe pedida, e não a atual.
+- Num banco, o custo só é confinado pela classe. A política não olha o tamanho nem o desempenho do disco, a segunda zona nem quantos bancos há.
 - O IAM também não olha o modo de trava que um bucket dá por padrão aos objetos. Só o `check:standard` barra o `COMPLIANCE`. Como o papel não grava objeto, o estrago possível é um serviço da AWS entregar um log num bucket travado.
 - O IAM é global: o papel lista todas as roles da conta, com a política de confiança de cada uma, todas as políticas e todos os certificados de servidor, sem a chave. A listagem do S3 também mostra o nome dos buckets de todas as regiões.
 - Uma regra de teste do EventBridge pode casar com **qualquer evento do barramento padrão da região de teste** e entregá-lo a uma função de teste, que tem saída para a internet. O IAM não distingue regra agendada de regra por padrão de evento. Ao trocar de região, evite `us-east-1`, `us-east-2`, `us-west-2`, `eu-north-1` e `ap-southeast-2`, que recebem eventos globais, de login no console ou cópias do AWS Health.

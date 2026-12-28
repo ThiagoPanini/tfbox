@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+#MISE description="Prove how ci:sweep deletes databases of RDS and what goes with them"
+#MISE hide=true
+#MISE quiet=true
+set -euo pipefail
+
+. tests/ci/lib.sh
+use_fakes
+
+new_case "database with all that goes with it"
+cat >"$FAKE_AWS" <<'JSON'
+{
+  "event_subscriptions": {"tfbox-test-7-a": {}},
+  "databases": {"tfbox-test-7-a": {"uses": ["tfbox-test-7-a-subnets", "tfbox-test-7-a-pg", "tfbox-test-7-a-og", "sg-1"]}},
+  "database_snapshots": {"tfbox-test-7-a-final": {"uses": ["tfbox-test-7-a-og"]}},
+  "database_subnet_groups": {"tfbox-test-7-a-subnets": {}},
+  "database_parameter_groups": {"tfbox-test-7-a-pg": {}},
+  "database_option_groups": {"tfbox-test-7-a-og": {}},
+  "secrets": {"tfbox-test-7-a-credentials": {}},
+  "security_groups": {"sg-1": {"Name": "tfbox-test-7-a"}},
+  "log_groups": ["/aws/rds/instance/tfbox-test-7-a/postgresql", "/aws/rds/instance/tfbox-test-7-a/upgrade"]
+}
+JSON
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{}'
+# The order of the spec, and the log groups after the database, which would create them again.
+order=("event subscription" "database" "database snapshot" "database subnet group" "database parameter group"
+  "database option group" "secret" "security group")
+for ((i = 1; i < ${#order[@]}; i++)); do
+  expect_absent "deleting ${order[i]} tfbox*deleting ${order[i - 1]} tfbox"
+done
+expect_absent "deleting log group*deleting database tfbox"
+
+# AWS refuses to delete one that is protected, and the fake one with a final snapshot or with
+# automated backups.
+new_case "database with the deletion protection on"
+echo '{"databases": {"tfbox-test-7-a": {}}, "protected": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
+expect passes "deleting database tfbox-test-7-a" "${sweep[@]}"
+expect_account '{}'
+
+# A database takes minutes to be created and to be deleted, and AWS takes no deletion of
+# it meanwhile. The run goes on until it is gone.
+new_case "database that is still being created"
+creating='{"databases": {"tfbox-test-7-a": {"status": "creating"}}, "protected": ["tfbox-test-7-a"]}'
+echo "$creating" >"$FAKE_AWS"
+refused="An error occurred (InvalidDBInstanceState) when calling the ModifyDBInstance operation"
+expect fails "cannot delete database tfbox-test-7-a: $refused" "${sweep_once[@]}"
+echo "$creating" >"$FAKE_AWS"
+expect passes "AWS only let go of database tfbox-test-7-a after " "${sweep[@]}"
+expect_account '{}'
+
+new_case "database that is already being deleted"
+echo '{"databases": {"tfbox-test-7-a": {"status": "deleting"}}}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{}'
+
+# That AWS accepts the deletion of a database is not enough: it may be gone only minutes later.
+new_case "database that is still being deleted when the time is up"
+echo '{"databases": {"tfbox-test-7-a": {}}}' >"$FAKE_AWS"
+expect fails "cannot delete database tfbox-test-7-a: AWS still lists it" "${sweep_once[@]}"
+
+new_case "groups that a database holds"
+held='{
+  "databases": {"tfbox-test-7-a": {"uses": ["tfbox-test-7-a-subnets", "tfbox-test-7-a-pg", "tfbox-test-7-a-og", "sg-1"]}},
+  "database_subnet_groups": {"tfbox-test-7-a-subnets": {}},
+  "database_parameter_groups": {"tfbox-test-7-a-pg": {}},
+  "database_option_groups": {"tfbox-test-7-a-og": {}},
+  "security_groups": {"sg-1": {"Name": "tfbox-test-7-a"}}
+}'
+echo "$held" >"$FAKE_AWS"
+error="An error occurred"
+expect fails "\
+cannot delete database subnet group tfbox-test-7-a-subnets: $error (InvalidDBSubnetGroupStateFault) when calling the DeleteDBSubnetGroup operation: tfbox-test-7-a-subnets is in use
+cannot delete database parameter group tfbox-test-7-a-pg: $error (InvalidDBParameterGroupState) when calling the DeleteDBParameterGroup operation: tfbox-test-7-a-pg is in use
+cannot delete database option group tfbox-test-7-a-og: $error (InvalidOptionGroupStateFault) when calling the DeleteOptionGroup operation: tfbox-test-7-a-og is in use
+cannot delete security group tfbox-test-7-a/sg-1: $error (DependencyViolation) when calling the DeleteSecurityGroup operation: resource sg-1 has a dependent object" "${sweep_once[@]}"
+echo "$held" >"$FAKE_AWS"
+expect passes "AWS only let go of security group tfbox-test-7-a/sg-1 after " "${sweep[@]}"
+expect_account '{}'
+
+new_case "snapshot that is still being created, and the group of options that it holds"
+echo '{"database_snapshots": {"tfbox-test-7-a-final": {"uses": ["tfbox-test-7-a-og"]}}, "database_option_groups": {"tfbox-test-7-a-og": {}}, "busy": ["tfbox-test-7-a-final"]}' >"$FAKE_AWS"
+expect passes "AWS only let go of database option group tfbox-test-7-a-og after " "${sweep[@]}"
+expect_account '{}'
+
+# A deletion with no recovery window cannot be undone.
+new_case "secret that is still listed after its deletion"
+echo '{"secrets": {"tfbox-test-7-a-credentials": {}}, "slow": ["tfbox-test-7-a-credentials"]}' >"$FAKE_AWS"
+expect passes "nothing left with the prefix tfbox-test-, except secrets that are gone and AWS still lists: 1" "${sweep_once[@]}"
+
+new_case "one of each that AWS no longer finds and still lists"
+cat >"$FAKE_AWS" <<'JSON'
+{
+  "vanished_event_subscriptions": {"tfbox-test-7-a": {}},
+  "vanished_databases": {"tfbox-test-7-a": {}, "tfbox-test-7-b": {}},
+  "protected": ["tfbox-test-7-b"],
+  "vanished_database_snapshots": {"tfbox-test-7-a": {}},
+  "vanished_database_subnet_groups": {"tfbox-test-7-a": {}},
+  "vanished_database_parameter_groups": {"tfbox-test-7-a": {}},
+  "vanished_database_option_groups": {"tfbox-test-7-a": {}},
+  "vanished_secrets": {"tfbox-test-7-a": {}}
+}
+JSON
+expect passes "nothing left with the prefix tfbox-test-, except databases and what goes with them that are gone and AWS still lists: 7, except secrets that are gone and AWS still lists: 1" "${sweep_once[@]}"
+
+# The fake fails on anything that names one of the others, and the log is public.
+new_case "one of each that is not from the tests"
+others='{"database_option_groups": {"default:postgres-17": {}, "shop": {}}, "database_parameter_groups": {"default.postgres17": {}, "shop": {}}, "database_snapshots": {"shop-tfbox-test-7-a": {}}, "database_subnet_groups": {"shop": {}}, "databases": {"shop": {}}, "event_subscriptions": {"shop": {}}, "log_groups": ["/aws/rds/instance/shop/postgresql"], "off_limits": ["shop", "shop-tfbox-test-7-a", "default:postgres-17", "default.postgres17", "rds!db-1", "/aws/rds/instance/shop/postgresql"], "protected": ["shop"], "secrets": {"rds!db-1": {}, "shop": {}}}'
+echo "$others" >"$FAKE_AWS"
+expect passes "nothing left with the prefix tfbox-test-" "${sweep[@]}"
+for secret in shop default 'rds!db'; do
+  expect_absent "$secret"
+done
+expect_account "$others"
+
+# What the sweep asks, the role only takes of what is from the tests.
+new_case "deletion of what is not from the tests"
+echo "$others" >"$FAKE_AWS"
+denied="An error occurred (AccessDenied) when calling the"
+delete_of_others=(
+  "rds modify-db-instance --db-instance-identifier shop --no-deletion-protection"
+  "rds delete-db-instance --db-instance-identifier shop --skip-final-snapshot --delete-automated-backups"
+  "rds delete-db-snapshot --db-snapshot-identifier shop-tfbox-test-7-a"
+  "rds delete-db-subnet-group --db-subnet-group-name shop"
+  "rds delete-db-parameter-group --db-parameter-group-name shop"
+  "rds delete-option-group --option-group-name shop"
+  "rds delete-event-subscription --subscription-name shop"
+  "secretsmanager delete-secret --secret-id shop --force-delete-without-recovery"
+  "secretsmanager get-secret-value --secret-id shop"
+)
+for command in "${delete_of_others[@]}"; do
+  read -r -a arguments <<<"$command"
+  expect fails "$denied" ci/session aws "${arguments[@]}"
+done
+expect_account "$others"
+
+exit "$status"

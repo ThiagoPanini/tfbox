@@ -38,6 +38,7 @@ HIGHER_LIMITS = {
     "aws/vpc": 8,
     "aws/ecs-service": 10,
     "aws/cloudfront-distribution": 10,
+    "aws/rds-instance": 20,
 }
 
 
