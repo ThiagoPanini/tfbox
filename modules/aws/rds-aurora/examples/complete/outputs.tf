@@ -32,3 +32,8 @@ output "log_group_names" {
   description = "Names of the log groups of the engine."
   value       = module.database.log_group_names
 }
+
+output "engine_version_actual" {
+  description = "Version that the cluster is running, the minor that AWS chose."
+  value       = module.database.engine_version_actual
+}

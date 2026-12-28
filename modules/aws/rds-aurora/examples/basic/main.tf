@@ -4,10 +4,9 @@
 module "database" {
   source = "../../"
 
-  name   = "${var.name_prefix}basic"
-  engine = "aurora-postgresql"
-  # 16 and not 17 in the first apply, so that the TLS parameter, which 17 already has, also goes to AWS.
-  engine_version = "16"
+  name           = "${var.name_prefix}basic"
+  engine         = "aurora-postgresql"
+  engine_version = "17"
   capacity       = { min = 0, max = 1, pause_after = 600 }
   database_name  = "orders"
   subnet_ids     = data.aws_subnets.default.ids

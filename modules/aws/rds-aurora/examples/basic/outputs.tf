@@ -22,3 +22,8 @@ output "ecs_secrets" {
   description = "References to the secret, ready for the `secrets` of an ECS service."
   value       = module.database.ecs_secrets
 }
+
+output "engine_version_actual" {
+  description = "Version that the cluster is running, the minor that AWS chose."
+  value       = module.database.engine_version_actual
+}

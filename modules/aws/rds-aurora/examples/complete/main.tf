@@ -37,9 +37,7 @@ module "database" {
 
   password           = { managed_by_rds = true }
   iam_authentication = true
-  # Off in the first apply only: from 8.4 on, AWS already requires TLS, and only the opposite goes to AWS.
-  require_tls = false
-  data_api    = true
+  data_api           = true
 
   backtrack_hours = 1
   io_optimized    = true
