@@ -22,15 +22,36 @@ and a scalable target go with their tags, a service with how many tasks it wants
 repository with its images, a revision of a task definition with its status, a
 scaling policy with the alarms that AWS created for it, a bucket with the versions of
 each object, where the delete markers start with "marker", a load balancer, as
-<type>/<name>/<id>, with the target groups, as <name>/<id>, the certificates and the
-security groups that it uses, a zone of Route 53, by its id, with its name and its
-records, as "<name> <type>": [<value>] or {"alias": <name>}, without the NS and the
-SOA that every zone has, a query logging config with its zone, and:
+<type>/<name>/<id>, with the target groups, as <name>/<id>, the certificates, the
+security groups and the web ACL that it uses, a zone of Route 53, by its id, with its
+name and its records, as "<name> <type>": [<value>] or {"alias": <name>}, without the
+NS and the SOA that every zone has, a query logging config with its zone, and:
 - domain_names: the ones of API Gateway, each with the certificate of ACM that it uses
   and its mappings, {<id>: <API>}. The ones in vanished_mappings are still listed and
   no longer found;
 - apis and vpc_links: each by its id, with its name and tags, and a VPC link with the
   security groups that it uses;
+- private_domain_names: the private domain names of API Gateway, each by its id, with its
+  name, which a public one in domain_names may have too, the certificate that it uses and its
+  mappings, {<base path>: <REST API>}. A command that names one without its id acts on the
+  public one, and deleting one takes its mappings with it. access_associations: the ones of
+  the endpoints with them, each by <domain name id>/<endpoint id>. AWS refuses to delete a
+  private domain name that has one. The ones in vanished_mappings are still listed and no
+  longer found;
+- rest_apis: the REST APIs, each by its id, with its name and tags, and the web ACL that
+  its stage uses, if any. AWS refuses to delete one that a mapping of a domain name points
+  to, and takes one deletion every 30 seconds in the account, or every
+  $FAKE_AWS_QUOTA_SECONDS;
+- usage_plans: each by its id, with its name, tags and stages, as <API>:<stage>. AWS refuses
+  to delete one that has a stage, and takes one change of a plan every 20 seconds. The stages
+  in vanished_stages are still listed and no longer found;
+- api_keys: the keys of the clients, each by its id, with its name and tags. Their values
+  are never given: nothing here may ask for them;
+- stacks: the ones of CloudFormation, each by its name, with the id of the key that it made,
+  if any. The answer to a deletion comes before it: a stack that is in busy ends up
+  DELETE_FAILED the first time, and the others are listed once as being deleted, and then in
+  deleted_stacks, which CloudFormation goes on listing, their keys gone with them;
+- user_pools: the ones of Cognito, each by its id, with its name and tags;
 - namespaces and discovery_services: the ones of Cloud Map, each by its id, with its
   name and tags, a namespace with the zone that Cloud Map created for it and a service
   with its namespace;
@@ -73,6 +94,11 @@ SOA that every zone has, a query logging config with its zone, and:
   database_cluster_snapshots, database_subnet_groups, database_parameter_groups,
   database_cluster_parameter_groups, database_option_groups and event_subscriptions: each
   by its name;
+- web_acls and ip_sets: the regional ones of WAF, each by its name, a web ACL with the IP
+  sets that it uses, and web_acls_us_east_1 and ip_sets_us_east_1: the ones of CloudFront.
+  A load balancer, a distribution and a REST API use a web ACL by its name. AWS deletes one with the
+  LockToken of its last version, and none that is in use. The ones in changing change right
+  after they are listed;
 - off_limits: what no operation may name, because not even reading it is right;
 - security_group_rules: the group of each rule, its direction and the group or the range
   that it refers to. A group cannot be deleted while a rule of another refers to it;
@@ -97,13 +123,14 @@ SOA that every zone has, a query logging config with its zone, and:
 - vanished_zones: the same, with their names, by id;
 - vanished_domain_names, vanished_apis, vanished_vpc_links, vanished_namespaces,
   vanished_discovery_services, vanished_certificates and the vanished ones of
-  CloudFront, of the log deliveries, of RDS and of Secrets Manager: the same, with what
-  the account keeps of each one;
+  CloudFront, of the log deliveries, of RDS, of Secrets Manager and of WAF: the same, with
+  what the account keeps of each one;
 - broken: operations that always fail, with a message that carries the account ID,
   as some of AWS do.
 
-The listings of get-vpc-links, get-api-mappings, list-vpc-origins, list-functions and
-list-response-headers-policies come in pages, as the CLI does not follow theirs.
+The listings of get-vpc-links, get-api-mappings, list-vpc-origins, list-functions,
+list-response-headers-policies, list-web-acls, list-ip-sets, list-user-pools and
+get-domain-name-access-associations come in pages, as the CLI does not follow theirs.
 """
 
 import fcntl
@@ -114,6 +141,7 @@ import operator
 import os
 import re
 import sys
+import time
 from pathlib import Path
 
 ARN = "arn:aws:{}:ca-central-1:123456789012:{}"
@@ -140,7 +168,10 @@ TARGETS = {
     # Of Route 53 and of Cloud Map, whose ARNs are built apart.
     "hosted-zone-id": "", "id": "",
     # Of API Gateway, whose paths are built apart, and of ACM.
-    "domain-name": "", "api-id": "", "vpc-link-id": "", "certificate-arn": "",
+    "domain-name": "", "api-id": "", "rest-api-id": "", "usage-plan-id": "", "api-key": "", "vpc-link-id": "",
+    "certificate-arn": "", "domain-name-access-association-arn": "",
+    # Of CloudFormation and of Cognito.
+    "stack-name": "stack/", "user-pool-id": "userpool/",
     # Of CloudFront, whose ARNs are built apart too.
     "resource": "",
     # Of RDS and of Secrets Manager. The database and the cluster come first: the creation of
@@ -175,12 +206,34 @@ API_PATHS = {
     "get-vpc-links": "/vpclinks",
     "delete-vpc-link": "/vpclinks/{vpc-link-id}",
 }
+# The same for the first version of API Gateway, the one of the REST APIs.
+REST_API_PATHS = {
+    "get-rest-apis": "/restapis",
+    "delete-rest-api": "/restapis/{rest-api-id}",
+    "get-usage-plans": "/usageplans",
+    "update-usage-plan": "/usageplans/{usage-plan-id}",
+    "delete-usage-plan": "/usageplans/{usage-plan-id}",
+    "get-api-keys": "/apikeys",
+    "delete-api-key": "/apikeys/{api-key}",
+    "get-domain-names": "/domainnames",
+    "delete-domain-name": "/domainnames/{domain-name}",
+    "get-base-path-mappings": "/domainnames/{domain-name}/basepathmappings",
+    "delete-base-path-mapping": "/domainnames/{domain-name}/basepathmappings/{base-path}",
+    "get-domain-name-access-associations": "/domainnameaccessassociations",
+}
+# The verb of each request is the one of its command, but the one of a change.
+VERBS = {"update": "PATCH"}
 # The size of the pages of the listings that the CLI does not follow.
 PAGE = 2
+# The keys of the account with the web ACLs and the IP sets of WAF, the ones of the test region and of CloudFront.
+WAF_KINDS = ("web_acls", "web_acls_us_east_1", "ip_sets", "ip_sets_us_east_1")
 # How a service answers for what it does not find, and for a deletion that it refuses
 # for now, where it is not ResourceNotFoundException or ResourceInUseException.
 NOT_FOUND = {
     "domain_names": "NotFoundException", "apis": "NotFoundException", "vpc_links": "NotFoundException",
+    "rest_apis": "NotFoundException", "usage_plans": "NotFoundException", "api_keys": "NotFoundException",
+    "private_domain_names": "NotFoundException", "access_associations": "NotFoundException",
+    "user_pools": "ResourceNotFoundException",
     "discovery_services": "ServiceNotFound", "namespaces": "NamespaceNotFound",
     "flow_logs": "InvalidFlowLogId.NotFound", "vpc_endpoints": "InvalidVpcEndpointId.NotFound",
     "nat_gateways": "NatGatewayNotFound", "addresses": "InvalidAllocationID.NotFound",
@@ -195,6 +248,7 @@ NOT_FOUND = {
     "database_option_groups": "OptionGroupNotFoundFault", "event_subscriptions": "SubscriptionNotFound",
     "database_clusters": "DBClusterNotFoundFault", "database_cluster_snapshots": "DBClusterSnapshotNotFoundFault",
     "database_cluster_parameter_groups": "DBParameterGroupNotFound",
+    **dict.fromkeys(WAF_KINDS, "WAFNonexistentItemException"),
 }
 # How CloudFront and CloudWatch Logs refuse to delete what something else uses. The
 # others answer DeleteConflict.
@@ -206,9 +260,13 @@ IN_USE = {
     "database_parameter_groups": "InvalidDBParameterGroupState",
     "database_option_groups": "InvalidOptionGroupStateFault",
     "database_cluster_parameter_groups": "InvalidDBParameterGroupState",
+    **dict.fromkeys(WAF_KINDS, "WAFAssociatedItemException"),
 }
 BUSY = {
     "domain_names": "TooManyRequestsException", "vpc_links": "TooManyRequestsException",
+    "rest_apis": "TooManyRequestsException", "usage_plans": "TooManyRequestsException",
+    "api_keys": "TooManyRequestsException", "private_domain_names": "TooManyRequestsException",
+    "access_associations": "ConflictException", "user_pools": "TooManyRequestsException",
     "discovery_services": "ResourceInUse", "namespaces": "ResourceInUse",
     # What EC2 may answer about an address just after its NAT gateway is gone.
     "addresses": "InvalidNetworkInterfaceID.NotFound",
@@ -236,6 +294,10 @@ TAGGED = {
     "application-autoscaling:scalable-target": "scalable_targets",
     "apigateway:apis": "apis",
     "apigateway:vpclinks": "vpc_links",
+    "apigateway:restapis": "rest_apis",
+    "apigateway:usageplans": "usage_plans",
+    "apigateway:apikeys": "api_keys",
+    "cognito-idp:userpool": "user_pools",
     "acm:certificate": "certificates",
     "servicediscovery:namespace": "namespaces",
     "servicediscovery:service": "discovery_services",
@@ -273,7 +335,13 @@ TAGS_ALONE = {"security_groups", "scalable_targets"}
 # The operations that AWS only authorizes for all the resources, although they name one.
 UNSCOPED = {"list-services", "deregister-task-definition", "create-hosted-zone"}
 # The keys that may have many values in a request, and need an operator for them.
-MANY_VALUES = {"aws:TagKeys", "route53:ChangeResourceRecordSetsNormalizedRecordNames", "ecs:subnet", "lambda:VpcIds"}
+MANY_VALUES = {
+    "aws:CalledVia",
+    "aws:TagKeys",
+    "route53:ChangeResourceRecordSetsNormalizedRecordNames",
+    "ecs:subnet",
+    "lambda:VpcIds",
+}
 # How each operator compares, whether any value of the request or all of them have to
 # match, and whether it asks for that or for the opposite. With ForAnyValue, one value
 # is enough, also to differ.
@@ -302,6 +370,8 @@ service, command, *arguments = sys.argv[1:]
 operation = "".join(word.capitalize() for word in command.split("-"))
 if service == "rds":
     operation = operation.replace("Db", "DB")
+if service == "wafv2":
+    operation = operation.replace("Acl", "ACL").replace("Ip", "IP")
 iam_name = IAM_NAMES.get(service, service)
 options = {}
 for argument in arguments:
@@ -490,6 +560,9 @@ def values_of(key, action, resource, part_of):
     if name == "aws:ViaAWSService":
         # What a service asks of another one for the role, as Cloud Map does for its zones.
         return ["false" if asked_of == iam_name else "true"]
+    if name == "aws:CalledVia":
+        # The service that asks for the role, if one does.
+        return [] if asked_of == iam_name else [f"{iam_name}.amazonaws.com"]
     if name == "acm:CertificateKeyPairOrigin":
         certificate = account.get("certificates", {}).get(identifier) if tagged == "certificates" else None
         return [] if certificate is None else [certificate.get("origin", "CUSTOMER_PROVIDED")]
@@ -570,11 +643,25 @@ def authorizations():
     """What AWS checks for this command: an action, a resource and the creation that the
     action is a part of. An action of another service is one that this one asks for the
     role."""
-    if service == "apigatewayv2":
-        path = API_PATHS[command].format(**{option: values[0] for option, values in options.items() if values})
-        return [(command.partition("-")[0].upper(), f"arn:aws:apigateway:{region}::{path}", None)]
+    if command == "delete-domain-name-access-association":
+        return [("DELETE", target, None)]
+    if service in ("apigateway", "apigatewayv2"):
+        paths = API_PATHS if service == "apigatewayv2" else REST_API_PATHS
+        named = {option: values[0] for option, values in options.items() if values}
+        # Only a private domain name, which goes with its ID, and the associations have the account in their ARN.
+        of_the_account = "domain-name-id" in named or command == "get-domain-name-access-associations"
+        if "domain-name-id" in named:
+            named["domain-name"] += f"+{named['domain-name-id']}"
+        arn = f"arn:aws:apigateway:{region}:{'123456789012' if of_the_account else ''}:{paths[command].format(**named)}"
+        verb = command.partition("-")[0]
+        return [(VERBS.get(verb, verb.upper()), arn, None)]
     if service == "cloudfront":
         return [(operation, cloudfront_resource(), None)]
+    if service == "wafv2" and target:
+        scope = {"REGIONAL": "regional", "CLOUDFRONT": "global"}[options["scope"][0]]
+        kind = {"delete-web-acl": "webacl", "delete-ip-set": "ipset"}[command]
+        # Its option is --name, as the one of an event rule, so arn_of cannot tell.
+        return [(operation, f"arn:aws:wafv2:{region}:123456789012:{scope}/{kind}/{target}/{options['id'][0]}", None)]
     if service == "logs" and command.startswith("delete-delivery"):
         return [(operation, log_arn(command.removeprefix("delete-"), target), None)]
     if command == "create-private-dns-namespace":
@@ -644,11 +731,18 @@ def authorizations():
     return [(IAM_ACTIONS.get(operation, operation), resource, None) for resource in named or ["*"]]
 
 
+def like(value, pattern):
+    """fnmatchcase, after what rules out most patterns: the text before the first wildcard. Each call of this CLI
+    is a new process, which would compile some hundreds of patterns of the role, and that is most of its time."""
+    literal = re.split(r"[*?[]", pattern, maxsplit=1)[0]
+    return value.startswith(literal) and fnmatch.fnmatchcase(value, pattern)
+
+
 def check_permission():
     def covers(statement, element, value):
         # To IAM, ${*} is an asterisk and not a wildcard.
         patterns = [item.replace("${*}", "[*]") for item in as_list(statement.get(element) or statement[f"Not{element}"])]
-        return any(fnmatch.fnmatchcase(value, pattern) for pattern in patterns) == (element in statement)
+        return any(like(value, pattern) for pattern in patterns) == (element in statement)
 
     statements = role_statements()
     for action, resource, part_of in authorizations():
@@ -1502,6 +1596,227 @@ def delete_domain_name():
     delete("domain_names", target)
 
 
+def after_quota(kind, seconds, accept):
+    """AWS takes one of these every so many seconds in the account. The quota goes by the run that calls: the cases
+    share the file of the account, and not what one of them has used."""
+    taken = path.with_name(f"{path.name}.{kind}.{os.getppid()}")
+    window = float(os.environ.get("FAKE_AWS_QUOTA_SECONDS", seconds))
+    if taken.exists() and time.time() - taken.stat().st_mtime < window:
+        fail("TooManyRequestsException", "Too Many Requests")
+    accept()
+    taken.touch()
+
+
+def domains_that_map_to(api):
+    """The names of the domain names with a mapping to the API, public and private."""
+    domains = list(account.get("domain_names", {}).items())
+    domains += [(domain["name"], domain) for domain in account.get("private_domain_names", {}).values()]
+    return [name for name, domain in domains if api in domain.get("mappings", {}).values()]
+
+
+def domain_name_arn(domain_id):
+    name = listing("private_domain_names")[domain_id]["name"]
+    return f"arn:aws:apigateway:{region}:123456789012:/domainnames/{name}+{domain_id}"
+
+
+def private_domain_name():
+    """The private domain name that the command names by its name and its ID."""
+    domain = account.get("private_domain_names", {}).get(options["domain-name-id"][0])
+    if domain is None or domain["name"] != target:
+        fail("NotFoundException", "Invalid domain name identifier specified")
+    return domain
+
+
+def rest_domain_name():
+    """The one that the command names: a public one, unless it has the ID of a private one."""
+    return private_domain_name() if "domain-name-id" in options else domain_name()
+
+
+def get_rest_domain_names():
+    public = [
+        {"domainName": name, "endpointConfiguration": {"types": ["REGIONAL"]}} for name in listing("domain_names")
+    ]
+    private = [
+        {
+            "domainName": value["name"],
+            "domainNameId": one,
+            "domainNameArn": domain_name_arn(one),
+            "endpointConfiguration": {"types": ["PRIVATE"]},
+        }
+        for one, value in listing("private_domain_names").items()
+    ]
+    return {"items": public + private}
+
+
+def get_base_path_mappings():
+    domain = rest_domain_name()
+    mappings = domain.get("mappings", {}) | domain.get("vanished_mappings", {})
+    return {"items": [{"basePath": base, "restApiId": api, "stage": "live"} for base, api in mappings.items()]}
+
+
+def delete_base_path_mapping():
+    mappings, base = rest_domain_name().get("mappings", {}), options["base-path"][0]
+    if base not in mappings:
+        fail("NotFoundException", "Invalid base mapping identifier specified")
+    del mappings[base]
+
+
+def delete_rest_domain_name():
+    """A private one goes with its mappings, which AWS removes, but not while an endpoint is associated with it."""
+    if "domain-name-id" not in options:
+        return delete_domain_name()
+    private_domain_name()
+    domain_id = options["domain-name-id"][0]
+    if any(key.startswith(f"{domain_id}/") for key in account.get("access_associations", {})):
+        fail("BadRequestException", "The domain name still has access associations")
+    delete("private_domain_names", domain_id)
+
+
+def get_domain_name_access_associations():
+    """A page of them, which the CLI does not follow."""
+    start = int(options.get("position", ["0"])[0])
+    keys = list(listing("access_associations"))
+    items = []
+    for domain_id, endpoint in (key.split("/") for key in keys[start : start + PAGE]):
+        arn = domain_name_arn(domain_id)
+        of_the_account, _, of_the_domain = arn.partition("/domainnames/")
+        association = f"{of_the_account}/domainnameaccessassociations/domainname/{of_the_domain}/vpcesource/{endpoint}"
+        items.append(
+            {
+                "domainNameAccessAssociationArn": association,
+                "domainNameArn": arn,
+                "accessAssociationSource": endpoint,
+                "accessAssociationSourceType": "VPCE",
+            }
+        )
+    following = {"position": str(start + PAGE)} if start + PAGE < len(keys) else {}
+    return {"items": items} | following
+
+
+def delete_domain_name_access_association():
+    domain, _, endpoint = target.partition("/domainnameaccessassociations/domainname/")[2].partition("/vpcesource/")
+    delete("access_associations", f"{domain.rpartition('+')[2]}/{endpoint}")
+
+
+def get_rest_apis():
+    return {
+        "items": [
+            {"id": one, "name": value.get("name", "")} | ({"tags": value["tags"]} if "tags" in value else {})
+            for one, value in listing("rest_apis").items()
+        ]
+    }
+
+
+def delete_rest_api():
+    if domains := domains_that_map_to(target):
+        told = "Please remove all base path mappings related to the RestApi in your domains"
+        fail("BadRequestException", f"{told}: {', '.join(domains)}")
+    after_quota("delete-rest-api", 30, lambda: delete("rest_apis", target))
+
+
+def get_usage_plans():
+    plans = []
+    for one, value in listing("usage_plans").items():
+        stages = [stage.split(":") for stage in value.get("stages", []) + value.get("vanished_stages", [])]
+        listed = [{"apiId": api, "stage": stage} for api, stage in stages]
+        plans.append(
+            {"id": one, "name": value.get("name", "")}
+            | ({"tags": value["tags"]} if "tags" in value else {})
+            | ({"apiStages": listed} if listed else {})
+        )
+    return {"items": plans}
+
+
+def usage_plan():
+    if target not in account.get("usage_plans", {}):
+        fail("NotFoundException", "Invalid Usage Plan ID specified")
+    return account["usage_plans"][target]
+
+
+def update_usage_plan():
+    """All of its changes, or none."""
+    plan, stages = usage_plan(), []
+    for change in options["patch-operations"]:
+        fields = dict(field.split("=", 1) for field in change.split(","))
+        if fields["op"] != "remove" or fields["path"] != "/apiStages":
+            fail("BadRequestException", "the fake only knows how to remove the stages of a plan")
+        if fields["value"] in plan.get("vanished_stages", []):
+            fail("NotFoundException", "API Stage not found")
+        if fields["value"] not in plan.get("stages", []):
+            fail("BadRequestException", "Invalid stage identifier specified")
+        stages.append(fields["value"])
+
+    def accept():
+        plan["stages"] = [stage for stage in plan["stages"] if stage not in stages]
+        if not plan["stages"]:
+            del plan["stages"]
+
+    after_quota("update-usage-plan", 20, accept)
+
+
+def delete_usage_plan():
+    if stages := account.get("usage_plans", {}).get(target, {}).get("stages"):
+        told = f"Cannot delete Usage Plan {target} because there are API Stages associated with it"
+        fail("BadRequestException", f"{told}, including {stages[0]}")
+    delete("usage_plans", target)
+
+
+def get_api_keys():
+    if "include-values" in options:
+        fail("InternalError", "the values of the keys must not be read")
+    return {
+        "items": [
+            {"id": one, "name": value.get("name", ""), "enabled": True}
+            | ({"tags": value["tags"]} if "tags" in value else {})
+            for one, value in listing("api_keys").items()
+        ]
+    }
+
+
+def list_stacks():
+    """One that is being deleted is told so once: then it is gone, and its key with it."""
+    stacks = account.get("stacks", {})
+    statuses = {name: stack.get("status", "CREATE_COMPLETE") for name, stack in stacks.items()}
+    statuses |= dict.fromkeys(names("deleted_stacks"), "DELETE_COMPLETE")
+    for name in [name for name, stack in stacks.items() if stack.get("status") == "DELETE_IN_PROGRESS"]:
+        account.get("api_keys", {}).pop(stacks.pop(name).get("key"), None)
+        account.setdefault("deleted_stacks", []).append(name)
+    return {
+        "StackSummaries": [
+            {
+                "StackId": ARN.format("cloudformation", f"stack/{name}/{id_of(name)}"),
+                "StackName": name,
+                "StackStatus": status,
+            }
+            for name, status in statuses.items()
+        ]
+    }
+
+
+def delete_stack():
+    """It does not tell how the deletion goes, and a stack that is gone is no error."""
+    stack = account.get("stacks", {}).get(target)
+    if stack is None:
+        return
+    if target in names("busy"):
+        account["busy"].remove(target)
+        stack["status"] = "DELETE_FAILED"
+    else:
+        stack["status"] = "DELETE_IN_PROGRESS"
+
+
+def list_user_pools():
+    """One page, as the CLI does with --max-results, which AWS asks for."""
+    if "max-results" not in options:
+        sys.exit("\naws: [ERROR]: the following arguments are required: --max-results")
+    if not 1 <= int(options["max-results"][0]) <= 60:
+        fail("InvalidParameterException", "MaxResults must be between 1 and 60")
+    start = int(options.get("next-token", ["0"])[0])
+    pools = list(listing("user_pools").items())
+    page = [{"Id": one, "Name": value["name"]} for one, value in pools[start : start + PAGE]]
+    return {"UserPools": page} | ({"NextToken": str(start + PAGE)} if start + PAGE < len(pools) else {})
+
+
 def list_certificates():
     # Without asking for more key types, ACM leaves out the certificates of the others.
     included = options.get("includes", ["keyTypes=RSA_1024,RSA_2048"])[0].removeprefix("keyTypes=").split(",")
@@ -1532,7 +1847,8 @@ def add_tags_to_certificate():
 
 def delete_certificate():
     certificate = last_part(target)
-    if any(domain.get("certificate") == certificate for domain in account.get("domain_names", {}).values()):
+    domains = [*account.get("domain_names", {}).values(), *account.get("private_domain_names", {}).values()]
+    if any(domain.get("certificate") == certificate for domain in domains):
         fail("ResourceInUseException", f"Certificate {target} in account 123456789012 is in use.")
     delete("certificates", certificate)
 
@@ -1742,6 +2058,58 @@ def list_response_headers_policies():
     )
 
 
+def waf_kind(kind):
+    """The key of the account that has the web ACLs or the IP sets that the command reaches by its scope."""
+    scope = options["scope"][0]
+    if scope == "CLOUDFRONT" and region != "us-east-1":
+        refusal = "Error reason: The scope is not valid., field: SCOPE_VALUE, parameter: CLOUDFRONT"
+        fail("WAFInvalidParameterException", refusal)
+    # The account keeps none of the regional ones of another region.
+    return {("REGIONAL", "ca-central-1"): kind, ("CLOUDFRONT", "us-east-1"): f"{kind}_us_east_1"}.get((scope, region), "")
+
+
+def waf_id(kind, name):
+    return id_of(f"{kind}/{name}")
+
+
+def lock_token(kind, name):
+    """The version of a resource of WAF, which a change makes another."""
+    return etag_of([kind, name, listing(kind)[name]])
+
+
+def list_waf(kind, key):
+    """A page of the listing, by name. As in the example of the AWS CLI, one that is not empty names a next page,
+    even if it is the last."""
+    listed, marker = waf_kind(kind), options.get("next-marker", [""])[0]
+    page = sorted(name for name in listing(listed) if name > marker)[:PAGE]
+    found = [{"Name": name, "Id": waf_id(listed, name), "LockToken": lock_token(listed, name)} for name in page]
+    for name in [name for name in page if name in names("changing")]:
+        account["changing"].remove(name)
+        account[listed][name]["changed"] = True
+    return {key: found} | ({"NextMarker": page[-1]} if page else {})
+
+
+def delete_of_waf(kind):
+    """AWS deletes one by its ID and the LockToken of its last version."""
+    listed = waf_kind(kind)
+    if target not in names(listed) or options["id"] != [waf_id(listed, target)]:
+        fail("WAFNonexistentItemException", f"{target} does not exist")
+    if options["lock-token"] != [lock_token(listed, target)]:
+        fail("WAFOptimisticLockException", f"{target} changed since it was read")
+    delete(listed, target, used_in_waf(listed, target))
+
+
+def used_in_waf(listed, name):
+    """AWS refuses to delete a web ACL that is associated, and an IP set that a web ACL of its scope refers to."""
+    if listed == "web_acls":
+        of_load_balancers = any(name in used for used in account.get("load_balancers", {}).values())
+        return of_load_balancers or any(name == api.get("web_acl") for api in account.get("rest_apis", {}).values())
+    if listed == "web_acls_us_east_1":
+        return used_by_a_distribution(name)
+    web_acls = account.get(listed.replace("ip_sets", "web_acls"), {}).values()
+    return any(name in web_acl.get("uses", []) for web_acl in web_acls)
+
+
 def in_us_east_1(items):
     """Where the examples deliver the logs of CloudFront. The other regions have none."""
     return items if region == "us-east-1" else []
@@ -1944,6 +2312,10 @@ OPERATIONS = {
     "cloudfront delete-response-headers-policy": lambda: delete_checked(
         "response_headers_policies", target, used_by_a_distribution(target)
     ),
+    "wafv2 list-web-acls": lambda: list_waf("web_acls", "WebACLs"),
+    "wafv2 delete-web-acl": lambda: delete_of_waf("web_acls"),
+    "wafv2 list-ip-sets": lambda: list_waf("ip_sets", "IPSets"),
+    "wafv2 delete-ip-set": lambda: delete_of_waf("ip_sets"),
     "route53 list-hosted-zones": list_hosted_zones,
     "route53 list-resource-record-sets": lambda: {"ResourceRecordSets": record_sets(zone_of(target))},
     "route53 change-resource-record-sets": change_resource_record_sets,
@@ -1970,6 +2342,23 @@ OPERATIONS = {
     "apigatewayv2 delete-api": lambda: delete("apis", target),
     "apigatewayv2 get-vpc-links": lambda: one_page(api_items("vpc_links", "VpcLinkId")),
     "apigatewayv2 delete-vpc-link": lambda: delete("vpc_links", target),
+    "apigateway get-domain-names": get_rest_domain_names,
+    "apigateway get-base-path-mappings": get_base_path_mappings,
+    "apigateway delete-base-path-mapping": delete_base_path_mapping,
+    "apigateway delete-domain-name": delete_rest_domain_name,
+    "apigateway get-domain-name-access-associations": get_domain_name_access_associations,
+    "apigateway delete-domain-name-access-association": delete_domain_name_access_association,
+    "apigateway get-rest-apis": get_rest_apis,
+    "apigateway delete-rest-api": delete_rest_api,
+    "apigateway get-usage-plans": get_usage_plans,
+    "apigateway update-usage-plan": update_usage_plan,
+    "apigateway delete-usage-plan": delete_usage_plan,
+    "apigateway get-api-keys": get_api_keys,
+    "apigateway delete-api-key": lambda: delete("api_keys", target),
+    "cloudformation list-stacks": list_stacks,
+    "cloudformation delete-stack": delete_stack,
+    "cognito-idp list-user-pools": list_user_pools,
+    "cognito-idp delete-user-pool": lambda: delete("user_pools", target),
     "acm list-certificates": list_certificates,
     "acm list-tags-for-certificate": list_tags_for_certificate,
     "acm add-tags-to-certificate": add_tags_to_certificate,

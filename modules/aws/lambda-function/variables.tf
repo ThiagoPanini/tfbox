@@ -27,33 +27,44 @@ variable "description" {
 }
 
 variable "source_dir" {
-  description = "Path of the directory with the code of the function. Its content goes to the root of the package, so `handler` does not have the name of the directory."
+  description = "Path of the directory with the code of the function, or null to deploy the zip in `package_file`. Its content goes to the root of the package, so `handler` does not have the name of the directory."
   type        = string
-  nullable    = false
+  default     = null
 
   validation {
-    condition     = length(fileset(var.source_dir, "**")) > 0
+    condition     = (var.source_dir == null) != (var.package_file == null)
+    error_message = "Exactly one of source_dir and package_file must be given: the directory with the code, or a zip that is ready."
+  }
+
+  validation {
+    condition     = var.source_dir == null ? true : length(fileset(var.source_dir, "**")) > 0
     error_message = "source_dir must be a directory with at least one file. A path relative to the calling module starts with path.module."
   }
 }
 
+variable "package_file" {
+  description = "Path of a zip with the code of the function, ready to run, or null to package `source_dir`. The code is at the root of the zip, with its dependencies, built for the `runtime` and the `architectures` of the function. The path must be known and the file must exist during the plan, and Lambda takes up to 50 MB this way. A path relative to the calling module starts with `path.module`."
+  type        = string
+  default     = null
+
+  # Refuses a missing file and a text, such as an error page saved as the zip. Any other binary passes, a
+  # zip cut in the middle too, and Lambda refuses it at the apply. Reading the first bytes of a binary
+  # takes filebase64(), which adds 10 seconds to the plan with a zip of 50 MB.
+  validation {
+    condition     = var.package_file == null ? true : try(fileexists(var.package_file), false) && try(startswith(file(var.package_file), "PK"), true)
+    error_message = "package_file must be a zip that exists during the plan. If something downloads it, check that it did. A path relative to the calling module starts with path.module."
+  }
+}
+
 variable "exclude_patterns" {
-  description = "Glob patterns of the files to leave out of the package, relative to `source_dir`, such as `**/*.md`. A list given here replaces the default one, which only has what editors, git and Python leave behind, and `.env` files."
+  description = "Glob patterns of the files to leave out of the package, relative to `source_dir`, such as `**/*.md`. It is refused with `package_file`. A list given here replaces the default one, which null stands for and only has what editors, git and Python leave behind, and `.env` files: `**/.env*`, `**/.git/**`, `**/.gitignore`, `**/.DS_Store`, `**/Thumbs.db`, `**/.idea/**`, `**/.vscode/**`, `**/__pycache__/**`, `**/*.pyc`, `**/*.pyo` and `**/.pytest_cache/**`."
   type        = list(string)
-  default = [
-    "**/.env*",
-    "**/.git/**",
-    "**/.gitignore",
-    "**/.DS_Store",
-    "**/Thumbs.db",
-    "**/.idea/**",
-    "**/.vscode/**",
-    "**/__pycache__/**",
-    "**/*.pyc",
-    "**/*.pyo",
-    "**/.pytest_cache/**",
-  ]
-  nullable = false
+  default     = null
+
+  validation {
+    condition     = var.exclude_patterns == null ? true : var.package_file == null
+    error_message = "exclude_patterns only works with source_dir, because the zip in package_file is deployed as it is. Leave the files out when you build the zip."
+  }
 }
 
 variable "runtime" {

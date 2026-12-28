@@ -18,6 +18,23 @@ _Evite_: template, módulo de exemplo
 O documento numerado com as regras de construção de um módulo.
 _Evite_: guia de estilo, convenções
 
+### Bancos
+
+**Cluster de banco**:
+O volume de dados replicado, com o endereço e a configuração que todos os nós compartilham. Sem nó, ninguém responde nele.
+_Evite_: servidor, instância
+
+**Nó**:
+Uma máquina de um cluster de banco: uma escreve, e as outras leem e assumem se ela cair.
+_Evite_: instância do cluster, réplica
+
+**ACU**:
+A unidade de capacidade do Aurora sem servidor: cerca de 2 GiB de memória, com CPU na proporção.
+
+**Trava de exclusão**:
+O recurso protegido que o Terraform tem de apagar antes de todos os outros do módulo, para que a recusa da AWS impeça o resto.
+_Evite_: lock, proteção extra
+
 ### Verificação e entrega
 
 **Harness**:

@@ -11,11 +11,14 @@ Route 53 is from them when its name also ends in .test, a domain reserved for te
 Of any other zone, which may be of a real domain, nothing is read or changed, and
 neither its name nor its ID gets to the log, which is public.
 
-A domain name of API Gateway goes by its name. An API, a VPC link, and a namespace or
-a service of Cloud Map go by their Name tag or their name, of which the listings of
-Cloud Map only have the name. A certificate of ACM goes by its Name tag, which its
-listing does not have: the tags of every certificate are read, and nothing else of the
-ones that are not from the tests.
+A domain name of API Gateway goes by its name, and so does an access association, by
+the name of the private domain name that it gives access to. An API, a REST API, a
+usage plan, a client key, a VPC link, and a namespace or a service of Cloud Map go by
+their Name tag or their name, of which the listings of Cloud Map only have the name. A
+client key is listed without its value. A stack of CloudFormation, which holds the key
+of a client, and a user pool of Cognito go by their name. A certificate of ACM goes by
+its Name tag, which its listing does not have: the tags of every certificate are read,
+and nothing else of the ones that are not from the tests.
 
 A distribution of CloudFront goes by its Name tag. The tagging API of us-east-1 finds
 it, and so does the source of its log, as that API may take a while to show a new one.
@@ -23,6 +26,9 @@ Each one found is checked with list-tags-for-resource, as that API goes on showi
 deleted ones. The distributions are never listed with list-distributions, which shows
 the headers that each one sends to its origins, where a secret usually goes. A log
 delivery goes by the name of its source, and the rest of CloudFront by name.
+
+A web ACL and an IP set of WAF go by their name, in both scopes: the regional ones, in
+the region of the tests, and the ones for CloudFront, which only live in us-east-1.
 
 It lists and deletes until the listings come back empty: AWS refuses to delete a
 resource that is still being created, and takes a while to delete some of them.
@@ -32,11 +38,24 @@ What refers to a resource, or writes to it, goes before it. A domain name loses 
 mappings first, and goes before the APIs; an API before the VPC links, functions and
 discovery services that it calls; an ECS service before the discovery service that it
 registers in, and this one before its namespace; a VPC link before its security groups.
+
+Of the REST APIs, the access associations of the private domain names go first, then
+these names, whose base path mappings go before them, then the REST APIs, then the usage
+plans, which release their stages before they go, then the stacks of the clients, the
+client keys left over and the user pools, all before the VPC links. A private domain
+name may have the name of a public one, so every command takes its ID. A key that a
+stack made goes with the stack: one is only left over once no stack of the tests is
+there. The log groups of the execution logs, which AWS names after the APIs, go with the
+other log groups, all of them: the region is reserved for the tests.
 The delivery of a log goes before its source and its destination, and the three before
 the distribution. What only the distribution used goes after it: its VPC origin, which
 goes before the load balancers and the security groups, the CloudFront functions before
 the key value stores that they read, the access controls, the headers policies and, last,
 the log group of the access log, in us-east-1. The certificates go after all the rest.
+
+A web ACL goes after the distributions and the load balancers that use it, then the IP
+sets that it refers to. The log group that it writes to goes with the other log groups,
+after both.
 
 A flow log goes before the bucket that it writes to. The rest of a network goes after
 the images: an interface left by a function and an endpoint before the security groups
@@ -66,8 +85,9 @@ away minutes later.
 
 A scaling policy or target, a load balancer, a server certificate, a bucket, a secret or
 a zone that AWS no longer finds counts as deleted, even if it is still listed. So does what
-API Gateway, Cloud Map, ACM, CloudFront, the log deliveries and RDS no longer find. A
-policy goes away with its target. Both go before the service, because AWS does not say
+API Gateway, Cognito, Cloud Map, ACM, CloudFront, the log deliveries, RDS and WAF no longer
+find.
+A policy goes away with its target. Both go before the service, because AWS does not say
 whether it removes the target of a deleted one.
 
 A VPC link, a namespace and a VPC origin take a while to go away, the last one about 5
@@ -79,11 +99,21 @@ after its domain name is deleted. AWS also takes only one deletion of a domain n
 or of a VPC link, every 30 seconds in the account. All of these are tried again. What
 ACM does not let go of in time is left for the next run.
 
+In the account, AWS takes one deletion of a REST API every 30 seconds, one change of a
+usage plan every 20, and one deletion of a private domain name every 30. CloudFormation
+answers the deletion of a stack before it is done, and lists for 90 days the ones that
+are gone; one that it fails to delete is asked for again. All of these are tried again.
+
 AWS only deletes a distribution that is disabled at every edge, which takes minutes.
 It is disabled with its whole configuration put back, with nothing else of it changed,
 and every change and deletion in CloudFront takes the ETag of the last read. Until
 then AWS refuses to delete it, and what it uses, as in use: all of these are tried
 again.
+
+AWS refuses to delete a web ACL that a resource still uses, and an IP set that a web
+ACL still refers to: both are tried again. So is one that changed since it was listed:
+the deletion takes the LockToken of the last listing, and AWS refuses an old one. The
+CLI does not follow the pages of these listings.
 
 A database takes up to 10 minutes to be created, and up to 7 to be deleted, and a node of
 a cluster longer: one without servers takes about 12 minutes to be deleted. AWS refuses
@@ -179,6 +209,9 @@ QUERY_LOG_PREFIX = "/aws/route53/"
 INTERFACE_OF_FUNCTION = "AWS Lambda VPC ENI-"
 # The log group of the access log of a distribution is this and the name that the module takes.
 ACCESS_LOG_PREFIX = "/aws/cloudfront/"
+# The log group of the execution log of a REST API is this, its ID and its stage. AWS names it, and the region has
+# only the tests: all of them go.
+EXECUTION_LOG_PREFIX = "API-Gateway-Execution-Logs_"
 # Unless asked for the others, ACM only lists the certificates of an RSA key of up to 2048 bits.
 KEY_TYPES = "RSA_1024,RSA_2048,RSA_3072,RSA_4096,EC_prime256v1,EC_secp384r1,EC_secp521r1"
 
@@ -197,7 +230,7 @@ def aws(service, operation, stdin=None, /, **options):
     for option, value in options.items():
         command += [f"--{option.replace('_', '-')}", *(value if isinstance(value, list) else [value])]
     environment = {**os.environ, "AWS_MAX_ATTEMPTS": "10"}
-    # The listings follow the pages by themselves, but the ones that every_page and every_cloudfront_item read.
+    # The listings follow the pages by themselves, but the ones that every_item reads.
     result = subprocess.run(command, input=stdin, capture_output=True, text=True, env=environment)
     if result.returncode != 0:
         raise AwsError(without_account(result.stderr.strip()))
@@ -220,14 +253,14 @@ def of_tests(identifiers):
     return [identifier for identifier in identifiers if name_of(identifier).startswith(PREFIX)]
 
 
-def every_item(read, cursor, option):
-    """Every item of a listing whose pages the CLI does not follow. read gives the page that its options ask for, and a
-    page names the next one in cursor, which read takes back as option."""
+def every_item(read, cursor, option, key="Items"):
+    """Every item of a listing whose pages the CLI does not follow. read gives the page that its options ask for, which
+    has the items under key. A page names the next one in cursor, which read takes back as option."""
     page = read()
-    items = page.get("Items", [])
+    items = page.get(key, [])
     while page.get(cursor):
         page = read(**{option: page[cursor]})
-        items += page.get("Items", [])
+        items += page.get(key, [])
     return items
 
 
@@ -236,11 +269,11 @@ def every_page(operation, **options):
     return every_item(lambda **page: aws("apigatewayv2", operation, **options, **page), "NextToken", "next_token")
 
 
-def named_for_tests(resources, id_key):
+def named_for_tests(resources, id_key, name_key="Name", tags_key="Tags"):
     """The ones of the tests by their Name tag or their name, each as <name>/<id>."""
     found = []
     for resource in resources:
-        for name in (resource.get("Name", ""), resource.get("Tags", {}).get("Name", "")):
+        for name in (resource.get(name_key, ""), resource.get(tags_key, {}).get("Name", "")):
             if name.startswith(PREFIX):
                 found.append(f"{name}/{resource[id_key]}")
                 break
@@ -256,20 +289,108 @@ def domain_names():
     return of_tests(domain["DomainName"] for domain in aws("apigatewayv2", "get-domain-names").get("Items", []))
 
 
+def delete_if_there(service, operation, **options):
+    """For what goes before a resource is deleted. The listing may be behind, and what is gone then is this, and not the
+    resource."""
+    try:
+        aws(service, operation, **options)
+    except AwsError as error:
+        if "(NotFoundException)" not in str(error):
+            raise
+
+
 def delete_domain_name(name):
     """Its API mappings go first: AWS does not say whether it removes them with it."""
     for mapping in every_page("get-api-mappings", domain_name=name):
-        try:
-            aws("apigatewayv2", "delete-api-mapping", domain_name=name, api_mapping_id=mapping["ApiMappingId"])
-        except AwsError as error:
-            # The listing may be behind. It is the mapping that is gone, and not the domain name.
-            if "(NotFoundException)" not in str(error):
-                raise
+        delete_if_there("apigatewayv2", "delete-api-mapping", domain_name=name, api_mapping_id=mapping["ApiMappingId"])
     aws("apigatewayv2", "delete-domain-name", domain_name=name)
 
 
 def apis():
     return named_for_tests(aws("apigatewayv2", "get-apis").get("Items", []), "ApiId")
+
+
+def of_rest_api(operation, **options):
+    """A listing of the first version of API Gateway, the one of the REST APIs, which the CLI follows the pages of."""
+    return aws("apigateway", operation, **options).get("items", [])
+
+
+# The ARN of each association of the tests in the last listing, by what the log tells of it: the ARN has the account ID.
+association_arns = {}
+
+
+def domain_access_associations():
+    """Each one by the private domain name that it gives access to and by its endpoint. The CLI does not follow the
+    pages of the listing."""
+    association_arns.clear()
+    read = partial(aws, "apigateway", "get-domain-name-access-associations", resource_owner="SELF")
+    for item in every_item(read, "position", "position", "items"):
+        # The ARN of a private domain name ends in its name and its ID.
+        name = item["domainNameArn"].rpartition("/")[2].rpartition("+")[0]
+        if name.startswith(PREFIX):
+            arn = item["domainNameAccessAssociationArn"]
+            association_arns[f"{name}/{id_of(arn)}"] = arn
+    return list(association_arns)
+
+
+def private_domain_names():
+    """Only a private one has an ID. The public ones, which are listed too, go as the ones of the second version."""
+    found = of_rest_api("get-domain-names")
+    return of_tests(f"{domain['domainName']}/{domain['domainNameId']}" for domain in found if "domainNameId" in domain)
+
+
+def delete_private_domain_name(identifier):
+    """Its mappings go first. Every command takes its ID: without it, AWS acts on the public domain name of the same
+    name."""
+    name, _, domain_id = identifier.partition("/")
+    domain = {"domain_name": name, "domain_name_id": domain_id}
+    for mapping in of_rest_api("get-base-path-mappings", **domain):
+        delete_if_there("apigateway", "delete-base-path-mapping", base_path=mapping["basePath"], **domain)
+    aws("apigateway", "delete-domain-name", **domain)
+
+
+def rest_apis():
+    return named_for_tests(of_rest_api("get-rest-apis"), "id", "name", "tags")
+
+
+# The stages of each usage plan in the last listing, by its ID.
+plan_stages = {}
+
+
+def usage_plans():
+    found = of_rest_api("get-usage-plans")
+    plan_stages.clear()
+    plan_stages.update({plan["id"]: plan.get("apiStages", []) for plan in found})
+    return named_for_tests(found, "id", "name", "tags")
+
+
+def delete_usage_plan(identifier):
+    """AWS refuses to delete one that still has a stage of an API. A single change releases them all, as AWS takes one
+    every 20 seconds in the account."""
+    plan = id_of(identifier)
+    stages = [f"{stage['apiId']}:{stage['stage']}" for stage in plan_stages[plan]]
+    if stages:
+        removals = [f"op=remove,path=/apiStages,value={stage}" for stage in stages]
+        delete_if_there("apigateway", "update-usage-plan", usage_plan_id=plan, patch_operations=removals)
+    aws("apigateway", "delete-usage-plan", usage_plan_id=plan)
+
+
+def stacks():
+    """CloudFormation goes on listing for 90 days the ones that are gone."""
+    found = aws("cloudformation", "list-stacks").get("StackSummaries", [])
+    return of_tests(stack["StackName"] for stack in found if stack["StackStatus"] != "DELETE_COMPLETE")
+
+
+def client_keys():
+    """Without --include-values, which would bring the value of each one."""
+    return named_for_tests(of_rest_api("get-api-keys"), "id", "name", "tags")
+
+
+def user_pools():
+    """Each one by its name and its ID. AWS asks for --max-results, with which the CLI stops at the first page."""
+    read = partial(aws, "cognito-idp", "list-user-pools", max_results="60")
+    found = every_item(read, "NextToken", "next_token", "UserPools")
+    return of_tests(f"{pool['Name']}/{pool['Id']}" for pool in found)
 
 
 def vpc_links():
@@ -644,6 +765,30 @@ def delete_load_balancer(arn):
     aws("elbv2", "delete-load-balancer", load_balancer_arn=arn)
 
 
+# The two scopes of WAF, each with what a command takes to reach it. What serves CloudFront only lives in one region.
+WAF_SCOPES = ({"scope": "REGIONAL"}, {"scope": "CLOUDFRONT", "region": GLOBAL_REGION})
+# What the deletion of each web ACL and IP set of the tests takes, as of the last listing, by what the log tells of it.
+waf_deletions = {}
+
+
+def of_waf(operation, key):
+    """The web ACLs or the IP sets of the tests, of both scopes, each by its name and its ID. The CLI does not follow the
+    pages of their listings."""
+    found = []
+    for where in WAF_SCOPES:
+        for item in every_item(partial(aws, "wafv2", operation, **where), "NextMarker", "next_marker", key):
+            if item["Name"].startswith(PREFIX):
+                identifier = f"{item['Name']}/{item['Id']}"
+                options = {"name": item["Name"], "id": item["Id"], "lock_token": item["LockToken"]}
+                waf_deletions[identifier] = where | options
+                found.append(identifier)
+    return found
+
+
+def delete_of_waf(operation):
+    return lambda identifier: aws("wafv2", operation, **waf_deletions[identifier])
+
+
 def target_groups():
     return of_tests(
         group["TargetGroupArn"] for group in aws("elbv2", "describe-target-groups").get("TargetGroups", [])
@@ -789,13 +934,14 @@ protected_log_groups = set()
 
 
 def log_groups():
+    # What each service puts before the name. AWS WAF only writes to a group that starts with aws-waf-logs-.
     services = (
         "/aws/lambda/", "/aws/apigateway/", "/aws/ecs/containerinsights/", "/ecs/", "/aws/vpc/", "/aws/rds/instance/",
-        "/aws/rds/cluster/",
+        "/aws/rds/cluster/", "aws-waf-logs-",
     )
     found = [
         group
-        for prefix in (PREFIX, *(f"{service}{PREFIX}" for service in services))
+        for prefix in (PREFIX, *(f"{service}{PREFIX}" for service in services), EXECUTION_LOG_PREFIX)
         for group in aws("logs", "describe-log-groups", log_group_name_prefix=prefix).get("logGroups", [])
     ]
     protected_log_groups.clear()
@@ -872,6 +1018,25 @@ KINDS = {
     # It maps to APIs, and uses a certificate.
     "domain name": (domain_names, delete_domain_name),
     "API": (apis, lambda identifier: aws("apigatewayv2", "delete-api", api_id=id_of(identifier))),
+    # A private domain name is only deleted with no endpoint associated with it, and a REST API with no mapping to it.
+    "domain access association": (
+        domain_access_associations,
+        lambda identifier: aws(
+            "apigateway",
+            "delete-domain-name-access-association",
+            domain_name_access_association_arn=association_arns[identifier],
+        ),
+    ),
+    "private domain name": (private_domain_names, delete_private_domain_name),
+    "REST API": (rest_apis, lambda identifier: aws("apigateway", "delete-rest-api", rest_api_id=id_of(identifier))),
+    "usage plan": (usage_plans, delete_usage_plan),
+    # The stack of a client takes its key with it, and returns before it does.
+    "stack": (stacks, lambda name: aws("cloudformation", "delete-stack", stack_name=name)),
+    "client key": (client_keys, lambda identifier: aws("apigateway", "delete-api-key", api_key=id_of(identifier))),
+    "user pool": (
+        user_pools,
+        lambda identifier: aws("cognito-idp", "delete-user-pool", user_pool_id=id_of(identifier)),
+    ),
     # Its network interfaces use security groups.
     "VPC link": (vpc_links, lambda identifier: aws("apigatewayv2", "delete-vpc-link", vpc_link_id=id_of(identifier))),
     # Of RDS. A cluster and a database hold their groups and their security group until they
@@ -990,6 +1155,9 @@ KINDS = {
         lambda name: aws("logs", "delete-log-group", region=GLOBAL_REGION, log_group_name=name),
     ),
     "load balancer": (load_balancers, delete_load_balancer),
+    # A distribution or a load balancer uses it, and it uses the IP sets.
+    "web ACL": (partial(of_waf, "list-web-acls", "WebACLs"), delete_of_waf("delete-web-acl")),
+    "IP set": (partial(of_waf, "list-ip-sets", "IPSets"), delete_of_waf("delete-ip-set")),
     "target group": (target_groups, lambda arn: aws("elbv2", "delete-target-group", target_group_arn=arn)),
     "server certificate": (
         server_certificates,
@@ -1090,6 +1258,12 @@ NOT_FOUND = {
     "zone": "NoSuchHostedZone",
     "domain name": "NotFoundException",
     "API": "NotFoundException",
+    "domain access association": "NotFoundException",
+    "private domain name": "NotFoundException",
+    "REST API": "NotFoundException",
+    "usage plan": "NotFoundException",
+    "client key": "NotFoundException",
+    "user pool": "ResourceNotFoundException",
     "VPC link": "NotFoundException",
     "discovery service": "ServiceNotFound",
     "namespace": "NamespaceNotFound",
@@ -1122,6 +1296,8 @@ NOT_FOUND = {
     "database subnet group": "DBSubnetGroupNotFoundFault",
     "database parameter group": "DBParameterGroupNotFound",
     "database option group": "OptionGroupNotFoundFault",
+    "web ACL": "WAFNonexistentItemException",
+    "IP set": "WAFNonexistentItemException",
 }
 
 
@@ -1134,6 +1310,9 @@ def survey():
         found = {kind: listing.result() for kind, listing in listings.items()}
         found["records of zone"] = found["zone"]
         found["service"] = [service for of_cluster in services for service in of_cluster]
+        # A key is left over only once no stack that may have made it is there.
+        if found["stack"]:
+            found["client key"] = []
         found["function"] = of_tests(functions.result())
         strangers = len(functions.result()) - len(found["function"])
     return [(kind, identifier) for kind in KINDS for identifier in found[kind]], strangers
@@ -1217,6 +1396,7 @@ still_listed = {
         "database subnet group", "database parameter group", "database cluster parameter group",
         "database option group",
     ),
+    "web ACLs and IP sets that are gone and AWS still lists": listed("web ACL", "IP set"),
     "secrets that are gone and AWS still lists": listed("secret"),
     "zones that are gone and AWS still lists": listed("zone"),
     "domain names, APIs, VPC links, discovery services, namespaces and certificates that are gone and AWS still lists": (
@@ -1237,6 +1417,9 @@ still_listed = {
     "distributions and what goes with them that are gone and AWS still lists": listed(
         "log delivery", "log delivery source", "log delivery destination", "distribution", "VPC origin",
         "CloudFront function", "key value store", "origin access control", "response headers policy",
+    ),
+    "REST APIs, private domain names and what goes with them that are gone and AWS still lists": listed(
+        "domain access association", "private domain name", "REST API", "usage plan", "client key", "user pool"
     ),
     "clusters that ECS still lists as inactive": len(inactive_clusters),
 }

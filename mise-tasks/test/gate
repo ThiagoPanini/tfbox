@@ -287,6 +287,32 @@ TF
 defect region-of-a-one-line-provider standard 'tests/unit.tftest.hcl: must not set the region'
 printf '\nprovider "aws" { region = "ca-central-1" }\n' >>"$copy/tests/unit.tftest.hcl"
 
+# The same as defect, with a web ACL of its own in an example, of a region and a scope.
+web_acl_defect() {
+  defect "$1" standard "$2"
+  cat >>"$copy/examples/complete/main.tf" <<TF
+
+resource "aws_wafv2_web_acl" "main" {
+  region = "$3"
+  name   = "\${var.name_prefix}complete"
+  scope  = "$4"
+
+  default_action {
+    allow {}
+  }
+}
+TF
+}
+
+# AWS only has a web ACL of CloudFront in us-east-1: its region does not say where the example runs.
+web_acl_defect region-of-a-cloudfront-web-acl '] passed' us-east-1 CLOUDFRONT
+web_acl_defect region-of-a-regional-web-acl 'examples/complete/main.tf: must not set the region' us-east-1 REGIONAL
+web_acl_defect another-region-of-a-web-acl 'examples/complete/main.tf: must not set the region' ca-central-1 CLOUDFRONT
+
+# The provider would take the whole example to that region.
+defect global-region-of-a-provider standard 'examples/basic/main.tf: must not set the region'
+printf '\nprovider "aws" {\n  region = "us-east-1"\n}\n' >>"$copy/examples/basic/main.tf"
+
 defect fixed-zone standard 'examples/basic/main.tf: must not fix an availability zone'
 printf '\nlocals {\n  zones = ["ca-central-1a", "ca-central-1b"]\n}\n' >>"$copy/examples/basic/main.tf"
 
@@ -474,6 +500,92 @@ deleted_first aws_sqs_queue.this
 defect deleted-first-that-the-module-does-not-have plans 'tests/plans.py: DELETED_FIRST is aws_sqs_queue.lock, which the module does not have'
 deleted_first aws_sqs_queue.lock
 
+# The provider accepts any name of a queue: only the module knows what is wrong with one.
+defect plan-with-a-problem plans 'tests/plans.py: renamed: the queue is named other'
+cat >>"$copy/tests/plans.py" <<'PY'
+
+
+def problems(planned):
+    name = planned[QUEUE]["name"]
+    return [f"the queue is named {name}"] if name == "other" else []
+PY
+
+# A resource that the plan deletes will have nothing, and is not handed to the function.
+defect plan-without-problems plans '] passed'
+cat >>"$copy/tests/plans.py" <<'PY'
+
+
+CASES["without_dead_letter"] = case(
+    'name = "CASE"', {QUEUE: CREATED, "aws_sqs_queue.dead_letter[0]": CREATED}, {"aws_sqs_queue.dead_letter[0]": "delete"}
+)
+
+
+def problems(planned):
+    return [f"{address} has no name" for address, attributes in planned.items() if not attributes["name"]]
+PY
+
+# With a plan that failed, there is nothing to look at: the function would break on it.
+defect failed-plan-with-problems plans 'renamed: the plan failed: Invalid value for variable'
+sed -i 's/<= 76/<= 4/' "$copy/variables.tf"
+cat >>"$copy/tests/plans.py" <<'PY'
+
+
+def problems(planned):
+    raise AssertionError("called after a plan that failed")
+PY
+
+# The queue that depends on the dead-letter one is replaced, and this one leaves. $1 has the steps
+# that the case expects in order, and $2, more of the state of the queue that leaves. Only the
+# dependencies that the check records in the state make an apply order the two deletions.
+leaves_in_order() {
+  sed -i '0,/= var.region$/s//&\n  depends_on              = [aws_sqs_queue.dead_letter]/' "$copy/main.tf"
+  cat >>"$copy/tests/plans.py" <<PY
+
+LEAVES = "aws_sqs_queue.dead_letter[0]"
+LEFT_URL = "https://sqs.ca-central-1.amazonaws.com/123456789012/CASE-dlq"
+BOTH = {
+    QUEUE: CREATED,
+    LEAVES: CREATED | {"id": LEFT_URL, "url": LEFT_URL, "name": "CASE-dlq", "message_retention_seconds": 1209600, ${2:-}},
+}
+CASES["left"] = case('name = "other"', BOTH, {QUEUE: "replace", LEAVES: "delete"}, order=$1)
+PY
+}
+
+defect plan-in-the-expected-order plans '] passed'
+leaves_in_order '[(QUEUE + " (destroy)", LEAVES + " (destroy)"), (LEAVES + " (destroy)", QUEUE)]'
+
+defect plan-in-another-order plans 'left: aws_sqs_queue.dead_letter[0] (destroy) must come before aws_sqs_queue.this (destroy), and the apply has them the other way round'
+leaves_in_order '[(LEAVES + " (destroy)", QUEUE + " (destroy)")]'
+
+defect plan-without-the-step plans 'left: the apply has no aws_sqs_queue.lock'
+leaves_in_order '[("aws_sqs_queue.lock", QUEUE)]'
+
+# Of one that the state says is replaced new-first, the old object goes last.
+defect plan-over-a-new-first-state plans 'left: aws_sqs_queue.dead_letter[0] (destroy) must come before aws_sqs_queue.this, and the apply has them the other way round'
+leaves_in_order '[(LEAVES + " (destroy)", QUEUE)]' '"create_before_destroy": True'
+
+# The graph of an apply also has what the apply leaves alone, a resource with no instance
+# included: only the plan says which steps there are.
+after_the_dead_letter() {
+  sed -i '0,/= var.region$/s//&\n  depends_on              = [aws_sqs_queue.dead_letter]/' "$copy/main.tf"
+  cat >>"$copy/tests/plans.py"
+}
+
+defect plan-with-a-step-of-no-instance plans 'renamed: the apply has no aws_sqs_queue.dead_letter'
+after_the_dead_letter <<'PY'
+
+CASES["renamed"] = case('name = "other"', {QUEUE: CREATED}, {QUEUE: "replace"}, order=[("aws_sqs_queue.dead_letter", QUEUE)])
+PY
+
+defect plan-with-a-step-that-changes-nothing plans 'unchanged: the apply has no aws_sqs_queue.dead_letter'
+after_the_dead_letter <<'PY'
+
+KEPT_URL = "https://sqs.ca-central-1.amazonaws.com/123456789012/CASE-dlq"
+KEPT = CREATED | {"id": KEPT_URL, "url": KEPT_URL, "name": "CASE-dlq", "message_retention_seconds": 1209600}
+BOTH = {QUEUE: CREATED, "aws_sqs_queue.dead_letter[0]": KEPT}
+CASES["unchanged"] = case('name = "CASE"\n  dead_letter_queue = {}', BOTH, order=[("aws_sqs_queue.dead_letter", QUEUE)])
+PY
+
 # --- validations ---
 
 defect untested-validation validations 'variables.tf:18: no run breaks this validation of dead_letter_queue alone'
@@ -659,6 +771,22 @@ sed -i 's|:s3:::tfbox-test-\*$|:s3:::*|' "$copy"
 
 template_defect secret-beyond-the-tests 'TestSecrets allows secretsmanager:* on arn:aws:secretsmanager:ca-central-1:123456789012:secret:*'
 sed -i '/Sid: TestSecrets$/,/Resource:/s|:secret:tfbox-test-\*$|:secret:*|' "$copy"
+
+# The name of the log group of a web ACL starts with aws-waf-logs-, so the one of the
+# tests comes after it.
+template_defect web-acl-log-group-beyond-the-tests 'WebAclLogGroups allows logs:* on arn:aws:logs:ca-central-1:123456789012:log-group:aws-waf-logs-*'
+sed -i 's|:log-group:aws-waf-logs-tfbox-test-\*$|:log-group:aws-waf-logs-*|' "$copy"
+
+template_defect web-acl-beyond-the-tests 'TestWebAcls allows wafv2:* on arn:aws:wafv2:ca-central-1:123456789012:regional/webacl/*'
+sed -i 's|:regional/webacl/tfbox-test-\*$|:regional/webacl/*|' "$copy"
+
+# A web ACL is also checked against the groups of rules of AWS, and only for that do the
+# two actions that write a web ACL reach them.
+template_defect web-acl-another-action-on-managed-rules 'UseManagedRules allows wafv2:DeleteWebACL on arn:aws:wafv2:ca-central-1:123456789012:regional/managedruleset/*'
+sed -i 's/wafv2:UpdateWebACL$/wafv2:DeleteWebACL/' "$copy"
+
+template_defect web-acl-managed-rules-of-another-region 'UseManagedRules allows wafv2:CreateWebACL on arn:aws:wafv2:eu-west-1:123456789012:regional/managedruleset/*'
+sed -i '\|:regional/managedruleset/|s|:ca-central-1:|:eu-west-1:|' "$copy"
 
 # Confinement by the Name tag, in the second policy of a throwaway template. As it
 # is, the template must pass.

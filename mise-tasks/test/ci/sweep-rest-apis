@@ -1,0 +1,137 @@
+#!/usr/bin/env bash
+#MISE description="Prove how ci:sweep deletes REST APIs and what goes with them, their clients and user pools"
+#MISE hide=true
+#MISE quiet=true
+set -euo pipefail
+
+. tests/ci/lib.sh
+use_fakes
+
+tags='"tags": {"Name": "tfbox-test-7-a"}'
+
+# A run takes some seconds, as each call to the fake is a new process: a case here proves more than one thing.
+
+# A private and a public domain name may have the same name: without the ID of the private one, AWS acts on
+# the public one. The stack of a client takes its key with it: only a key that no stack takes is deleted by
+# itself. CloudFormation fails to delete the stack at first. A stage that still answers would make the log
+# group of its execution log again, which AWS names after the API.
+example=tfbox-test-7-a.example.com
+new_case "all that the examples of a REST API make, in the order that AWS asks for"
+cat >"$FAKE_AWS" <<JSON
+{
+  "domain_names": {"$example": {"certificate": "c1", "mappings": {"m1": "a1"}}},
+  "private_domain_names": {"d1": {"name": "$example", "certificate": "c1", "mappings": {"(none)": "a2", "reports": "a3"}}},
+  "access_associations": {"d1/vpce-1": {}},
+  "rest_apis": {
+    "a1": {"name": "tfbox-test-7-a", $tags},
+    "a2": {"name": "tfbox-test-7-b", "tags": {"Name": "tfbox-test-7-b"}, "web_acl": "tfbox-test-7-a"},
+    "a3": {"name": "tfbox-test-7-c", "tags": {"Name": "tfbox-test-7-c"}}
+  },
+  "usage_plans": {
+    "p1": {"name": "tfbox-test-7-a-free", $tags, "stages": ["a1:live", "a1:other"]},
+    "p2": {"name": "free", $tags, "stages": ["a2:live"]}
+  },
+  "stacks": {"tfbox-test-7-a-client-acme": {"key": "k1"}},
+  "deleted_stacks": ["tfbox-test-7-a-client-gone"],
+  "api_keys": {"k1": {"name": "tfbox-test-7-a-acme", $tags}, "k2": {"name": "tfbox-test-7-a-old", $tags}},
+  "user_pools": {"ca-central-1_a": {"name": "tfbox-test-7-a", $tags}},
+  "vpc_links": {"v1": {"name": "tfbox-test-7-a", $tags}},
+  "web_acls": {"tfbox-test-7-a": {}},
+  "certificates": {"c1": {$tags}},
+  "log_groups": ["API-Gateway-Execution-Logs_a1/live", "API-Gateway-Execution-Logs_z9/shop", "/aws/apigateway/shop", "shop-API-Gateway-Execution-Logs_a1"],
+  "busy": ["tfbox-test-7-a-client-acme"]
+}
+JSON
+FAKE_AWS_QUOTA_SECONDS=0 expect passes "nothing left" "${sweep[@]}"
+for order in "private domain name*deleting domain access association" "REST API*deleting domain name" \
+  "REST API*deleting private domain name" "usage plan*deleting REST API" "stack*deleting usage plan" \
+  "client key*deleting stack" "user pool*deleting stack" "VPC link*deleting user pool" \
+  "web ACL*deleting REST API" "log group API-Gateway-Execution-Logs*deleting REST API" \
+  "certificate*deleting private domain name"; do
+  expect_absent "deleting $order"
+done
+# The key of the stack, the stack that is listed as deleted, and the account ID.
+expect_absent tfbox-test-7-a-acme
+expect_absent client-gone
+expect_absent 123456789012
+expect_account '{"deleted_stacks": ["tfbox-test-7-a-client-gone", "tfbox-test-7-a-client-acme"], "log_groups": ["/aws/apigateway/shop", "shop-API-Gateway-Execution-Logs_a1"]}'
+
+# Of what is not from the tests, only the listings are read: the fake fails on anything else that names one.
+new_case "all that a REST API makes, and what is not from the tests"
+others='{"access_associations": {"d9/vpce-9": {}}, "api_keys": {"k9": {"name": "shop-tfbox-test-7-a", "tags": {"Name": "shop"}}}, "deleted_stacks": ["shop-client-acme"], "domain_names": {"shop.example.com": {"mappings": {"m9": "a9"}}}, "off_limits": ["d9", "vpce-9", "shop.internal", "shop.example.com", "a9", "p9", "shop-client-acme", "shop-tfbox-test-7-a", "k9", "ca-central-1_9", "shop-API-Gateway-Execution-Logs_a9"], "private_domain_names": {"d9": {"name": "shop.internal", "mappings": {"(none)": "a9"}}}, "rest_apis": {"a9": {"name": "shop-tfbox-test-7-a", "tags": {"Name": "shop"}}}, "stacks": {"shop-client-acme": {"key": "k9"}}, "usage_plans": {"p9": {"name": "shop", "stages": ["a9:live"]}}, "user_pools": {"ca-central-1_9": {"name": "shop-tfbox-test-7-a"}}}'
+echo "$others" >"$FAKE_AWS"
+expect passes "nothing left" "${sweep_once[@]}"
+for hidden in shop a9 p9 k9 d9 vpce-9 ca-central-1_9; do
+  expect_absent "$hidden"
+done
+expect_account "$others"
+
+# In the account, AWS takes one deletion of a REST API every 30 seconds, and one change of a usage plan every 20.
+new_case "two REST APIs and two usage plans, within the quotas of AWS"
+two="{\"rest_apis\": {\"a1\": {\"name\": \"tfbox-test-7-a\", $tags}, \"a2\": {\"name\": \"tfbox-test-7-b\", \"tags\": {\"Name\": \"tfbox-test-7-b\"}}}, \"usage_plans\": {\"p1\": {\"name\": \"tfbox-test-7-a-free\", $tags, \"stages\": [\"a1:live\"]}, \"p2\": {\"name\": \"tfbox-test-7-a-pro\", $tags, \"stages\": [\"a1:live\"]}}}"
+echo "$two" >"$FAKE_AWS"
+expect fails "An error occurred (TooManyRequestsException) when calling the DeleteRestApi operation" "${sweep_once[@]}"
+echo "$two" >"$FAKE_AWS"
+# With no wait between rounds, the run would spin until the quota of one second is over.
+FAKE_AWS_QUOTA_SECONDS=1 expect passes "AWS only let go of usage plan tfbox-test-7-a-" "${sweep[@]}" --interval 1
+expect_account '{}'
+
+new_case "request refused for now, for each type"
+busy_ones="{\"busy\": [\"d1/vpce-1\", \"d1\", \"p1\", \"k1\", \"ca-central-1_a\"], \"access_associations\": {\"d1/vpce-1\": {}}, \"private_domain_names\": {\"d1\": {\"name\": \"$example\"}}, \"usage_plans\": {\"p1\": {\"name\": \"tfbox-test-7-a-free\", $tags}}, \"api_keys\": {\"k1\": {\"name\": \"tfbox-test-7-a-acme\", $tags}}, \"user_pools\": {\"ca-central-1_a\": {\"name\": \"tfbox-test-7-a\", $tags}}}"
+echo "$busy_ones" >"$FAKE_AWS"
+expect passes "AWS only let go of user pool tfbox-test-7-a/ca-central-1_a after " "${sweep[@]}"
+expect_account '{}'
+
+new_case "stack that stays"
+kept="{\"stacks\": {\"tfbox-test-7-a-client-acme\": {\"key\": \"k1\"}}, \"api_keys\": {\"k1\": {\"name\": \"tfbox-test-7-a-acme\", $tags}}, \"broken\": [\"delete-stack\"]}"
+echo "$kept" >"$FAKE_AWS"
+expect fails "cannot delete stack tfbox-test-7-a-client-acme: $broken DeleteStack operation" "${sweep_once[@]}"
+# The key is of the stack, and deleting it from under CloudFormation is left out.
+expect_absent "client key"
+expect_absent 123456789012
+
+new_case "private domain name whose mapping cannot be deleted"
+kept="{\"private_domain_names\": {\"d1\": {\"name\": \"$example\", \"mappings\": {\"(none)\": \"a1\"}}}, \"broken\": [\"delete-base-path-mapping\"]}"
+echo "$kept" >"$FAKE_AWS"
+expect fails "cannot delete private domain name $example/d1: $broken DeleteBasePathMapping operation" "${sweep_once[@]}"
+expect_account "$kept"
+
+# A mapping or a stage that is gone does not count its domain name or its plan as deleted.
+new_case "what is gone and still listed"
+cat >"$FAKE_AWS" <<JSON
+{
+  "private_domain_names": {"d2": {"name": "$example", "vanished_mappings": {"(none)": "a1"}}},
+  "usage_plans": {"p2": {"name": "tfbox-test-7-a-pro", $tags, "vanished_stages": ["a1:live"]}},
+  "vanished_access_associations": {"d1/vpce-1": {}},
+  "vanished_private_domain_names": {"d1": {"name": "$example"}},
+  "vanished_rest_apis": {"a1": {"name": "tfbox-test-7-a", $tags}},
+  "vanished_usage_plans": {"p1": {"name": "tfbox-test-7-a-free", $tags}},
+  "vanished_api_keys": {"k1": {"name": "tfbox-test-7-a-acme", $tags}},
+  "vanished_user_pools": {"ca-central-1_a": {"name": "tfbox-test-7-a", $tags}}
+}
+JSON
+of_the_rest_api="except REST APIs, private domain names and what goes with them that are gone and AWS still lists"
+expect passes "nothing left with the prefix tfbox-test-, $of_the_rest_api: 6" "${sweep_once[@]}"
+
+# The role only acts on what has the Name tag: what only has the name is refused.
+new_case "REST API, usage plan and key known by their Name tag, and ones by their name alone"
+cat >"$FAKE_AWS" <<JSON
+{
+  "rest_apis": {"a1": {"name": "orders", $tags}, "a2": {"name": "tfbox-test-7-b"}},
+  "usage_plans": {"p1": {"name": "free", $tags}},
+  "api_keys": {"k1": {"name": "acme", $tags}}
+}
+JSON
+expect fails "cannot delete REST API tfbox-test-7-b/a2: An error occurred (AccessDenied)" "${sweep_once[@]}"
+expect_account '{"rest_apis": {"a2": {"name": "tfbox-test-7-b"}}}'
+
+# The CLI does not follow the pages of get-domain-name-access-associations, and stops at the first one of
+# list-user-pools, which asks for --max-results.
+new_case "more than one page of what the CLI does not follow"
+five=$(seq --format='"d1/vpce-%g": {}' --separator=, 5)
+pools=$(printf "\"ca-central-1_%s\": {\"name\": \"tfbox-test-7-%s\", $tags}," 1 1 2 2 3 3 4 4 5 5)
+echo "{\"private_domain_names\": {\"d1\": {\"name\": \"$example\"}}, \"access_associations\": {$five}, \"user_pools\": {${pools%,}}}" >"$FAKE_AWS"
+expect passes "nothing left" "${sweep_once[@]}"
+expect_account '{}'
+
+exit "$status"

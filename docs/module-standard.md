@@ -71,11 +71,12 @@ O que `modules/aws/sqs-queue` resolve e nenhum check cobra:
 - **A mensagem de validação diz o caminho do atributo e os valores aceitos.**
 - **Política que cita o recurso fica num recurso separado** (`aws_sqs_queue_policy`), e não no argumento do recurso principal. Assim quem chama pode usar o ARN que o módulo devolve sem criar um ciclo, e desligar a política a remove de fato.
 
-Três casos que ele não tem. O `s3-bucket` resolve os dois primeiros, e o `rds-instance`, o último:
+Quatro casos que ele não tem. O `s3-bucket` resolve os dois primeiros, o `rds-instance`, o terceiro, e o `rds-aurora`, o último:
 
 - **Quem precisa esperar o recurso ficar pronto usa um output próprio, `ready`.** O ARN e o nome que a política de um vizinho cita, quando o recurso também espera por essa política, não levam `depends_on`: a espera fecharia um ciclo.
 - **Políticas de vários donos se somam em HCL** (`jsondecode` e `jsonencode`), e não com `source_policy_documents` do `aws_iam_policy_document`, que apaga em silêncio uma condição numérica. Uma negação que só tinha essa condição passa a negar tudo.
 - **Um recurso que guarda dados não é recriado por uma mudança na chamada.** Ignore a diferença (`ignore_changes`) e recuse-a numa `postcondition`, com caso em `tests/plans.py`.
+- **Quando a AWS protege só parte do que o módulo cria, uma trava cobre o resto**: um recurso protegido contra exclusão que depende de todos os outros, e que o Terraform por isso apaga primeiro. O `tests/plans.py` o aponta em `DELETED_FIRST`, e o `check:plans` reprova o recurso que ficar fora da trava.
 
 ## Testes
 
@@ -84,6 +85,8 @@ Os testes unitários ficam em `tests/unit.tftest.hcl`. Quando ele passa de umas 
 Cada arquivo leva `mock_provider "aws" {}` e `command = plan` em todo `run`. Roda sem credencial, cobre a lógica condicional e cada validação, e confere o comportamento pela interface do módulo. No `plan`, ARN e URL ainda são desconhecidos: para conferi-los, use `override_during = plan`. Um `run` que planeja um exemplo só é simulado se o `versions.tf` do exemplo declara o provider.
 
 O provider simulado planeja tudo como novo. O que o módulo faz com um recurso que já existe se prova em `tests/plans.py`, que `check:plans` planeja com o provider real, sem credencial, a partir de um state escrito à mão. Escreva um caso ali quando o módulo contorna o provider: uma mudança que ele não planeja, planeja errado ou que precisa ser recusada. É o único aviso quando uma versão nova do provider muda esse comportamento. O arquivo prova também uma mudança que o módulo promete fazer sem recriar. Quem responde ao que o provider pergunta à AWS durante o `plan` é a função `answer` do arquivo: com um dicionário ou, para o EC2, com o texto do XML. O exemplo é `modules/aws/dynamodb-table/tests/plans.py`.
+
+O arquivo pode ter também a função `problems`, para um texto que o provider aceita sem olhar e que só a AWS recusaria, como um documento em JSON num argumento. Ela recebe o que cada recurso de um caso aceito vai ter, como `{endereço: atributos}`, e devolve a lista do que está errado. O que o `plan` apaga não chega a ela, nem o atributo que só se conhece no `apply`. Com um `plan` que falhou, ela não é chamada.
 
 O código que um módulo gera ou executa se prova rodando, num caso em `mise-tasks/test/ci`, como o programa que constrói a imagem no `ecs-service` e a função em JavaScript do `cloudfront-distribution`. O arquivo entra na lista `PROVED_BY_TEST_CI` do `ci:changes`, para que mudar só ele rode essa prova.
 
@@ -116,7 +119,7 @@ Ela entrega três variáveis pelo ambiente:
 | `TF_VAR_name_prefix` | `tfbox-test-<número da execução>-<tentativa>-<sigla>-` | todo exemplo, no nome de todo recurso |
 | `TF_VAR_permissions_boundary_arn` | o ARN do permissions boundary | só o exemplo que cria role, com `default = null` |
 
-- **O exemplo declara só as variáveis que usa.** O Terraform ignora as outras. Que o exemplo não fixa região nem zona é cobrado por `check:standard`: a única zona que ele escreve é a que deixa de fora, por ID, no `exclude_zone_ids` do data source ou numa lista `zones_without_<o quê>`, sob um comentário com o motivo.
+- **O exemplo declara só as variáveis que usa.** O Terraform ignora as outras. Que o exemplo não fixa região nem zona é cobrado por `check:standard`: a única zona que ele escreve é a que deixa de fora, por ID, no `exclude_zone_ids` do data source ou numa lista `zones_without_<o quê>`, sob um comentário com o motivo. A única região que ele escreve é `us-east-1`, numa `aws_wafv2_web_acl` de escopo `CLOUDFRONT`, que a AWS só guarda lá: o argumento `region` do próprio recurso, nunca um bloco `provider`.
 - **A sigla são as iniciais das palavras do nome do diretório do módulo**: `es` para `ecs-service`, `sq` para `sqs-queue`. O nome inteiro não deixaria espaço nos nomes que a AWS limita a 32 caracteres. `check:module-codes` recusa dois módulos com a mesma sigla, porque todos são aplicados ao mesmo tempo. A saída de uma colisão é decisão do mantenedor.
 - **O prefixo tem 22 caracteres**, numa execução de número com cinco dígitos, com menos de dez tentativas e com a sigla de duas letras. Sobram 42 num nome de 64, como o da função, o da role e o da regra do EventBridge, e 10 num de 32, como o do load balancer e o do target group. O que o módulo acrescenta ao nome, como `-trigger`, sai dessa sobra.
 - **O segundo `plan` é o de uma máquina limpa**: tem o state, mas nada do que o `apply` gravou no diretório do módulo, no do exemplo ou no temporário (`TMPDIR`). Um módulo que constrói um artefato local passa por ele se o `plan` não depende de o artefato existir.

@@ -60,8 +60,27 @@ run "builds_the_same_package_on_any_machine" {
   command = plan
 
   assert {
-    condition     = data.archive_file.package.output_file_mode == "0755"
+    condition     = data.archive_file.package[0].output_file_mode == "0755"
     error_message = "The package must not depend on the permissions the files have where it is built."
+  }
+}
+
+run "deploys_a_ready_package_as_it_is" {
+  command = plan
+
+  variables {
+    source_dir   = null
+    package_file = "tests/package.zip"
+  }
+
+  assert {
+    condition     = aws_lambda_function.this.filename == "tests/package.zip" && length(data.archive_file.package) == 0
+    error_message = "The module must send the given file, and package nothing."
+  }
+
+  assert {
+    condition     = aws_lambda_function.this.code_sha256 == filebase64sha256("tests/package.zip")
+    error_message = "The function must be deployed again when the given file changes."
   }
 }
 
@@ -423,6 +442,60 @@ run "rejects_a_long_description" {
   }
 
   expect_failures = [var.description]
+}
+
+run "rejects_a_directory_along_with_a_ready_package" {
+  command = plan
+
+  variables {
+    package_file = "tests/package.zip"
+  }
+
+  expect_failures = [var.source_dir]
+}
+
+run "rejects_neither_a_directory_nor_a_ready_package" {
+  command = plan
+
+  variables {
+    source_dir = null
+  }
+
+  expect_failures = [var.source_dir]
+}
+
+run "rejects_a_package_that_does_not_exist" {
+  command = plan
+
+  variables {
+    source_dir   = null
+    package_file = "tests/missing.zip"
+  }
+
+  expect_failures = [var.package_file]
+}
+
+run "rejects_a_text_in_place_of_the_package" {
+  command = plan
+
+  variables {
+    source_dir   = null
+    package_file = "tests/source/handler.py"
+  }
+
+  expect_failures = [var.package_file]
+}
+
+run "rejects_exclude_patterns_with_a_ready_package" {
+  command = plan
+
+  variables {
+    source_dir       = null
+    package_file     = "tests/package.zip"
+    exclude_patterns = ["lib/**"]
+  }
+
+  expect_failures = [var.exclude_patterns]
 }
 
 run "rejects_a_source_directory_that_does_not_exist" {
