@@ -111,8 +111,9 @@ jobs:
     # Also after a failure or a cancellation, unless there was nothing to apply.
     if: always() && (github.event_name == 'workflow_dispatch' || needs.modules.result != 'skipped')
     runs-on: ubuntu-26.04
-    # AWS only deletes a distribution minutes after it is disabled, and takes minutes to delete a database.
-    timeout-minutes: 25
+    # AWS only deletes a distribution minutes after it is disabled, takes minutes to delete a database, and holds a
+    # certificate for over 15 minutes after the domain names of API Gateway that had it are deleted.
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -125,6 +126,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-apply
       - name: Delete what this run and any other left and check that nothing remains
-        run: mise exec -- mise-tasks/ci/session mise-tasks/ci/sweep --timeout 1200
+        run: mise exec -- mise-tasks/ci/session mise-tasks/ci/sweep --timeout 1500
         env:
           AWS_TEST_ROLE_ARN: ${{ secrets.AWS_TEST_ROLE_ARN }}
