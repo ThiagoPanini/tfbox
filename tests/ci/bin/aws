@@ -50,7 +50,8 @@ NS and the SOA that every zone has, a query logging config with its zone, and:
 - stacks: the ones of CloudFormation, each by its name, with the id of the key that it made,
   if any. The answer to a deletion comes before it: a stack that is in busy ends up
   DELETE_FAILED the first time, and the others are listed once as being deleted, and then in
-  deleted_stacks, which CloudFormation goes on listing, their keys gone with them;
+  deleted_stacks, which CloudFormation goes on listing, their keys gone with them. A stack with
+  stuck, the reason, ends up DELETE_FAILED every time, and tells it in its events;
 - user_pools: the ones of Cognito, each by its id, with its name and tags;
 - namespaces and discovery_services: the ones of Cloud Map, each by its id, with its
   name and tags, a namespace with the zone that Cloud Map created for it and a service
@@ -1798,11 +1799,24 @@ def delete_stack():
     stack = account.get("stacks", {}).get(target)
     if stack is None:
         return
-    if target in names("busy"):
+    if "stuck" in stack:
+        stack["status"] = "DELETE_FAILED"
+    elif target in names("busy"):
         account["busy"].remove(target)
         stack["status"] = "DELETE_FAILED"
     else:
         stack["status"] = "DELETE_IN_PROGRESS"
+
+
+def describe_stack_events():
+    """The newest event first. The one of the stack itself has its name as the logical id."""
+    stack = account.get("stacks", {}).get(target)
+    if stack is None:
+        fail("ValidationError", f"Stack [{target}] does not exist")
+    events = [{"LogicalResourceId": target, "ResourceStatus": stack.get("status", "CREATE_COMPLETE")}]
+    if "stuck" in stack:
+        events.append({"LogicalResourceId": "Key", "ResourceStatus": "DELETE_FAILED", "ResourceStatusReason": stack["stuck"]})
+    return {"StackEvents": events}
 
 
 def list_user_pools():
@@ -2357,6 +2371,7 @@ OPERATIONS = {
     "apigateway delete-api-key": lambda: delete("api_keys", target),
     "cloudformation list-stacks": list_stacks,
     "cloudformation delete-stack": delete_stack,
+    "cloudformation describe-stack-events": describe_stack_events,
     "cognito-idp list-user-pools": list_user_pools,
     "cognito-idp delete-user-pool": lambda: delete("user_pools", target),
     "acm list-certificates": list_certificates,

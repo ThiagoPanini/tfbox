@@ -90,6 +90,13 @@ expect fails "cannot delete stack tfbox-test-7-a-client-acme: $broken DeleteStac
 expect_absent "client key"
 expect_absent 123456789012
 
+# CloudFormation takes a deletion and only then fails at it: what it tells of the failure is all there is to read.
+new_case "stack that CloudFormation fails to delete"
+stuck="{\"stacks\": {\"tfbox-test-7-a-client-acme\": {\"key\": \"k1\", \"stuck\": \"arn:aws:sts::123456789012:assumed-role/ci may not delete the key\"}}, \"api_keys\": {\"k1\": {\"name\": \"tfbox-test-7-a-acme\", $tags}}}"
+echo "$stuck" >"$FAKE_AWS"
+expect fails "cannot delete stack tfbox-test-7-a-client-acme: DELETE_FAILED, Key: arn:aws:sts::<account>:assumed-role/ci may not delete the key" "${sweep_once[@]}"
+expect_absent 123456789012
+
 new_case "private domain name whose mapping cannot be deleted"
 kept="{\"private_domain_names\": {\"d1\": {\"name\": \"$example\", \"mappings\": {\"(none)\": \"a1\"}}}, \"broken\": [\"delete-base-path-mapping\"]}"
 echo "$kept" >"$FAKE_AWS"

@@ -1301,6 +1301,22 @@ NOT_FOUND = {
 }
 
 
+def what_stack_tells(name):
+    """CloudFormation takes a deletion and only then fails at it: what it tells of that is all there is to read."""
+    try:
+        events = aws("cloudformation", "describe-stack-events", stack_name=name).get("StackEvents", [])
+    except AwsError as error:
+        return str(error)
+    # The newest event comes first, and the ones of the stack itself have its name.
+    status = next((event["ResourceStatus"] for event in events if event["LogicalResourceId"] == name), None)
+    reasons = {}
+    for event in events:
+        if event["ResourceStatus"] == "DELETE_FAILED" and event["LogicalResourceId"] != name:
+            reasons.setdefault(event["LogicalResourceId"], event.get("ResourceStatusReason", "no reason told"))
+    told = [status or "AWS still lists it", *(f"{resource}: {reason}" for resource, reason in reasons.items())]
+    return without_account(", ".join(told))
+
+
 def survey():
     """The resources of the tests, in the order to delete them, and how many functions are of someone else."""
     with ThreadPoolExecutor() as pool:
@@ -1362,10 +1378,16 @@ while True:
             list(pool.map(delete, [resource for resource in remaining if resource[0] == kind]))
     time.sleep(arguments.interval)
 
-problems = [
-    f"cannot delete {kind} {label(identifier)}: {last_error.get((kind, identifier), 'AWS still lists it')}"
-    for kind, identifier in remaining
-]
+
+
+def why_it_stays(resource):
+    kind, identifier = resource
+    if resource in last_error:
+        return last_error[resource]
+    return what_stack_tells(identifier) if kind == "stack" else "AWS still lists it"
+
+
+problems = [f"cannot delete {kind} {label(identifier)}: {why_it_stays((kind, identifier))}" for kind, identifier in remaining]
 try:
     ways_out = ways_out_of_the_default_vpc()
 except AwsError as error:
