@@ -79,6 +79,7 @@ resource "aws_api_gateway_stage" "this" {
   # No route goes live before its function accepts the requests of the API.
   depends_on = [
     aws_cloudwatch_log_group.execution,
+    aws_lambda_permission.authorizer,
     aws_lambda_permission.integration,
     aws_vpc_security_group_egress_rule.vpc_link,
     aws_vpc_security_group_ingress_rule.load_balancer,

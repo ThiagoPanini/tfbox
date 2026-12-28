@@ -199,10 +199,16 @@ locals {
     local.request_parameters[route.integration],
   ) }
 
-  # What the answers in the cache are kept by: the path and what the route says.
+  # What the answers in the cache are kept by: the path, what the route says and, on a route that is not public nor
+  # shared, who asks.
   cache_keys = { for key, route in local.all_routes : key => route.cache == null ? [] : distinct(concat(
     [for name in local.path_parameters[key] : "method.request.path.${name}"],
     [for source in route.cache.key_parameters : "method.request.${trimprefix(source, "$request.")}"],
+    route.authorization == null || route.cache.shared ? [] : try(
+      [for source in var.authorizers[route.authorization].lambda.identity_sources : "method.request.${trimprefix(source, "$request.")}" if startswith(source, "$request.")],
+      ["method.request.${trimprefix(var.authorizers[route.authorization].jwt.identity_source, "$request.")}"],
+      ["method.request.header.Authorization"],
+    ),
   )) }
 
   # A parameter only reaches a mapping or the key of the cache when the operation declares it.
@@ -304,10 +310,47 @@ locals {
   } }
 
   # The document.
-  security_schemes = {
-    iam     = { type = "apiKey", name = "Authorization", in = "header", "x-amazon-apigateway-authtype" = "awsSigv4" }
-    api_key = { type = "apiKey", name = "x-api-key", in = "header" }
-  }
+  security_schemes = merge(
+    {
+      iam     = { type = "apiKey", name = "Authorization", in = "header", "x-amazon-apigateway-authtype" = "awsSigv4" }
+      api_key = { type = "apiKey", name = "x-api-key", in = "header" }
+    },
+    { for key, authorizer in var.authorizers : key => merge(
+      {
+        type = "apiKey"
+        in   = "header"
+        name = (
+          authorizer.jwt != null ? trimprefix(authorizer.jwt.identity_source, "$request.header.") :
+          authorizer.lambda != null ? (length(authorizer.lambda.identity_sources) == 1 && startswith(authorizer.lambda.identity_sources[0], "$request.header.") ? trimprefix(authorizer.lambda.identity_sources[0], "$request.header.") : "Unused") :
+          "Authorization"
+        )
+        "x-amazon-apigateway-authtype" = authorizer.jwt != null ? "jwt" : authorizer.lambda != null ? "custom" : "cognito_user_pools"
+      },
+      { "x-amazon-apigateway-authorizer" = jsondecode(
+        authorizer.jwt != null ? jsonencode({
+          type = "jwt"
+          jwtConfiguration = {
+            issuers = [for own in concat([{ issuer = authorizer.jwt.issuer, audience = authorizer.jwt.audience, claims = authorizer.jwt.claims }], authorizer.jwt.other_issuers) : {
+              issuer           = own.issuer
+              audiences        = own.audience
+              additionalClaims = [for claim, value in own.claims : { claimName = claim, format = "SINGLE_STRING", required = true, expectedValues = [value] }]
+            }]
+            defaultAlgorithms = authorizer.jwt.algorithms
+          }
+        }) :
+        authorizer.lambda != null ? jsonencode({
+          type          = authorizer.lambda.type
+          authorizerUri = "arn:${local.partition}:apigateway:${local.region}:lambda:path/2015-03-31/functions/${authorizer.lambda.arn}/invocations"
+          identitySource = join(", ", concat(
+            [for source in authorizer.lambda.identity_sources : startswith(source, "$request.") ? "method.request.${trimprefix(source, "$request.")}" : trimprefix(source, "$")],
+            authorizer.lambda.cache_ttl_in_seconds > 0 && authorizer.lambda.type == "request" ? ["context.httpMethod", "context.resourcePath"] : [],
+          ))
+          authorizerResultTtlInSeconds = authorizer.lambda.cache_ttl_in_seconds
+        }) :
+        jsonencode({ type = "cognito_user_pools", providerARNs = authorizer.cognito.user_pool_arns })
+      ) },
+    ) },
+  )
 
   body = jsonencode(merge(
     {
