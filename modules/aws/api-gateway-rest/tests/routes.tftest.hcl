@@ -287,3 +287,204 @@ run "rejects_a_cache_by_caller_on_a_route_of_iam" {
 
   expect_failures = [var.routes]
 }
+
+run "rejects_neither_routes_nor_a_contract" {
+  command = plan
+
+  variables {
+    routes = {}
+  }
+
+  expect_failures = [var.routes]
+}
+
+run "rejects_routes_besides_a_contract" {
+  command = plan
+
+  variables {
+    routes   = { "GET /orders" = { integration = "orders", authorization = "public" } }
+    contract = { openapi = "{}", integration = "orders" }
+  }
+
+  expect_failures = [var.routes]
+}
+
+run "rejects_a_route_without_a_method" {
+  command = plan
+
+  variables {
+    routes = { "/orders" = { integration = "orders", authorization = "public" } }
+  }
+
+  expect_failures = [var.routes]
+}
+
+run "rejects_a_method_in_lowercase" {
+  command = plan
+
+  variables {
+    routes = { "get /orders" = { integration = "orders", authorization = "public" } }
+  }
+
+  expect_failures = [var.routes]
+}
+
+run "rejects_a_destination_that_integrations_does_not_have" {
+  command = plan
+
+  variables {
+    routes = { "GET /orders" = { integration = "billing", authorization = "public" } }
+  }
+
+  expect_failures = [var.routes]
+}
+
+run "rejects_an_authorization_that_is_no_authorizer" {
+  command = plan
+
+  variables {
+    routes = { "GET /orders" = { integration = "orders", authorization = "login" } }
+  }
+
+  expect_failures = [var.routes]
+}
+
+run "rejects_scopes_on_a_route_of_iam" {
+  command = plan
+
+  variables {
+    routes = { "GET /orders" = { integration = "orders", authorization = "iam", scopes = ["orders/read"] } }
+  }
+
+  expect_failures = [var.routes]
+}
+
+run "rejects_scopes_on_a_route_of_a_function" {
+  command = plan
+
+  variables {
+    routes = { "GET /orders" = { integration = "orders", authorization = "company", scopes = ["orders/read"] } }
+    authorizers = {
+      login   = { jwt = { issuer = "https://login.example.com", audience = ["shop"] } }
+      members = { cognito = { user_pool_arns = ["arn:aws:cognito-idp:ca-central-1:123456789012:userpool/ca-central-1_abc"] } }
+      company = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:company" } }
+    }
+  }
+
+  expect_failures = [var.routes]
+}
+
+run "rejects_a_route_limit_of_zero_requests_a_second" {
+  command = plan
+
+  variables {
+    routes = { "GET /orders" = { integration = "orders", authorization = "public", throttling = { rate_limit = 0, burst_limit = 1 } } }
+  }
+
+  expect_failures = [var.routes]
+}
+
+run "rejects_a_route_burst_of_zero" {
+  command = plan
+
+  variables {
+    routes = { "GET /orders" = { integration = "orders", authorization = "public", throttling = { rate_limit = 1, burst_limit = 0 } } }
+  }
+
+  expect_failures = [var.routes]
+}
+
+# A REST API takes one variable below each path.
+run "rejects_two_names_for_the_variable_of_a_point_of_the_path" {
+  command = plan
+
+  variables {
+    routes = {
+      "GET /orders/{id}"          = { integration = "orders", authorization = "public" }
+      "GET /orders/{order}/items" = { integration = "orders", authorization = "public" }
+    }
+  }
+
+  expect_failures = [var.routes]
+}
+
+run "rejects_a_greedy_variable_next_to_another" {
+  command = plan
+
+  variables {
+    routes = {
+      "GET /files/{id}"    = { integration = "orders", authorization = "public" }
+      "ANY /files/{path+}" = { integration = "orders", authorization = "public" }
+    }
+  }
+
+  expect_failures = [var.routes]
+}
+
+# AWS answers /ping and /sping itself on a domain.
+run "rejects_ping_at_the_root_of_a_domain" {
+  command = plan
+
+  variables {
+    routes = { "GET /ping" = { integration = "orders", authorization = "public" } }
+    domain = { name = "api.example.com" }
+  }
+
+  expect_failures = [var.routes]
+}
+
+run "rejects_sping_at_the_root_of_a_domain" {
+  command = plan
+
+  variables {
+    routes = { "ANY /sping" = { integration = "orders", authorization = "public" } }
+    domain = { name = "api.example.com" }
+  }
+
+  expect_failures = [var.routes]
+}
+
+run "takes_the_scopes_of_a_token_of_jwt_and_of_cognito" {
+  command = plan
+
+  variables {
+    authorizers = {
+      login   = { jwt = { issuer = "https://login.example.com", audience = ["shop"] } }
+      members = { cognito = { user_pool_arns = ["arn:aws:cognito-idp:ca-central-1:123456789012:userpool/ca-central-1_abc"] } }
+      company = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:company" } }
+    }
+    routes = {
+      "GET /orders"  = { integration = "orders", authorization = "login", scopes = ["orders/read"] }
+      "GET /members" = { integration = "orders", authorization = "members", scopes = ["orders/read"] }
+    }
+  }
+}
+
+run "takes_one_variable_below_each_path" {
+  command = plan
+
+  variables {
+    routes = {
+      "GET /orders/{id}"       = { integration = "orders", authorization = "public" }
+      "GET /orders/{id}/items" = { integration = "orders", authorization = "public" }
+      "GET /users/{user}"      = { integration = "orders", authorization = "public" }
+    }
+  }
+}
+
+run "takes_ping_below_a_path_of_a_domain_and_at_the_address_of_aws" {
+  command = plan
+
+  variables {
+    domain = { name = "api.example.com", path = "shop" }
+    routes = { "GET /ping" = { integration = "orders", authorization = "public" } }
+  }
+}
+
+run "takes_ping_without_a_domain" {
+  command = plan
+
+  variables {
+    routes = { "GET /ping" = { integration = "orders", authorization = "public" } }
+  }
+}

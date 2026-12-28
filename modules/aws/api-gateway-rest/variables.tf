@@ -494,6 +494,62 @@ variable "routes" {
   default  = {}
   nullable = false
 
+  validation {
+    condition     = var.contract == null ? length(var.routes) > 0 : length(var.routes) == 0
+    error_message = "Declare the routes of the API in routes or in contract: exactly one of the two."
+  }
+
+  validation {
+    condition     = alltrue([for key in keys(var.routes) : can(regex("^(\\$default|(ANY|DELETE|GET|HEAD|OPTIONS|PATCH|POST|PUT) /\\S*)$", key))])
+    error_message = "routes must have only keys that are \"$default\" or a method, a space and a path that starts with \"/\", such as \"GET /orders\". The methods are ANY, DELETE, GET, HEAD, OPTIONS, PATCH, POST and PUT."
+  }
+
+  validation {
+    condition     = alltrue([for route in var.routes : try(contains(keys(var.integrations), route.integration), false)])
+    error_message = "routes[*].integration must be a key of integrations."
+  }
+
+  validation {
+    condition     = alltrue([for route in var.routes : try(contains(concat(["public", "iam"], keys(var.authorizers)), route.authorization), false)])
+    error_message = "routes[*].authorization must be \"public\", \"iam\" or a key of authorizers."
+  }
+
+  # Only a token has scopes. A name that is no authorizer is left to the validation above.
+  validation {
+    condition = alltrue([
+      for route in var.routes : length(route.scopes) == 0 ? true : !contains(
+        concat(["public", "iam"], [for key, authorizer in var.authorizers : key if authorizer.jwt == null && authorizer.cognito == null]),
+        route.authorization,
+      )
+    ])
+    error_message = "routes[*].scopes is only of a route whose authorization is a jwt or cognito authorizer."
+  }
+
+  # With a limit of 0, the API answers 429 to every request.
+  validation {
+    condition = alltrue([
+      for route in var.routes : route.throttling == null ? true : try(route.throttling.rate_limit > 0 && route.throttling.burst_limit > 0, false)
+    ])
+    error_message = "routes[*].throttling.rate_limit and routes[*].throttling.burst_limit must be greater than 0."
+  }
+
+  # Each path cut at its variables: at one point, a single name.
+  validation {
+    condition = alltrue([
+      for paths in [[for key in keys(var.routes) : split("/", try(split(" ", key)[1], ""))]] :
+      length(distinct(flatten([for path in paths : [for index, segment in path : jsonencode([slice(path, 0, index), segment]) if startswith(segment, "{")]]))) ==
+      length(distinct(flatten([for path in paths : [for index, segment in path : jsonencode(slice(path, 0, index)) if startswith(segment, "{")]])))
+    ])
+    error_message = "routes must give a single variable to each point of the paths, because a REST API takes one: write /orders/{id} and /orders/{id}/items, and not /orders/{order}/items."
+  }
+
+  validation {
+    condition = var.domain == null ? true : var.domain.path != "" ? true : alltrue([
+      for key in keys(var.routes) : !contains(["/ping", "/sping"], try(split(" ", key)[1], ""))
+    ])
+    error_message = "routes must have neither /ping nor /sping with a domain that has no path: AWS answers them itself. Use another path, such as /health, or give domain.path."
+  }
+
   # The limit of $default is the one of the whole API, and its answers would be kept for every path.
   validation {
     condition     = alltrue([for key, route in var.routes : route.throttling == null && route.cache == null if key == "$default"])
@@ -601,6 +657,13 @@ variable "contract" {
       ]
     ]))
     error_message = "contract.openapi must name one authorizer at most in the security of each operation: a REST API takes one."
+  }
+
+  validation {
+    condition = var.contract == null ? true : var.domain == null ? true : var.domain.path != "" ? true : alltrue([
+      for path in try(keys(try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi)).paths), []) : !contains(["/ping", "/sping"], path)
+    ])
+    error_message = "contract.openapi must have neither /ping nor /sping with a domain that has no path: AWS answers them itself. Use another path, such as /health, or give domain.path."
   }
 }
 

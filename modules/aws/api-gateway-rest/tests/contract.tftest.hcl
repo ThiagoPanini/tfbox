@@ -412,3 +412,47 @@ run "rejects_two_authorizers_on_one_operation" {
 
   expect_failures = [var.contract]
 }
+
+run "rejects_ping_in_a_contract_at_the_root_of_a_domain" {
+  command = plan
+
+  variables {
+    domain = { name = "api.example.com" }
+    contract = {
+      integration = "orders"
+      openapi     = <<-YAML
+        openapi: 3.0.1
+        info: { title: Orders, version: "1" }
+        paths:
+          /ping:
+            get:
+              security: []
+              responses: { "200": { description: ok } }
+      YAML
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_sping_in_a_contract_at_the_root_of_a_domain" {
+  command = plan
+
+  variables {
+    domain = { name = "api.example.com" }
+    contract = {
+      integration = "orders"
+      openapi     = <<-YAML
+        openapi: 3.0.1
+        info: { title: Orders, version: "1" }
+        paths:
+          /sping:
+            get:
+              security: []
+              responses: { "200": { description: ok } }
+      YAML
+    }
+  }
+
+  expect_failures = [var.contract]
+}
