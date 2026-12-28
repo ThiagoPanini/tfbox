@@ -264,6 +264,57 @@ run "takes_a_document_that_repeats_an_operationId" {
   }
 }
 
+# What the call writes in gateway_responses wins over the document, field by field, and no header of cors is lost.
+run "puts_the_errors_of_the_call_over_the_ones_of_the_document" {
+  command = plan
+
+  variables {
+    cors = { allow_origins = ["https://shop.example.com"] }
+    gateway_responses = {
+      DEFAULT_4XX = { status_code = 400, headers = { "x-both" = "call" }, body = "{\"call\":true}" }
+    }
+    contract = {
+      integration = "orders"
+      openapi = jsonencode({
+        openapi = "3.0.1"
+        paths   = { "/a" = { get = { security = [] } } }
+        "x-amazon-apigateway-gateway-responses" = {
+          DEFAULT_4XX = {
+            statusCode         = "418"
+            responseParameters = { "gatewayresponse.header.x-both" = "'document'", "gatewayresponse.header.x-document" = "'document'", "gatewayresponse.header.Access-Control-Allow-Origin" = "'*'" }
+            responseTemplates  = { "application/json" = "{\"document\":true}" }
+          }
+          THROTTLED = { statusCode = "503", responseTemplates = { "application/json" = "{\"wait\":true}" } }
+        }
+      })
+    }
+  }
+
+  assert {
+    condition = jsondecode(aws_api_gateway_rest_api_put.this.body)["x-amazon-apigateway-gateway-responses"] == {
+      DEFAULT_4XX = {
+        statusCode = "400"
+        responseParameters = {
+          "gatewayresponse.header.Access-Control-Allow-Origin" = "'https://shop.example.com'"
+          "gatewayresponse.header.x-both"                      = "'call'"
+          "gatewayresponse.header.x-document"                  = "'document'"
+        }
+        responseTemplates = { "application/json" = "{\"call\":true}" }
+      }
+      DEFAULT_5XX = {
+        responseParameters = { "gatewayresponse.header.Access-Control-Allow-Origin" = "'https://shop.example.com'" }
+        responseTemplates  = { "application/json" = "{\"message\":$context.error.messageString}" }
+      }
+      THROTTLED = {
+        statusCode         = "503"
+        responseParameters = { "gatewayresponse.header.Access-Control-Allow-Origin" = "'https://shop.example.com'" }
+        responseTemplates  = { "application/json" = "{\"wait\":true}" }
+      }
+    }
+    error_message = "The call must win, the document must stay where the call says nothing, and every error must reach the page."
+  }
+}
+
 run "keeps_what_an_annotated_operation_says" {
   command = plan
 

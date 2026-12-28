@@ -175,8 +175,8 @@ run "forwards_a_route_to_a_public_url" {
       site = { http = { url = "https://example.com/items/{id}" } }
     }
     routes = {
-      "GET /orders/{id}"  = { integration = "site", authorization = "public" }
-      "GET /other/{name}" = { integration = "site", authorization = "public" }
+      "GET /orders/{id}"       = { integration = "site", authorization = "public" }
+      "GET /other/{name}/{id}" = { integration = "site", authorization = "public" }
     }
   }
 
@@ -193,13 +193,63 @@ run "forwards_a_route_to_a_public_url" {
   }
 
   assert {
-    condition     = !can(jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/other/{name}"].get["x-amazon-apigateway-integration"].requestParameters)
+    condition     = jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/other/{name}/{id}"].get["x-amazon-apigateway-integration"].requestParameters == { "integration.request.path.id" = "method.request.path.id" }
     error_message = "A parameter that the URL does not have must not be mapped."
   }
 
   assert {
     condition     = length(aws_api_gateway_stage.this.variables) == 0
     error_message = "Without a link, the stage must have no variable of it."
+  }
+}
+
+# A name in braces that nothing fills would reach the destination as it is written.
+run "rejects_a_name_in_braces_of_a_url_that_the_route_does_not_have" {
+  command = plan
+
+  variables {
+    integrations = { site = { http = { url = "https://example.com/items/{id}" } } }
+    routes       = { "GET /orders" = { integration = "site", authorization = "iam" } }
+  }
+
+  expect_failures = [aws_api_gateway_rest_api_put.this]
+}
+
+run "rejects_a_parameter_of_overwrite_path_that_the_route_does_not_have" {
+  command = plan
+
+  variables {
+    integrations = { site = { load_balancer = { listener_arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/app/shop/50dc6c495c0c9188/f2f7dc8efc522ab2" }, request_parameters = { "overwrite:path" = "/v1/$request.path.proxy" } } }
+    routes       = { "GET /orders/{id}" = { integration = "site", authorization = "iam" } }
+  }
+
+  expect_failures = [aws_api_gateway_rest_api_put.this]
+}
+
+run "rejects_a_name_in_braces_on_the_default_route" {
+  command = plan
+
+  variables {
+    integrations = { site = { http = { url = "https://example.com/{proxy}" } } }
+    routes       = { "$default" = { integration = "site", authorization = "iam" } }
+  }
+
+  expect_failures = [aws_api_gateway_rest_api_put.this]
+}
+
+# A stage variable is written with braces too, and is filled by the stage.
+run "takes_a_stage_variable_in_a_url" {
+  command = plan
+
+  variables {
+    integrations    = { site = { http = { url = "https://$${stageVariables.host}/{proxy}" } } }
+    routes          = { "ANY /docs/{proxy+}" = { integration = "site", authorization = "iam" } }
+    stage_variables = { host = "example.com" }
+  }
+
+  assert {
+    condition     = jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/docs/{proxy+}"]["x-amazon-apigateway-any-method"]["x-amazon-apigateway-integration"].uri == "https://$${stageVariables.host}/{proxy}"
+    error_message = "A stage variable is no parameter of the path."
   }
 }
 

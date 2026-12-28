@@ -233,6 +233,13 @@ locals {
     local.request_parameters[route.integration],
   ) }
 
+  # The names in braces in the address of a destination that no parameter of the path of the route fills. A "${...}"
+  # is a variable of the stage, which the stage fills.
+  unfilled_braces = distinct(flatten([for key, route in local.all_routes : [
+    for match in regexall("\\{([^{}]+)\\}", replace(try(local.balancer_paths[key], var.integrations[route.integration].http.url, ""), "/\\$\\{[^}]*\\}/", "")) :
+    "{${match[0]}} of integrations[\"${route.integration}\"] on ${key}" if !contains(local.path_parameters[key], match[0])
+  ]]))
+
   # What the answers in the cache are kept by: the path, what the route says and, on a route that is not public nor
   # shared, who asks.
   cache_keys = { for key, route in local.all_routes : key => route.cache == null ? [] : distinct(concat(
@@ -336,19 +343,24 @@ locals {
     { for name in ["Access-Control-Expose-Headers"] : name => join(",", var.cors.expose_headers) if var.cors == null ? false : length(var.cors.expose_headers) > 0 },
   ) : header => value if !contains(["Access-Control-Allow-Methods", "Access-Control-Allow-Headers", "Access-Control-Max-Age"], header) }
 
+  # The errors that the document of a contract changes by itself.
+  document_responses = try(merge(local.document["x-amazon-apigateway-gateway-responses"], {}), {})
+
   # The errors that API Gateway answers by itself also reach the page. AWS takes no condition there, so with several
-  # origins an error echoes whichever asked.
-  gateway_responses = { for type in distinct(concat(var.cors == null ? [] : ["DEFAULT_4XX", "DEFAULT_5XX"], keys(var.gateway_responses))) : type => {
-    for name, value in {
-      statusCode = try(tostring(var.gateway_responses[type].status_code), null)
-      responseParameters = merge(
-        { for header, value in local.answer_headers : "gatewayresponse.header.${header}" =>
-        header == "Access-Control-Allow-Origin" && length(local.cors_origins) > 1 ? "method.request.header.origin" : "'${value}'" },
-        { for header, value in try(var.gateway_responses[type].headers, {}) : "gatewayresponse.header.${header}" => "'${value}'" },
-      )
-      responseTemplates = { "application/json" = coalesce(try(var.gateway_responses[type].body, null), "{\"message\":$context.error.messageString}") }
-    } : name => value if value != null
-  } }
+  # origins an error echoes whichever asked. What the call writes, cors included, wins over the document, field by field,
+  # and the headers of cors are on every error that either one changes, which would otherwise have none.
+  gateway_responses = { for type in distinct(concat(var.cors == null ? [] : ["DEFAULT_4XX", "DEFAULT_5XX"], keys(var.gateway_responses), keys(local.document_responses))) : type => merge(
+    { for name in ["responseTemplates"] : name => { "application/json" = "{\"message\":$context.error.messageString}" } if !contains(keys(local.document_responses), type) },
+    try(merge(local.document_responses[type], {}), {}),
+    { for name in ["statusCode"] : name => tostring(var.gateway_responses[type].status_code) if try(var.gateway_responses[type].status_code, null) != null },
+    { for name in ["responseTemplates"] : name => merge(try(local.document_responses[type].responseTemplates, {}), { "application/json" = var.gateway_responses[type].body }) if try(var.gateway_responses[type].body, null) != null },
+    { responseParameters = merge(
+      try(merge(local.document_responses[type].responseParameters, {}), {}),
+      { for header, value in local.answer_headers : "gatewayresponse.header.${header}" =>
+      header == "Access-Control-Allow-Origin" && length(local.cors_origins) > 1 ? "method.request.header.origin" : "'${value}'" },
+      { for header, value in try(var.gateway_responses[type].headers, {}) : "gatewayresponse.header.${header}" => "'${value}'" },
+    ) },
+  ) }
 
   # The document.
   security_schemes = merge(
@@ -473,7 +485,7 @@ locals {
       "x-amazon-apigateway-api-key-source"       = "HEADER"
       "x-amazon-apigateway-security-policy"      = local.security_policy
       "x-amazon-apigateway-endpoint-access-mode" = "BASIC"
-      "x-amazon-apigateway-gateway-responses"    = merge(local.gateway_responses, try(merge(local.document["x-amazon-apigateway-gateway-responses"], {}), {}))
+      "x-amazon-apigateway-gateway-responses"    = local.gateway_responses
     },
     { for name in ["x-amazon-apigateway-policy"] : name => local.policy if var.policy != null || var.private != null },
     { for name in ["x-amazon-apigateway-binary-media-types"] : name => var.binary_media_types if length(var.binary_media_types) > 0 },
@@ -489,4 +501,12 @@ resource "aws_api_gateway_rest_api_put" "this" {
   rest_api_id      = aws_api_gateway_rest_api.this.id
   body             = local.body
   fail_on_warnings = var.contract == null ? true : var.contract.fail_on_warnings
+
+  # Here and not in a validation: only here is $default already opened in the paths it takes.
+  lifecycle {
+    precondition {
+      condition     = length(local.unfilled_braces) == 0
+      error_message = "integrations[*].http.url and integrations[*].request_parameters[\"overwrite:path\"] fill a name in braces with the parameter of that name in the path of the route, and these have none: ${join("; ", local.unfilled_braces)}. $default is opened as ANY on each path, ANY / included, which has no parameter."
+    }
+  }
 }

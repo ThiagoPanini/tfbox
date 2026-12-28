@@ -24,6 +24,15 @@ locals {
     "StepFunctions-StartSyncExecution" = ["Input", "Name", "TraceHeader"]
     "StepFunctions-StopExecution"      = ["Cause", "Error"]
   }
+  # The types of https://docs.aws.amazon.com/apigateway/latest/developerguide/supported-gateway-response-types.html.
+  gateway_response_types = [
+    "ACCESS_DENIED", "API_CONFIGURATION_ERROR", "AUTHORIZER_CONFIGURATION_ERROR", "AUTHORIZER_FAILURE",
+    "BAD_REQUEST_BODY", "BAD_REQUEST_PARAMETERS", "DEFAULT_4XX", "DEFAULT_5XX", "EXPIRED_TOKEN",
+    "INTEGRATION_FAILURE", "INTEGRATION_TIMEOUT", "INVALID_API_KEY", "INVALID_SIGNATURE",
+    "MISSING_AUTHENTICATION_TOKEN", "QUOTA_EXCEEDED", "REQUEST_TOO_LARGE", "RESOURCE_NOT_FOUND", "THROTTLED",
+    "UNAUTHORIZED", "UNSUPPORTED_MEDIA_TYPE", "WAF_FILTERED",
+  ]
+
   number_parameters = ["DelaySeconds", "MaxNumberOfMessages", "Time", "VisibilityTimeout", "WaitTimeSeconds"]
   json_parameters   = ["AttributeNames", "MessageAttributeNames", "MessageAttributes", "MessageSystemAttributes", "Resources"]
 
@@ -45,9 +54,14 @@ locals {
 }
 
 variable "name" {
-  description = "Name of the API, with up to 64 letters, digits, hyphens and underscores. Every name the module derives starts with it. When the module creates the key of a client, only letters, digits and hyphens, starting with a letter, because it also names a CloudFormation stack."
+  description = "Name of the API, with up to 64 letters, digits, hyphens and underscores. Every name the module derives starts with it. When the module creates the key of a client, only letters, digits and hyphens, starting with a letter, because it also names a CloudFormation stack. Changing it renames the API in place, but recreates the log group of the access logs, which deletes its logs, and the key of each client that the module creates: hand each client its new key. With `vpc_link` and a `load_balancer.security_group`, the routes to that load balancer also fail for a few minutes."
   type        = string
   nullable    = false
+
+  validation {
+    condition     = can(regex("^[0-9A-Za-z_-]{1,64}$", var.name))
+    error_message = "name must have from 1 to 64 characters, only letters, digits, hyphens and underscores."
+  }
 }
 
 variable "description" {
@@ -74,7 +88,7 @@ variable "integrations" {
       - `server_name`: name on the certificate of the listener, which must be from a public authority. With it, the API speaks HTTPS and checks the certificate. Without it, the API speaks plain HTTP, inside the VPC, with `name` in the `Host` header.
       - `security_group`: `{ id = <ID of the security group of the load balancer> }`. When the module creates the VPC link, it writes the rule that lets the link out to that group on `port`, and the one that lets it in. Declare it in only one of the integrations on the same load balancer and port.
     - `http`: public URL that the routes forward the request to.
-      - `url`: URL of the destination, with `https://`. Path parameters of the route fill the ones in braces.
+      - `url`: URL of the destination, with `https://`. Path parameters of the route fill the ones in braces, so every route of the integration must have each of them: `$default` also answers at `/`, which has none, unless `ANY /` is a route of its own.
     - `service`: action of an AWS service that the routes run directly, with no function in the middle: a `subtype` or an `action`, never both.
       - `subtype`: one of the ten actions of the `api-gateway` module, with `parameters`. The module writes the request to the service, with every text escaped: `EventBridge-PutEvents`, `SQS-SendMessage`, `SQS-ReceiveMessage`, `SQS-DeleteMessage`, `SQS-PurgeQueue`, `Kinesis-PutRecord`, `StepFunctions-StartExecution`, `StepFunctions-StartSyncExecution`, `StepFunctions-StopExecution` or `AppConfig-GetConfiguration`.
       - `parameters`: parameters of the `subtype`, by the names AWS gives them. The required ones must be there, and one set to null is left out. A value is a constant, or one of the request or of the authorizer (`$request.body`, `$request.body.<field>`, `$request.header.<name>`, `$request.querystring.<name>`, `$request.path.<name>`, `$context.<name>` or `$stageVariables.<name>`), or a text with `$${...}` in the middle, such as `order-$${request.path.id}`. A name of `$context` has only letters, digits, `_` and `-`, but the one of a claim, such as `$context.authorizer.claims.cognito:username`. Besides:
@@ -933,11 +947,20 @@ variable "cache" {
 }
 
 variable "web_acl" {
-  description = "`{ arn = <ARN of a regional web ACL of AWS WAF> }`, which checks every request to the stage, or null for none."
+  description = <<-EOT
+    `{ arn = <ARN of a regional web ACL of AWS WAF> }`, which checks every request to the stage, or null for none.
+
+    Another one takes the place of the first after a few seconds with none, because the old one comes off before the new one goes on. A new API without `domain` answers at the address of AWS for a few seconds before the web ACL is on, and a `domain` only leads to the API after it is. AWS does not document what the stage answers when it cannot reach AWS WAF, and gives no choice about it: the `wafError` field of the access logs tells when it happens.
+  EOT
   type = object({
     arn = string
   })
   default = null
+
+  validation {
+    condition     = var.web_acl == null ? true : can(regex("^arn:aws[a-z-]*:wafv2:[a-z0-9-]+:[0-9]{12}:regional/webacl/.+$", var.web_acl.arn))
+    error_message = "web_acl.arn must be the ARN of a regional web ACL of AWS WAF, such as \"arn:aws:wafv2:us-east-1:123456789012:regional/webacl/main/11111111-2222-3333-4444-555555555555\". One of the CLOUDFRONT scope, with global/webacl in its ARN, only goes on a CloudFront distribution."
+  }
 }
 
 variable "policy" {
@@ -1121,10 +1144,15 @@ variable "ip_address_type" {
 }
 
 variable "stage_name" {
-  description = "Name of the only stage of the API, which the address of AWS ends with."
+  description = "Name of the only stage of the API, which the address of AWS ends with, of up to 128 letters, digits, hyphens and underscores. Renaming it puts the new stage up before the old one goes, and moves the domain to it, but changes the address of AWS, and recreates the log group of the execution logs, which deletes its logs. Routes with `api_key_required` may get 403 for a few seconds while the plans move to the new stage."
   type        = string
   default     = "live"
   nullable    = false
+
+  validation {
+    condition     = can(regex("^[0-9A-Za-z_-]{1,128}$", var.stage_name))
+    error_message = "stage_name must have from 1 to 128 characters, only letters, digits, hyphens and underscores."
+  }
 }
 
 variable "stage_variables" {
@@ -1151,12 +1179,12 @@ variable "stage_variables" {
 
 variable "access_logs" {
   description = <<-EOT
-    Access logs of the API, one line for each request, in the log group `/aws/apigateway/<name>`. By default they are on, kept for 30 days and written in JSON, with the request ID, source IP, time, method, route, status, size, latencies, the errors of the integration, of the authorizer and of the web ACL. Neither the path, the query string nor the claims of the token are written.
+    Access logs of the API, one line for each request, in the log group `/aws/apigateway/<name>`. By default they are on, kept for 30 days and written in JSON, with the request ID, source IP, time, method, route, status, size, latencies and the errors of the integration, of the authorizer and of the web ACL. Neither the path, the query string nor the claims of the token are written, which may carry personal data. They take the CloudWatch role of the account, which the documentation of the module shows.
 
     - `enabled`: whether the API writes them. Defaults to true.
-    - `retention_in_days`: days CloudWatch keeps them, and the execution logs too. Defaults to 30.
-    - `kms_key_arn`: ARN of a KMS key that encrypts both log groups. Defaults to the encryption of CloudWatch.
-    - `format`: format of each line, instead of the one of the module, with `$context.requestId`.
+    - `retention_in_days`: days CloudWatch keeps them, and the execution logs too, of the ones it takes, or 0 to keep them forever. Defaults to 30.
+    - `kms_key_arn`: ARN of a KMS key that encrypts both log groups, whose key policy must let CloudWatch Logs use it. Defaults to the encryption of CloudWatch.
+    - `format`: format of each line, instead of the one of the module, with `$context.requestId`, which AWS requires, and in up to 3072 characters.
   EOT
   type = object({
     enabled           = optional(bool, true)
@@ -1166,14 +1194,32 @@ variable "access_logs" {
   })
   default  = {}
   nullable = false
+
+  validation {
+    condition = contains(
+      [0, 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288, 3653],
+      var.access_logs.retention_in_days
+    )
+    error_message = "access_logs.retention_in_days must be 1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922, 3288 or 3653, or 0 to keep the logs forever."
+  }
+
+  validation {
+    condition     = var.access_logs.kms_key_arn == null ? true : can(regex("^arn:aws[a-z-]*:kms:[a-z0-9-]+:[0-9]{12}:key/.+$", var.access_logs.kms_key_arn))
+    error_message = "access_logs.kms_key_arn must be the ARN of a KMS key, and not of an alias, such as \"arn:aws:kms:us-east-1:123456789012:key/11111111-2222-3333-4444-555555555555\", or null."
+  }
+
+  validation {
+    condition     = var.access_logs.format == null ? true : strcontains(var.access_logs.format, "$context.requestId") && length(var.access_logs.format) <= 3072
+    error_message = "access_logs.format must have \"$context.requestId\", which AWS requires, and at most 3072 characters, or be null."
+  }
 }
 
 variable "execution_logs" {
   description = <<-EOT
-    Execution logs of the API, which tell why a token or a template failed, in the log group `API-Gateway-Execution-Logs_<id>/<stage_name>`, which the module creates for it to have a retention, the one of `access_logs`.
+    Execution logs of the API, which tell why a request, a token or a mapping template failed, in the log group `API-Gateway-Execution-Logs_<id>/<stage_name>`, which the module creates for it to have the retention and the key of `access_logs`. AWS cuts each line at 1 KB. They take the CloudWatch role of the account.
 
     - `level`: `ERROR`, the default, `INFO` or `OFF`.
-    - `write_bodies`: whether they carry the bodies and headers of the requests and answers, which may have personal data. Defaults to false.
+    - `write_bodies`: whether they carry the bodies and headers of the requests and answers as they are, personal data included. Defaults to false.
   EOT
   type = object({
     level        = optional(string, "ERROR")
@@ -1181,17 +1227,27 @@ variable "execution_logs" {
   })
   default  = {}
   nullable = false
+
+  validation {
+    condition     = contains(["ERROR", "INFO", "OFF"], var.execution_logs.level)
+    error_message = "execution_logs.level must be \"ERROR\", \"INFO\" or \"OFF\"."
+  }
+
+  validation {
+    condition     = var.execution_logs.level != "OFF" || !var.execution_logs.write_bodies
+    error_message = "execution_logs.write_bodies is only of a log that is on: set level to \"ERROR\" or \"INFO\", or leave write_bodies out."
+  }
 }
 
 variable "xray_tracing" {
-  description = "Whether the stage sends traces to AWS X-Ray, which it charges for."
+  description = "Whether the stage sends traces to AWS X-Ray, which AWS charges for."
   type        = bool
   default     = false
   nullable    = false
 }
 
 variable "detailed_metrics" {
-  description = "Whether CloudWatch keeps metrics of each route, besides the ones of the whole API, which it charges for."
+  description = "Whether CloudWatch keeps metrics of each route, besides the ones of the whole API, which AWS charges for."
   type        = bool
   default     = false
   nullable    = false
@@ -1199,10 +1255,10 @@ variable "detailed_metrics" {
 
 variable "gateway_responses" {
   description = <<-EOT
-    Changes to the errors that API Gateway answers by itself, by type, such as `THROTTLED` or `DEFAULT_4XX`, of the gateway response types of AWS.
+    Changes to the errors that API Gateway answers by itself, by type, such as `THROTTLED`, `ACCESS_DENIED` or `DEFAULT_4XX`, of the gateway response types of AWS. With `cors`, they also carry its headers. What is written here and in `cors` wins over the `x-amazon-apigateway-gateway-responses` of a contract, type by type and field by field. A `status_code` of `DEFAULT_4XX` or `DEFAULT_5XX` also changes the ones of the other errors of its class. AWS says it does not take changes to the answer of a request that is too large (413), although it accepts the type `REQUEST_TOO_LARGE`.
 
     - `status_code`: status of the answer. Defaults to the one of AWS.
-    - `headers`: headers of the answer, by name.
+    - `headers`: headers of the answer, by name, each one a constant.
     - `body`: body of the answer, as a mapping template. Defaults to `{"message":$context.error.messageString}`.
   EOT
   type = map(object({
@@ -1212,6 +1268,11 @@ variable "gateway_responses" {
   }))
   default  = {}
   nullable = false
+
+  validation {
+    condition     = alltrue([for type in keys(var.gateway_responses) : contains(local.gateway_response_types, type)])
+    error_message = "gateway_responses must have only keys that are types of gateway response of AWS: ${join(", ", local.gateway_response_types)}."
+  }
 }
 
 variable "binary_media_types" {

@@ -467,3 +467,188 @@ run "takes_the_longest_stage_variable_and_compresses_from_the_first_byte" {
     error_message = "The stage and the document must take what was asked."
   }
 }
+
+run "takes_the_longest_name_and_stage_name" {
+  command = plan
+
+  variables {
+    name       = "shop-0123456789_0123456789_0123456789_0123456789_0123456789-ABCD"
+    stage_name = "live-0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789-AB"
+  }
+
+  assert {
+    condition     = length(aws_api_gateway_rest_api.this.name) == 64 && length(aws_api_gateway_stage.this.stage_name) == 128
+    error_message = "The API and its stage must take the longest names."
+  }
+}
+
+run "rejects_a_name_with_other_characters" {
+  command = plan
+
+  variables {
+    name = "my.shop"
+  }
+
+  expect_failures = [var.name]
+}
+
+run "rejects_an_empty_name" {
+  command = plan
+
+  variables {
+    name = ""
+  }
+
+  expect_failures = [var.name]
+}
+
+run "rejects_a_name_of_65_characters" {
+  command = plan
+
+  variables {
+    name = "shop-0123456789_0123456789_0123456789_0123456789_0123456789-ABCDE"
+  }
+
+  expect_failures = [var.name]
+}
+
+run "rejects_a_stage_name_with_other_characters" {
+  command = plan
+
+  variables {
+    stage_name = "v1.0"
+  }
+
+  expect_failures = [var.stage_name]
+}
+
+run "rejects_a_stage_name_of_129_characters" {
+  command = plan
+
+  variables {
+    stage_name = "live-0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789_0123456789-ABC"
+  }
+
+  expect_failures = [var.stage_name]
+}
+
+run "rejects_a_retention_that_cloudwatch_does_not_have" {
+  command = plan
+
+  variables {
+    access_logs = { retention_in_days = 2 }
+  }
+
+  expect_failures = [var.access_logs]
+}
+
+run "rejects_the_alias_of_a_key" {
+  command = plan
+
+  variables {
+    access_logs = { kms_key_arn = "arn:aws:kms:ca-central-1:123456789012:alias/logs" }
+  }
+
+  expect_failures = [var.access_logs]
+}
+
+run "rejects_a_format_without_the_request_id" {
+  command = plan
+
+  variables {
+    access_logs = { format = "$context.status" }
+  }
+
+  expect_failures = [var.access_logs]
+}
+
+run "takes_a_format_of_3_kb_and_keeps_the_logs_forever" {
+  command = plan
+
+  variables {
+    access_logs = { format = "$context.requestId${join("", [for i in range(1018) : "abc"])}", retention_in_days = 0 }
+  }
+
+  assert {
+    condition = (
+      length(one(aws_api_gateway_stage.this.access_log_settings).format) == 3072 &&
+      one(aws_cloudwatch_log_group.access).retention_in_days == 0
+    )
+    error_message = "A format of 3 KB must be taken, and logs may be kept forever."
+  }
+}
+
+run "rejects_a_format_of_more_than_3_kb" {
+  command = plan
+
+  variables {
+    access_logs = { format = "$context.requestId${join("", [for i in range(1018) : "abc"])}x" }
+  }
+
+  expect_failures = [var.access_logs]
+}
+
+run "rejects_a_level_that_aws_does_not_have" {
+  command = plan
+
+  variables {
+    execution_logs = { level = "DEBUG" }
+  }
+
+  expect_failures = [var.execution_logs]
+}
+
+run "rejects_bodies_in_a_log_that_is_off" {
+  command = plan
+
+  variables {
+    execution_logs = { level = "OFF", write_bodies = true }
+  }
+
+  expect_failures = [var.execution_logs]
+}
+
+run "takes_every_type_of_gateway_response" {
+  command = plan
+
+  variables {
+    gateway_responses = {
+      ACCESS_DENIED = {},
+      API_CONFIGURATION_ERROR = {},
+      AUTHORIZER_CONFIGURATION_ERROR = {},
+      AUTHORIZER_FAILURE = {},
+      BAD_REQUEST_BODY = {},
+      BAD_REQUEST_PARAMETERS = {},
+      DEFAULT_4XX = {},
+      DEFAULT_5XX = {},
+      EXPIRED_TOKEN = {},
+      INTEGRATION_FAILURE = {},
+      INTEGRATION_TIMEOUT = {},
+      INVALID_API_KEY = {},
+      INVALID_SIGNATURE = {},
+      MISSING_AUTHENTICATION_TOKEN = {},
+      QUOTA_EXCEEDED = {},
+      REQUEST_TOO_LARGE = {},
+      RESOURCE_NOT_FOUND = {},
+      THROTTLED = {},
+      UNAUTHORIZED = {},
+      UNSUPPORTED_MEDIA_TYPE = {},
+      WAF_FILTERED = {}
+    }
+  }
+
+  assert {
+    condition     = length(keys(jsondecode(aws_api_gateway_rest_api_put.this.body)["x-amazon-apigateway-gateway-responses"])) == 21
+    error_message = "Each type of AWS must be taken."
+  }
+}
+
+run "rejects_a_type_of_gateway_response_that_aws_does_not_have" {
+  command = plan
+
+  variables {
+    gateway_responses = { THROTTLE = { status_code = 503 } }
+  }
+
+  expect_failures = [var.gateway_responses]
+}

@@ -557,3 +557,23 @@ run "rejects_addresses_that_aws_does_not_take" {
 
   expect_failures = [var.ip_address_type]
 }
+
+run "rejects_the_web_acl_of_a_distribution" {
+  command = plan
+
+  variables {
+    web_acl = { arn = "arn:aws:wafv2:us-east-1:123456789012:global/webacl/shop/1" }
+  }
+
+  expect_failures = [var.web_acl]
+}
+
+run "rejects_a_web_acl_without_an_arn" {
+  command = plan
+
+  variables {
+    web_acl = { arn = null }
+  }
+
+  expect_failures = [var.web_acl]
+}
