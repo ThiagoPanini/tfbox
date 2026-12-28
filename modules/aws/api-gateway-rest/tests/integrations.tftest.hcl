@@ -329,3 +329,25 @@ run "rejects_two_names_that_differ_only_by_a_hyphen" {
 
   expect_failures = [var.integrations]
 }
+
+run "rejects_changes_to_the_answer" {
+  command = plan
+
+  variables {
+    integrations = { site = { http = { url = "https://example.com" }, response_parameters = { "404" = { "overwrite:statuscode" = "410" } } } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_the_event_of_format_2" {
+  command = plan
+
+  variables {
+    integrations = { site = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders", payload_format_version = "2.0" } } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}

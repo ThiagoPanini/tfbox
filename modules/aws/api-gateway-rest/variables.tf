@@ -94,6 +94,18 @@ variable "integrations" {
     error_message = "integrations[*].service_discovery is not taken by a REST API: put a load balancer in front, or use the api-gateway module."
   }
 
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.lambda == null ? true : coalesce(integration.lambda.payload_format_version, "1.0") == "1.0"
+    ])
+    error_message = "integrations[*].lambda.payload_format_version must be \"1.0\" or left out: a REST API sends a function only the event of format 1.0. Write the function for it, or use the api-gateway module."
+  }
+
+  validation {
+    condition     = alltrue([for integration in var.integrations : length(integration.response_parameters) == 0])
+    error_message = "integrations[*].response_parameters is not taken by a REST API, which does not rewrite the answer of a proxy: have the function or the server answer as wanted, or use the api-gateway module."
+  }
+
   # The two would be the same stage variable, which names the function of each integration.
   validation {
     condition     = length(distinct([for key in keys(var.integrations) : replace(key, "-", "_")])) == length(var.integrations)
