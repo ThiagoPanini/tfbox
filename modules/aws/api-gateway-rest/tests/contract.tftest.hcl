@@ -844,3 +844,231 @@ run "takes_what_the_document_says_to_aws_alone" {
     error_message = "What the document says to AWS about who calls must be kept."
   }
 }
+
+run "rejects_what_differs_for_an_operation_that_is_not_there" {
+  command = plan
+
+  variables {
+    contract = {
+      integration = "orders"
+      openapi     = jsonencode({ openapi = "3.0.1", paths = { "/a" = { summary = "a", get = { operationId = "listA", security = [] } } } })
+      operations  = { listB = {} }
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_what_differs_for_a_field_that_is_no_operation" {
+  command = plan
+
+  variables {
+    contract = {
+      integration = "orders"
+      openapi     = jsonencode({ openapi = "3.0.1", paths = { "/a" = { summary = "a", get = { operationId = "listA", security = [] } } } })
+      operations  = { "SUMMARY /a" = {} }
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_an_operation_named_twice" {
+  command = plan
+
+  variables {
+    contract = {
+      integration = "orders"
+      openapi     = jsonencode({ openapi = "3.0.1", paths = { "/a" = { summary = "a", get = { operationId = "listA", security = [] } } } })
+      operations  = { listA = {}, "GET /a" = {} }
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_an_operation_without_a_destination" {
+  command = plan
+
+  variables {
+    contract = {
+      openapi = jsonencode({ openapi = "3.0.1", paths = { "/a" = { summary = "a", get = { operationId = "listA", security = [] } } } })
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_a_destination_of_an_operation_that_integrations_does_not_have" {
+  command = plan
+
+  variables {
+    contract = {
+      integration = "orders"
+      openapi     = jsonencode({ openapi = "3.0.1", paths = { "/a" = { summary = "a", get = { operationId = "listA", security = [] } } } })
+      operations  = { listA = { integration = "nothing" } }
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_a_destination_for_an_operation_with_one_of_its_own" {
+  command = plan
+
+  variables {
+    contract = {
+      integration = "orders"
+      openapi     = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { security = [], "x-amazon-apigateway-integration" = { type = "mock" } } } } })
+      operations  = { "GET /a" = { integration = "status" } }
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_an_operation_limit_of_zero_requests_a_second" {
+  command = plan
+
+  variables {
+    contract = {
+      integration = "orders"
+      openapi     = jsonencode({ openapi = "3.0.1", paths = { "/a" = { summary = "a", get = { operationId = "listA", security = [] } } } })
+      operations  = { listA = { throttling = { rate_limit = 0, burst_limit = 1 } } }
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_an_operation_burst_of_zero" {
+  command = plan
+
+  variables {
+    contract = {
+      integration = "orders"
+      openapi     = jsonencode({ openapi = "3.0.1", paths = { "/a" = { summary = "a", get = { operationId = "listA", security = [] } } } })
+      operations  = { listA = { throttling = { rate_limit = 1, burst_limit = 0 } } }
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_any_with_a_limit_named_by_its_operationId" {
+  command = plan
+
+  variables {
+    contract = {
+      integration = "orders"
+      openapi     = jsonencode({ openapi = "3.0.1", paths = { "/a" = { "x-amazon-apigateway-any-method" = { operationId = "everything", security = [] } } } })
+      operations  = { everything = { throttling = { rate_limit = 1, burst_limit = 1 } } }
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_a_limit_by_operationId_next_to_the_one_of_any" {
+  command = plan
+
+  variables {
+    contract = {
+      integration = "orders"
+      openapi     = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { operationId = "listA", security = [] }, "x-amazon-apigateway-any-method" = { security = [] } } } })
+      operations  = { listA = { throttling = { rate_limit = 1, burst_limit = 1 } }, "ANY /a" = { throttling = { rate_limit = 2, burst_limit = 2 } } }
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_a_claim_of_cognito_in_a_parameter_of_json" {
+  command = plan
+
+  variables {
+    integrations = {
+      queue = {
+        service = {
+          subtype  = "SQS-SendMessage"
+          role_arn = "arn:aws:iam::123456789012:role/shop"
+          parameters = {
+            QueueUrl          = "https://sqs.ca-central-1.amazonaws.com/123456789012/orders"
+            MessageBody       = "$request.body"
+            MessageGroupId    = "$context.authorizer.claims.sub"
+            MessageAttributes = "$context.authorizer.claims.attributes"
+          }
+        }
+      }
+    }
+    authorizers = { pool = { cognito = { user_pool_arns = ["arn:aws:cognito-idp:ca-central-1:123456789012:userpool/ca-central-1_abc123"] } } }
+    contract = {
+      integration = "queue"
+      openapi     = jsonencode({ openapi = "3.0.1", paths = { "/a" = { post = { security = [{ pool = [] }] } } } })
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+# A claim of Cognito is plain text, which a text takes as it comes.
+run "takes_what_is_not_a_claim_in_a_parameter_of_json_of_cognito" {
+  command = plan
+
+  variables {
+    integrations = {
+      queue = {
+        service = {
+          subtype  = "SQS-SendMessage"
+          role_arn = "arn:aws:iam::123456789012:role/shop"
+          parameters = {
+            QueueUrl          = "https://sqs.ca-central-1.amazonaws.com/123456789012/orders"
+            MessageBody       = "$request.body"
+            MessageGroupId    = "$context.authorizer.claims.sub"
+            MessageAttributes = "$request.body.attributes"
+          }
+        }
+      }
+    }
+    authorizers = { pool = { cognito = { user_pool_arns = ["arn:aws:cognito-idp:ca-central-1:123456789012:userpool/ca-central-1_abc123"] } } }
+    contract = {
+      integration = "queue"
+      openapi     = jsonencode({ openapi = "3.0.1", paths = { "/a" = { post = { security = [{ pool = [] }] } } } })
+    }
+  }
+
+  assert {
+    condition     = strcontains(jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/a"].post["x-amazon-apigateway-integration"].requestTemplates["application/json"], "MessageAttributes")
+    error_message = "The message must take the attributes of the body."
+  }
+}
+
+run "takes_a_limit_of_any_and_of_a_method_each_by_its_name" {
+  command = plan
+
+  variables {
+    contract = {
+      openapi = jsonencode({
+        openapi = "3.0.1"
+        paths = {
+          "/a" = {
+            get                              = { operationId = "listA", security = [], "x-amazon-apigateway-integration" = { type = "mock" } }
+            "x-amazon-apigateway-any-method" = { security = [], "x-amazon-apigateway-integration" = { type = "mock" } }
+          }
+        }
+      })
+      operations = {
+        "GET /a" = { throttling = { rate_limit = 1, burst_limit = 1 } }
+        "ANY /a" = { throttling = { rate_limit = 2, burst_limit = 2 } }
+      }
+    }
+  }
+
+  assert {
+    condition = (
+      aws_api_gateway_method_settings.route["GET /a"].settings[0].throttling_rate_limit == 1 &&
+      aws_api_gateway_method_settings.route["POST /a"].settings[0].throttling_rate_limit == 2
+    )
+    error_message = "A method keeps its own limit next to the one of ANY."
+  }
+}

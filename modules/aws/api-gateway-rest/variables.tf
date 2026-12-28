@@ -676,17 +676,19 @@ variable "contract" {
   description = <<-EOT
     OpenAPI document whose operations become routes, in place of `routes`. Without annotations of API Gateway and without `validation`, only the routes of the document are read, from OpenAPI 3.0 or 3.1. With one of the two, the whole document is imported, and it must be 3.0.
 
-    Each operation says who may call it, in its `security` or in the one at the root of the document: `[]` for anyone, or a scheme named `iam`, as a key of `authorizers`, or described to AWS by the document itself.
+    Each operation says who may call it, in its `security` or in the one at the root of the document: `[]` for anyone, or a list of requirements whose scheme is named `iam`, as a key of `authorizers`, or is described to AWS by the document itself, with one authorizer at most. A scheme named `api_key`, or of the header `x-api-key`, asks for the key of a client besides. Scopes go only to a `jwt` or `cognito` authorizer.
 
-    - `openapi`: text of the document, in JSON or YAML.
+    A body is only checked, and only with `validation`, in a request whose `Content-Type` the operation declares. With any other, the API calls the destination with the body unchecked, so a function must check the type before it trusts the body.
+
+    - `openapi`: text of the document, in JSON or YAML. The module follows no `$ref` of a path or of an operation, so bundle the document into one file. When the whole document is imported, AWS takes a name of a model with only letters and digits, no `$ref` to another file, a variable of a path only as a whole segment, such as `/files/{id}` and not `/files/{id}.json`, a file of up to 6 MB and models of up to 400 KB each.
     - `integration`: key of `integrations` that the operations call. An operation with an `x-amazon-apigateway-integration` of its own keeps it.
-    - `validation`: has the API check each request against the document before it reaches the destination: `all`, `body` or `parameters`.
+    - `validation`: has the API check each request against the document before it reaches the destination: `all`, `body` or `parameters`. Of a parameter, it only checks that it came, not its type, its format or its `enum`. A body is checked as JSON Schema draft 4: AWS takes no `nullable`, `discriminator`, `readOnly`, `exclusiveMinimum`, `example` or `default`, and leaves `minItems` and `maxItems` out of the check.
     - `fail_on_warnings`: whether a warning of the import stops the `apply`. Defaults to true.
-    - `operations`: what differs for some of the operations, each named by its `operationId` or by `METHOD /path`.
-      - `integration`: key of the destination of the operation, instead of `integration`.
+    - `operations`: what differs for some of the operations, each named by its `operationId` or by `METHOD /path`, with `ANY` for `x-amazon-apigateway-any-method`. On a path whose `ANY` has a `throttling`, name by `METHOD /path` each operation that has a `throttling` or a `cache`.
+      - `integration`: key of the destination of the operation, instead of `integration`. Not on an operation with an integration of its own.
       - `api_key_required`: whether the operation also asks for the key of a client. Defaults to false.
       - `throttling`: limit of its route, as `throttling` of `routes`.
-      - `cache`: keeps the answers of its route, as `cache` of `routes`.
+      - `cache`: keeps the answers of its route, as `cache` of `routes`. An operation with an integration of its own takes only `shared = true` and `key_parameters = []`, because its answers are kept by the `cacheKeyParameters` of the annotation. Only `shared = true` serves one of `iam`, and one whose callers the cache cannot tell apart: of a scheme that the document describes, of `x-amazon-apigateway-auth` or of a `lambda` authorizer as the ones that `routes` says.
   EOT
   type = object({
     openapi          = string
@@ -909,6 +911,207 @@ variable "contract" {
       for path in try(keys(try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi)).paths), []) : !contains(["/ping", "/sping"], path)
     ])
     error_message = "contract.openapi must have neither /ping nor /sping with a domain that has no path: AWS answers them itself. Use another path, such as /health, or give domain.path."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for name in keys(var.contract.operations) : length(flatten([
+          for path, item in try(merge(document.paths, {}), {}) : [
+            for method, operation in try(merge(item, {}), {}) : method
+            if contains(keys(local.method_names), method) && (name == "${lookup(local.method_names, method, upper(method))} ${path}" || name == try(operation.operationId, null))
+          ] if startswith(path, "/")
+        ])) == 1
+      ]
+    ]))
+    error_message = "contract.operations must have only keys that are the operationId or the \"METHOD /path\" of one operation of the contract."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : !(contains(keys(var.contract.operations), "${lookup(local.method_names, method, upper(method))} ${path}") && contains(keys(var.contract.operations), try(operation.operationId, "")))
+          if contains(keys(local.method_names), method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.operations must name each operation once, by its operationId or by its \"METHOD /path\", and not by both."
+  }
+
+  # The settings of the stage name a method, and the keys of what differs come from the call alone.
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for limited in [try(var.contract.operations[item["x-amazon-apigateway-any-method"].operationId].throttling, var.contract.operations["ANY ${path}"].throttling, null) != null] : [
+            for method, operation in try(merge(item, {}), {}) :
+            !(limited && (try(var.contract.operations[operation.operationId].throttling, null) != null || try(var.contract.operations[operation.operationId].cache, null) != null))
+            if contains(keys(local.method_names), method)
+          ]
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.operations must name by \"METHOD /path\", and not by operationId, each operation with a throttling or a cache on a path where ANY has a throttling, ANY included: a stage takes no ANY, so the module opens that limit in each method."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for own in [try(var.contract.operations[operation.operationId].integration, var.contract.operations["${local.method_names[method]} ${path}"].integration, null)] :
+            can(operation["x-amazon-apigateway-integration"]) || try(var.integrations[own == null ? var.contract.integration : own], null) != null
+          ]
+          if contains(keys(local.method_names), method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.integration, or contract.operations[*].integration for an operation with its own, must name the destination of every operation without an x-amazon-apigateway-integration, by its key in integrations."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for own in [try(var.contract.operations[operation.operationId].integration, var.contract.operations["${local.method_names[method]} ${path}"].integration, null)] :
+            own == null || !can(operation["x-amazon-apigateway-integration"])
+          ]
+          if contains(keys(local.method_names), method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.operations[*].integration is not taken on an operation with an x-amazon-apigateway-integration of its own, which keeps it: take one of the two out."
+  }
+
+  # With a limit of 0, the API answers 429 to every request.
+  validation {
+    condition = var.contract == null ? true : alltrue([
+      for operation in var.contract.operations : operation.throttling == null ? true : try(operation.throttling.rate_limit > 0 && operation.throttling.burst_limit > 0, false)
+    ])
+    error_message = "contract.operations[*].throttling.rate_limit and contract.operations[*].throttling.burst_limit must be greater than 0."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue([
+      for operation in var.contract.operations : operation.cache == null ? true : (
+        operation.cache.ttl_in_seconds >= 1 && operation.cache.ttl_in_seconds <= 3600 && floor(operation.cache.ttl_in_seconds) == operation.cache.ttl_in_seconds
+      )
+    ])
+    error_message = "contract.operations[*].cache.ttl_in_seconds must be a whole number from 1 to 3600."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue([
+      for operation in var.contract.operations : operation.cache == null ? true : try(alltrue([for source in operation.cache.key_parameters : can(regex("^\\$request\\.(header|querystring|path)\\.[^\\s'{}$]+$", source))]), false)
+    ])
+    error_message = "contract.operations[*].cache.key_parameters must each be \"$request.header.<name>\", \"$request.querystring.<name>\" or \"$request.path.<name>\": the cache keeps answers by no other value."
+  }
+
+  # The key of the cache does not see the body.
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for cache in [try(var.contract.operations[operation.operationId].cache, var.contract.operations["${local.method_names[method]} ${path}"].cache, null)] :
+            cache == null ? true : method == "get"
+          ]
+          if contains(keys(local.method_names), method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.operations[*].cache is only of a GET operation: the cache does not look at the body, so it would answer another request with the answer to this one."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for own in [try(var.contract.operations[operation.operationId].integration, var.contract.operations["${local.method_names[method]} ${path}"].integration, null)] :
+            [
+              for cache in [try(var.contract.operations[operation.operationId].cache, var.contract.operations["${local.method_names[method]} ${path}"].cache, null)] :
+              cache == null ? true : can(operation["x-amazon-apigateway-integration"]) ? true : !try(var.integrations[own == null ? var.contract.integration : own].response_streaming, false)
+            ]
+          ]
+          if contains(keys(local.method_names), method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.operations[*].cache is not taken on an operation whose integration has response_streaming: the API keeps no answer that goes out in parts."
+  }
+
+  # The signature changes in every request, so no answer would be found by it.
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for cache in [try(var.contract.operations[operation.operationId].cache, var.contract.operations["${local.method_names[method]} ${path}"].cache, null)] :
+            cache == null ? true : cache.shared || !contains(flatten([for requirement in try(concat(operation.security, []), concat(document.security, []), []) : try(keys(requirement), [])]), "iam")
+          ]
+          if contains(keys(local.method_names), method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.operations[*].cache of an operation of iam needs shared = true: the same answer goes to everyone who may call it."
+  }
+
+  # Only a value of the request tells one caller from another in the key of the cache.
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for cache in [try(var.contract.operations[operation.operationId].cache, var.contract.operations["${local.method_names[method]} ${path}"].cache, null)] :
+            cache == null ? true : cache.shared ? true : try(operation["x-amazon-apigateway-auth"].type, "NONE") == "NONE" && alltrue([
+              for scheme in flatten([for requirement in try(concat(operation.security, []), concat(document.security, []), []) : try(keys(requirement), [])]) :
+              try(var.authorizers[scheme].lambda == null ? true : length(var.authorizers[scheme].lambda.identity_sources) > 0 && alltrue([for source in var.authorizers[scheme].lambda.identity_sources : startswith(source, "$request.")]), false)
+              # What is left is the key of a client, or iam, which has a rule of its own.
+              if contains(keys(var.authorizers), scheme) || can(document.components.securitySchemes[scheme]["x-amazon-apigateway-authorizer"]) || can(document.components.securitySchemes[scheme]["x-amazon-apigateway-authtype"])
+            ])
+          ]
+          if contains(keys(local.method_names), method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.operations[*].cache needs shared = true on an operation whose callers the cache cannot tell apart: one of a scheme that the document describes, of x-amazon-apigateway-auth or of a lambda authorizer with no source in identity_sources, or one that is no \"$request.\" value of the request."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for cache in [try(var.contract.operations[operation.operationId].cache, var.contract.operations["${local.method_names[method]} ${path}"].cache, null)] :
+            cache == null ? true : !can(operation["x-amazon-apigateway-integration"]) ? true : cache.shared && try(length(cache.key_parameters) == 0, false)
+          ]
+          if contains(keys(local.method_names), method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.operations[*].cache of an operation with an x-amazon-apigateway-integration of its own must have shared = true and key_parameters = []: its answers are kept by the cacheKeyParameters of the annotation."
+  }
+
+  # A claim goes into the request as it comes, and only a jwt authorizer gives it as JSON.
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for own in [try(var.contract.operations[operation.operationId].integration, var.contract.operations["${local.method_names[method]} ${path}"].integration, null)] :
+            can(operation["x-amazon-apigateway-integration"]) ? true : anytrue([for scheme in flatten([for requirement in try(concat(operation.security, []), concat(document.security, []), []) : try(keys(requirement), [])]) : try(var.authorizers[scheme].jwt != null, false)]) ? true : !anytrue([
+              for name, value in try(var.integrations[own == null ? var.contract.integration : own].service.parameters, {}) :
+              contains(local.json_parameters, name) && can(regex("^\\$\\{?${local.claim_value}\\}?$", value))
+            ])
+          ]
+          if contains(keys(local.method_names), method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must ask a jwt authorizer on an operation of a service that reads a parameter of JSON from a claim, such as Resources = \"$context.authorizer.claims.roles\": only jwt gives a claim as JSON. Or write the JSON around it, as in jsonencode([\"$${context.authorizer.claims.roles}\"])."
   }
 }
 
