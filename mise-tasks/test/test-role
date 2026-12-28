@@ -344,6 +344,32 @@ expect_refused "another service-linked role of CloudFront" CreateVpcOriginServic
   's|/vpcorigin[.]cloudfront[.]amazonaws[.]com/.*$|/logger.cloudfront.amazonaws.com/AWSServiceRoleForCloudFrontLogger|' \
   "iam:CreateServiceLinkedRole on $service_roles/logger.cloudfront.amazonaws.com/AWSServiceRoleForCloudFrontLogger"
 
+# --- the databases ---
+
+fixture=tests/test-role/database.yaml
+
+expect_lint passes "statements of the databases" "TestRoleDatabasePolicy:" ""
+
+# A database without options goes to a group of AWS, which nobody changes. Only the two
+# actions that AWS checks against it reach it, and no group of someone else.
+options=arn:aws:rds:ca-central-1:123456789012:og
+expect_refused "database in any option group" UseDefaultOptionGroups 's|:og:default:\*$|:og:*|' \
+  "rds:CreateDBInstance on $options:*"
+expect_refused "default option groups changed" UseDefaultOptionGroups 's/rds:ModifyDBInstance$/rds:ModifyOptionGroup/' \
+  "rds:ModifyOptionGroup on $options:default:*"
+
+# The name of a secret that RDS keeps tells nothing of its database. Only RDS makes it,
+# for whoever creates the database, and the role reads none of them.
+kept='arn:aws:secretsmanager:ca-central-1:123456789012:secret:rds!db-*'
+expect_refused "secret of RDS made by the role itself" SecretsThatRdsKeeps "$no_condition" \
+  "secretsmanager:CreateSecret on $kept"
+expect_refused "secret of RDS made by requests of the role" SecretsThatRdsKeeps 's/ViaAWSService: "true"$/ViaAWSService: "false"/' \
+  "secretsmanager:CreateSecret on $kept"
+expect_refused "any secret made through a service" SecretsThatRdsKeeps 's|:secret:rds!db-\*$|:secret:*|' \
+  "secretsmanager:CreateSecret on arn:aws:secretsmanager:ca-central-1:123456789012:secret:*"
+expect_refused "secret of RDS read through a service" SecretsThatRdsKeeps \
+  's/secretsmanager:TagResource$/secretsmanager:GetSecretValue/' "secretsmanager:GetSecretValue on $kept"
+
 # --- what apply.sh sends ---
 
 fixture=tests/test-role/api.yaml

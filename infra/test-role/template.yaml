@@ -255,7 +255,6 @@ Resources:
               - logs:Unmask
               - logs:CreateExportTask
               - logs:PutSubscriptionFilter
-              - lambda:Invoke*
               - lambda:CreateFunctionUrlConfig
               - lambda:UpdateFunctionUrlConfig
               - ecs:RunTask
@@ -351,6 +350,7 @@ Resources:
                   - apigateway.amazonaws.com
                   - s3.amazonaws.com
                   - vpc-flow-logs.amazonaws.com
+                  - rds.amazonaws.com
           # The second line is every policy of the role, and its boundary.
           - Sid: DenyTouchingOwnIdentity
             Effect: Deny
@@ -1158,6 +1158,118 @@ Resources:
             Effect: Deny
             Action: secretsmanager:GetSecretValue
             NotResource: !Sub arn:${AWS::Partition}:secretsmanager:ca-central-1:${AWS::AccountId}:secret:tfbox-test-*
+          # Secrets Manager only turns a rotation on if whoever asks may invoke the function,
+          # so this denial spares the rotation functions of the tests of secrets, and no other.
+          - Sid: DenyInvokeOfOtherFunctions
+            Effect: Deny
+            Action: lambda:Invoke*
+            NotResource: !Sub arn:${AWS::Partition}:lambda:ca-central-1:${AWS::AccountId}:function:tfbox-test-*-ss-*
+
+  # Databases of RDS, with their logs and the secret that RDS keeps for them. The
+  # denials of the first policy also apply to it.
+  TestRoleDatabasePolicy:
+    Type: AWS::IAM::ManagedPolicy
+    Properties:
+      ManagedPolicyName: tfbox-ci-test-database-policy
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: TestDatabases
+            Effect: Allow
+            Action: rds:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:db:tfbox-test-*
+              - !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:subgrp:tfbox-test-*
+              - !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:pg:tfbox-test-*
+              - !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:og:tfbox-test-*
+              - !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:es:tfbox-test-*
+              - !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:snapshot:tfbox-test-*
+          # A database without options goes to the group that AWS makes for its engine,
+          # and AWS checks the database against it too. Nobody changes that group.
+          - Sid: UseDefaultOptionGroups
+            Effect: Allow
+            Action:
+              - rds:CreateDBInstance
+              - rds:ModifyDBInstance
+            Resource: !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:og:default:*
+          - Sid: TestDatabaseLogs
+            Effect: Allow
+            Action: logs:*
+            Resource: !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/rds/instance/tfbox-test-*
+          # The name of the secret that RDS keeps has nothing of its database. RDS makes
+          # it with the permissions of the caller, who only reaches databases of the
+          # tests, and no request of the role itself is accepted.
+          - Sid: SecretsThatRdsKeeps
+            Effect: Allow
+            Action:
+              - secretsmanager:CreateSecret
+              - secretsmanager:TagResource
+            Resource: !Sub arn:${AWS::Partition}:secretsmanager:ca-central-1:${AWS::AccountId}:secret:rds!db-*
+            Condition:
+              Bool:
+                aws:ViaAWSService: "true"
+          # The listings, which AWS takes no resource or condition for. They show the
+          # names of every database and snapshot of the region.
+          - Sid: ReadDatabases
+            Effect: Allow
+            Action:
+              - rds:DescribeDBInstances
+              - rds:DescribeDBSnapshots
+              - rds:DescribeDBSubnetGroups
+              - rds:DescribeDBParameterGroups
+              - rds:DescribeOptionGroups
+              - rds:DescribeEventSubscriptions
+            Resource: "*"
+          # AWS passes the role of the metrics, and a role that a database uses on
+          # other services, to the same principal. Only the first goes through: its
+          # name ends in -monitoring, and nothing attaches a role to a database.
+          - Sid: DenyPassingOtherRolesToDatabases
+            Effect: Deny
+            Action: iam:PassRole
+            NotResource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/tfbox-test-*-monitoring
+            Condition:
+              StringEquals:
+                iam:PassedToService: rds.amazonaws.com
+          - Sid: DenyGivingRolesToDatabases
+            Effect: Deny
+            Action:
+              - rds:AddRoleToDBInstance
+              - rds:RestoreDBInstanceFromS3
+            Resource: "*"
+          # They read the data of a database, or take it elsewhere.
+          - Sid: DenyDataAccessAndSharing
+            Effect: Deny
+            Action:
+              - rds:Download*
+              - rds:StartExportTask
+              - rds:ModifyDBSnapshotAttribute
+            Resource: "*"
+          - Sid: DenyPublicDatabases
+            Effect: Deny
+            Action:
+              - rds:CreateDBInstance*
+              - rds:RestoreDBInstance*
+            Resource: "*"
+            Condition:
+              Bool:
+                rds:PubliclyAccessible: "true"
+          # For the cost. The key only comes with the database, and not with its groups,
+          # nor with a change that leaves the class alone.
+          - Sid: DenyLargeDatabases
+            Effect: Deny
+            Action:
+              - rds:CreateDBInstance*
+              - rds:ModifyDBInstance
+              - rds:RestoreDBInstance*
+            Resource: "*"
+            Condition:
+              StringNotEquals:
+                rds:DatabaseClass:
+                  - db.t3.micro
+                  - db.t4g.micro
+                  - db.t4g.small
+              "Null":
+                rds:DatabaseClass: "false"
 
   TestRole:
     Type: AWS::IAM::Role
@@ -1170,6 +1282,7 @@ Resources:
         - !Ref TestRoleNetworkPolicy
         - !Ref TestRoleCloudFrontPolicy
         - !Ref TestRoleSecretsPolicy
+        - !Ref TestRoleDatabasePolicy
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
         Statement:

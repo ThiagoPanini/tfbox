@@ -76,6 +76,9 @@ ALLOWED = (
     (r"cloudfront:Create(OriginAccessControl|ResponseHeadersPolicy)", r"\*"),
     (r"cloudfront:(Get|Delete)OriginAccessControl", rf"arn:aws:cloudfront::{ACCOUNT}:origin-access-control/\*"),
     (r"cloudfront:(Get|Delete)ResponseHeadersPolicy", rf"arn:aws:cloudfront::{ACCOUNT}:response-headers-policy/\*"),
+    # AWS makes one of these groups for each version of an engine and lets nobody
+    # change them. It checks a database without options against the one of its engine.
+    (r"rds:(Create|Modify)DBInstance", rf"arn:aws:rds:ca-central-1:{ACCOUNT}:og:default:\*"),
 )
 # Some resources have no name in their ARN: a security group, a scalable target, an
 # API, a VPC link, a certificate, a namespace or a service of Cloud Map, a
@@ -98,9 +101,12 @@ CHANGES_TEST_RECORDS = {
     "Null": {"route53:ChangeResourceRecordSetsNormalizedRecordNames": "false"},
     "ForAllValues:StringLike": {"route53:ChangeResourceRecordSetsNormalizedRecordNames": "*tfbox-test-*.test"},
 }
+# What RDS asks of Secrets Manager with the permissions of who creates a database, as
+# Secrets Manager sees it. The role asks for none of it by itself.
+THROUGH_A_SERVICE = {"Bool": {"aws:ViaAWSService": "true"}}
 # What an Allow may give only under a condition, by a tag, by the name of a record, by
-# the region or by the VPC, as triples of action, resource and the condition that the
-# statement must have.
+# the region, by the VPC or by who asks, as triples of action, resource and the condition
+# that the statement must have.
 ALLOWED_BY_CONDITION = (
     (r"ec2:CreateSecurityGroup", r".+:security-group/\*", GIVES_THE_NAME),
     # AWS also checks the creation against the VPC, without the tags of the request.
@@ -193,6 +199,14 @@ ALLOWED_BY_CONDITION = (
     # A delivery has only an id in its ARN, and no key tells its creation apart: one with
     # a name of its own is refused.
     (r"logs:TagResource", r".+:delivery:\*", GIVES_THE_NAME | {"StringLikeIfExists": {"aws:ResourceTag/Name": "tfbox-test-*"}}),
+    # The secret of a password that RDS manages has a name of its own, which has nothing
+    # of its database. RDS makes it for whoever creates the database, and the role only
+    # creates databases of the tests.
+    (
+        r"secretsmanager:(CreateSecret|TagResource)",
+        rf"arn:aws:secretsmanager:ca-central-1:{ACCOUNT}:secret:rds!db-\*",
+        THROUGH_A_SERVICE,
+    ),
 )
 
 

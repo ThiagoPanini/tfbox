@@ -45,17 +45,25 @@ gateway that it holds, a subnet before its route table, and the VPC last. An int
 gateway is detached first. The group named default and the main route table of a VPC go
 away with it, and AWS refuses to delete them: they are left alone.
 
+Of RDS, the subscription to the events of a database goes before it, and after it go its
+manual snapshots and its groups of subnets, of parameters and of options, then the
+secrets, all before the security groups and the log groups, which the database would
+create again. A database goes with no final snapshot and no automated backups, after its
+deletion protection is turned off. The secret of a password that RDS manages goes away
+with its database, and is not looked for.
+
 For a queue, a load balancer, a target group, a server certificate, a bucket, a secret,
 the records of a zone, a distribution, a VPC origin and a key value store, it is enough
 that AWS accepts the deletion, which cannot be undone. The listings may be behind: SQS may
 go on listing a queue for a minute, and Secrets Manager a secret for 5. It may also take
 that long to list a new secret, which is then left for the next run. The role only reads
 the last three by their tag, which goes with them: once one is deleted, reading it is
-denied, and not "not found".
+denied, and not "not found". It is not enough for a database, which only goes away
+minutes later.
 
 A scaling policy or target, a load balancer, a server certificate, a bucket, a secret or
 a zone that AWS no longer finds counts as deleted, even if it is still listed. So does what
-API Gateway, Cloud Map, ACM, CloudFront and the log deliveries no longer find. A
+API Gateway, Cloud Map, ACM, CloudFront, the log deliveries and RDS no longer find. A
 policy goes away with its target. Both go before the service, because AWS does not say
 whether it removes the target of a deleted one.
 
@@ -73,6 +81,12 @@ It is disabled with its whole configuration put back, with nothing else of it ch
 and every change and deletion in CloudFront takes the ETag of the last read. Until
 then AWS refuses to delete it, and what it uses, as in use: all of these are tried
 again.
+
+A database takes up to 10 minutes to be created, and up to 7 to be deleted. AWS
+refuses to delete one, or to turn off its protection, while it is being created or
+deleted, to delete a snapshot that is being created, and, until the database is gone, to
+delete its groups and, because of its network interface, its security group. All of these
+are tried again.
 
 A NAT gateway takes about a minute to go, and until then it holds its address, its
 subnet and the internet gateway of its VPC: those deletions are tried again. EC2 answers
@@ -429,6 +443,34 @@ def all_functions():
     return [function["FunctionName"] for function in aws("lambda", "list-functions").get("Functions", [])]
 
 
+def of_rds(operation, key, id_key, **options):
+    """The ones of the tests of a listing of RDS, which the CLI follows the pages of."""
+    return of_tests(item[id_key] for item in aws("rds", operation, **options).get(key, []))
+
+
+def delete_of_rds(operation, option):
+    return lambda name: aws("rds", operation, **{option: name})
+
+
+# The ones whose deletion protection was on in the last listing.
+protected_databases = set()
+
+
+def databases():
+    found = aws("rds", "describe-db-instances").get("DBInstances", [])
+    protected_databases.clear()
+    protected_databases.update(database["DBInstanceIdentifier"] for database in found if database["DeletionProtection"])
+    return of_tests(database["DBInstanceIdentifier"] for database in found)
+
+
+def delete_database(name):
+    """With no final snapshot and no automated backups, or they would be left behind."""
+    if name in protected_databases:
+        aws("rds", "modify-db-instance", db_instance_identifier=name, no_deletion_protection=[], apply_immediately=[])
+    options = {"db_instance_identifier": name, "skip_final_snapshot": [], "delete_automated_backups": []}
+    aws("rds", "delete-db-instance", **options)
+
+
 def secrets():
     """By name: what comes before the name in an ARN of a secret is not a slash."""
     found = aws("secretsmanager", "list-secrets", include_planned_deletion=[], filters=f"Key=name,Values={PREFIX}")
@@ -721,7 +763,9 @@ def ways_out_of_the_default_vpc():
 
 
 def log_groups():
-    services = ("/aws/lambda/", "/aws/apigateway/", "/aws/ecs/containerinsights/", "/ecs/", "/aws/vpc/")
+    services = (
+        "/aws/lambda/", "/aws/apigateway/", "/aws/ecs/containerinsights/", "/ecs/", "/aws/vpc/", "/aws/rds/instance/"
+    )
     return [
         group["logGroupName"]
         for prefix in (PREFIX, *(f"{service}{PREFIX}" for service in services))
@@ -793,7 +837,33 @@ KINDS = {
     "API": (apis, lambda identifier: aws("apigatewayv2", "delete-api", api_id=id_of(identifier))),
     # Its network interfaces use security groups.
     "VPC link": (vpc_links, lambda identifier: aws("apigatewayv2", "delete-vpc-link", vpc_link_id=id_of(identifier))),
-    # A function rotates it.
+    # Of RDS. A database holds its groups and its security group until it is gone, which takes
+    # minutes, and writes to its log groups.
+    "event subscription": (
+        partial(of_rds, "describe-event-subscriptions", "EventSubscriptionsList", "CustSubscriptionId"),
+        delete_of_rds("delete-event-subscription", "subscription_name"),
+    ),
+    "database": (databases, delete_database),
+    # The automated ones go with their database.
+    "database snapshot": (
+        partial(of_rds, "describe-db-snapshots", "DBSnapshots", "DBSnapshotIdentifier", snapshot_type="manual"),
+        delete_of_rds("delete-db-snapshot", "db_snapshot_identifier"),
+    ),
+    "database subnet group": (
+        partial(of_rds, "describe-db-subnet-groups", "DBSubnetGroups", "DBSubnetGroupName"),
+        delete_of_rds("delete-db-subnet-group", "db_subnet_group_name"),
+    ),
+    "database parameter group": (
+        partial(of_rds, "describe-db-parameter-groups", "DBParameterGroups", "DBParameterGroupName"),
+        delete_of_rds("delete-db-parameter-group", "db_parameter_group_name"),
+    ),
+    # A snapshot holds it too.
+    "database option group": (
+        partial(of_rds, "describe-option-groups", "OptionGroupsList", "OptionGroupName"),
+        delete_of_rds("delete-option-group", "option_group_name"),
+    ),
+    # A function rotates it. The one of a password that RDS manages goes with its database,
+    # and is not looked for.
     "secret": (secrets, delete_secret),
     "function": (None, lambda name: aws("lambda", "delete-function", function_name=name)),
     "layer": (layers, delete_layer),
@@ -985,6 +1055,12 @@ NOT_FOUND = {
     "key value store": "EntityNotFound",
     "origin access control": "NoSuchOriginAccessControl",
     "response headers policy": "NoSuchResponseHeadersPolicy",
+    "event subscription": "SubscriptionNotFound",
+    "database": "DBInstanceNotFound",
+    "database snapshot": "DBSnapshotNotFound",
+    "database subnet group": "DBSubnetGroupNotFoundFault",
+    "database parameter group": "DBParameterGroupNotFound",
+    "database option group": "OptionGroupNotFoundFault",
 }
 
 
@@ -1074,6 +1150,10 @@ still_listed = {
     "scaling policies and targets that are gone and AWS still lists": listed("scaling policy", "scalable target"),
     "load balancers, target groups, server certificates and buckets that are gone and AWS still lists": listed(
         "load balancer", "target group", "server certificate", "bucket"
+    ),
+    "databases and what goes with them that are gone and AWS still lists": listed(
+        "event subscription", "database", "database snapshot", "database subnet group", "database parameter group",
+        "database option group",
     ),
     "secrets that are gone and AWS still lists": listed("secret"),
     "zones that are gone and AWS still lists": listed("zone"),
