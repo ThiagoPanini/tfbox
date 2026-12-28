@@ -53,6 +53,9 @@ run "takes_only_the_routes_of_a_document" {
             get:
               security: [{ partner_key: [] }]
               responses: { "200": { description: ok } }
+            post:
+              security: [{ iam: [], partner_key: [] }]
+              responses: { "200": { description: ok } }
         components:
           securitySchemes:
             partner_key: { type: apiKey, in: header, name: X-API-Key }
@@ -90,7 +93,8 @@ run "takes_only_the_routes_of_a_document" {
   assert {
     condition = (
       jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/partners"].get.security == [{ api_key = [] }] &&
-      jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/partners"].get["x-amazon-apigateway-auth"] == { type = "NONE" }
+      jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/partners"].get["x-amazon-apigateway-auth"] == { type = "NONE" } &&
+      jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/partners"].post.security == [{ iam = [] }, { api_key = [] }]
     )
     error_message = "A scheme of the header x-api-key asks for the key of a client, and for no authorizer."
   }
