@@ -39,6 +39,7 @@ HIGHER_LIMITS = {
     "aws/ecs-service": 10,
     "aws/cloudfront-distribution": 10,
     "aws/rds-instance": 20,
+    "aws/rds-aurora": 35,
 }
 
 
