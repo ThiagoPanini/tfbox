@@ -112,7 +112,10 @@ managed_rule_groups = {
   bot_control = { rule_actions = { SignalNonBrowserUserAgent = "captcha" }, when = { labels = ["awswaf:managed:aws:amazon-ip-list:"] }, config = jsonencode({ AWSManagedRulesBotControlRuleSet = { InspectionLevel = "TARGETED", EnableMachineLearning = false } }) }
   common      = { rule_actions = { UserAgent_BadBots_HEADER = "count" } }
   bad_inputs  = { count_only = true }
-  login       = { name = "AWSManagedRulesATPRuleSet", config = jsonencode({ AWSManagedRulesATPRuleSet = { LoginPath = "/login" } }) }
+  login       = { name = "AWSManagedRulesATPRuleSet", config = jsonencode({ AWSManagedRulesATPRuleSet = {
+      LoginPath         = "/login"
+      RequestInspection = { PayloadType = "JSON", UsernameField = { Identifier = "/username" }, PasswordField = { Identifier = "/password" } }
+    } }) }
 }
 exceptions = {
   uploads = { rules = ["SizeRestrictions_BODY", "CrossSiteScripting_BODY"], when = { paths = ["/api/uploads/*", "/api/import"] } }

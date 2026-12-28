@@ -31,7 +31,10 @@ module "regional" {
     wordpress     = { when = { paths = ["/blog/*"] } }
     admin         = {}
     bot_control   = {}
-    login         = { name = "AWSManagedRulesATPRuleSet", config = jsonencode({ AWSManagedRulesATPRuleSet = { LoginPath = "/login" } }) }
+    login = { name = "AWSManagedRulesATPRuleSet", config = jsonencode({ AWSManagedRulesATPRuleSet = {
+      LoginPath         = "/login"
+      RequestInspection = { PayloadType = "JSON", UsernameField = { Identifier = "/username" }, PasswordField = { Identifier = "/password" } }
+    } }) }
   }
 
   exceptions = {
