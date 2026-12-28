@@ -112,6 +112,11 @@ resource "aws_api_gateway_method_settings" "default" {
     data_trace_enabled     = var.execution_logs.write_bodies
     caching_enabled        = false
   }
+
+  # A renamed stage takes its limit before the old one loses it, which the domain still leads to.
+  lifecycle {
+    create_before_destroy = true
+  }
 }
 
 resource "aws_wafv2_web_acl_association" "this" {
