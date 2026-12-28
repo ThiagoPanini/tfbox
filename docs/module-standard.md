@@ -87,6 +87,8 @@ O provider simulado planeja tudo como novo. O que o módulo faz com um recurso q
 
 O código que um módulo gera ou executa se prova rodando, num caso em `mise-tasks/test/ci`, como o programa que constrói a imagem no `ecs-service` e a função em JavaScript do `cloudfront-distribution`. O arquivo entra na lista `PROVED_BY_TEST_CI` do `ci:changes`, para que mudar só ele rode essa prova.
 
+Um recurso efêmero não pode ser conferido num `assert`. O texto que vai para um argumento write-only passa por um valor local, e o teste confere esse valor.
+
 Um arquivo de teste fora de `tests/`, ou numa pasta dentro dela, é recusado, porque o gate não o executaria. O que só a AWS sabe responder é provado pelos exemplos, no [apply real](#apply-real). Por isso o `complete` usa toda opção que cria um recurso ou que a AWS pode recusar.
 
 Uma opção pode ficar fora do apply real por quatro motivos, e só por eles:
