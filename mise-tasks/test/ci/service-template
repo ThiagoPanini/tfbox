@@ -266,7 +266,7 @@ function report(passed, name, found) {
 
 // The tenth action has no body, and no template.
 const tried = new Set(CASES.map(({ subtype }) => subtype));
-const untried = real.actions.filter((action) => !tried.has(action) && action !== 'AppConfig-GetConfiguration');
+const untried = real.actions.filter((action) => !tried.has(action));
 report(untried.length === 0, 'the cases run every action that has a template', `none runs ${untried.join(', ')}`);
 
 const failures = run(real);
