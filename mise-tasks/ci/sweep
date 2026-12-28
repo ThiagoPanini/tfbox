@@ -24,6 +24,9 @@ deleted ones. The distributions are never listed with list-distributions, which 
 the headers that each one sends to its origins, where a secret usually goes. A log
 delivery goes by the name of its source, and the rest of CloudFront by name.
 
+A web ACL and an IP set of WAF go by their name, in both scopes: the regional ones, in
+the region of the tests, and the ones for CloudFront, which only live in us-east-1.
+
 It lists and deletes until the listings come back empty: AWS refuses to delete a
 resource that is still being created, and takes a while to delete some of them.
 What is left when the time is up makes it fail.
@@ -37,6 +40,10 @@ the distribution. What only the distribution used goes after it: its VPC origin,
 goes before the load balancers and the security groups, the CloudFront functions before
 the key value stores that they read, the access controls, the headers policies and, last,
 the log group of the access log, in us-east-1. The certificates go after all the rest.
+
+A web ACL goes after the distributions and the load balancers that use it, then the IP
+sets that it refers to. The log group that it writes to goes with the other log groups,
+after both.
 
 A flow log goes before the bucket that it writes to. The rest of a network goes after
 the images: an interface left by a function and an endpoint before the security groups
@@ -66,8 +73,8 @@ away minutes later.
 
 A scaling policy or target, a load balancer, a server certificate, a bucket, a secret or
 a zone that AWS no longer finds counts as deleted, even if it is still listed. So does what
-API Gateway, Cloud Map, ACM, CloudFront, the log deliveries and RDS no longer find. A
-policy goes away with its target. Both go before the service, because AWS does not say
+API Gateway, Cloud Map, ACM, CloudFront, the log deliveries, RDS and WAF no longer find.
+A policy goes away with its target. Both go before the service, because AWS does not say
 whether it removes the target of a deleted one.
 
 A VPC link, a namespace and a VPC origin take a while to go away, the last one about 5
@@ -84,6 +91,11 @@ It is disabled with its whole configuration put back, with nothing else of it ch
 and every change and deletion in CloudFront takes the ETag of the last read. Until
 then AWS refuses to delete it, and what it uses, as in use: all of these are tried
 again.
+
+AWS refuses to delete a web ACL that a resource still uses, and an IP set that a web
+ACL still refers to: both are tried again. So is one that changed since it was listed:
+the deletion takes the LockToken of the last listing, and AWS refuses an old one. The
+CLI does not follow the pages of these listings.
 
 A database takes up to 10 minutes to be created, and up to 7 to be deleted, and a node of
 a cluster longer: one without servers takes about 12 minutes to be deleted. AWS refuses
@@ -220,14 +232,14 @@ def of_tests(identifiers):
     return [identifier for identifier in identifiers if name_of(identifier).startswith(PREFIX)]
 
 
-def every_item(read, cursor, option):
-    """Every item of a listing whose pages the CLI does not follow. read gives the page that its options ask for, and a
-    page names the next one in cursor, which read takes back as option."""
+def every_item(read, cursor, option, key="Items"):
+    """Every item of a listing whose pages the CLI does not follow. read gives the page that its options ask for, which
+    has the items under key. A page names the next one in cursor, which read takes back as option."""
     page = read()
-    items = page.get("Items", [])
+    items = page.get(key, [])
     while page.get(cursor):
         page = read(**{option: page[cursor]})
-        items += page.get("Items", [])
+        items += page.get(key, [])
     return items
 
 
@@ -644,6 +656,30 @@ def delete_load_balancer(arn):
     aws("elbv2", "delete-load-balancer", load_balancer_arn=arn)
 
 
+# The two scopes of WAF, each with what a command takes to reach it. What serves CloudFront only lives in one region.
+WAF_SCOPES = ({"scope": "REGIONAL"}, {"scope": "CLOUDFRONT", "region": GLOBAL_REGION})
+# What the deletion of each web ACL and IP set of the tests takes, as of the last listing, by what the log tells of it.
+waf_deletions = {}
+
+
+def of_waf(operation, key):
+    """The web ACLs or the IP sets of the tests, of both scopes, each by its name and its ID. The CLI does not follow the
+    pages of their listings."""
+    found = []
+    for where in WAF_SCOPES:
+        for item in every_item(partial(aws, "wafv2", operation, **where), "NextMarker", "next_marker", key):
+            if item["Name"].startswith(PREFIX):
+                identifier = f"{item['Name']}/{item['Id']}"
+                options = {"name": item["Name"], "id": item["Id"], "lock_token": item["LockToken"]}
+                waf_deletions[identifier] = where | options
+                found.append(identifier)
+    return found
+
+
+def delete_of_waf(operation):
+    return lambda identifier: aws("wafv2", operation, **waf_deletions[identifier])
+
+
 def target_groups():
     return of_tests(
         group["TargetGroupArn"] for group in aws("elbv2", "describe-target-groups").get("TargetGroups", [])
@@ -789,9 +825,10 @@ protected_log_groups = set()
 
 
 def log_groups():
+    # What each service puts before the name. AWS WAF only writes to a group that starts with aws-waf-logs-.
     services = (
         "/aws/lambda/", "/aws/apigateway/", "/aws/ecs/containerinsights/", "/ecs/", "/aws/vpc/", "/aws/rds/instance/",
-        "/aws/rds/cluster/",
+        "/aws/rds/cluster/", "aws-waf-logs-",
     )
     found = [
         group
@@ -990,6 +1027,9 @@ KINDS = {
         lambda name: aws("logs", "delete-log-group", region=GLOBAL_REGION, log_group_name=name),
     ),
     "load balancer": (load_balancers, delete_load_balancer),
+    # A distribution or a load balancer uses it, and it uses the IP sets.
+    "web ACL": (partial(of_waf, "list-web-acls", "WebACLs"), delete_of_waf("delete-web-acl")),
+    "IP set": (partial(of_waf, "list-ip-sets", "IPSets"), delete_of_waf("delete-ip-set")),
     "target group": (target_groups, lambda arn: aws("elbv2", "delete-target-group", target_group_arn=arn)),
     "server certificate": (
         server_certificates,
@@ -1122,6 +1162,8 @@ NOT_FOUND = {
     "database subnet group": "DBSubnetGroupNotFoundFault",
     "database parameter group": "DBParameterGroupNotFound",
     "database option group": "OptionGroupNotFoundFault",
+    "web ACL": "WAFNonexistentItemException",
+    "IP set": "WAFNonexistentItemException",
 }
 
 
@@ -1217,6 +1259,7 @@ still_listed = {
         "database subnet group", "database parameter group", "database cluster parameter group",
         "database option group",
     ),
+    "web ACLs and IP sets that are gone and AWS still lists": listed("web ACL", "IP set"),
     "secrets that are gone and AWS still lists": listed("secret"),
     "zones that are gone and AWS still lists": listed("zone"),
     "domain names, APIs, VPC links, discovery services, namespaces and certificates that are gone and AWS still lists": (

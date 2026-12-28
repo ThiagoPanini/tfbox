@@ -42,6 +42,9 @@ ZONE_IDS = rf"\[[\s,]*(?:{ZONE_ID}[\s,]*)*\]"
 ZONES_LEFT_OUT = re.compile(
     rf"^[ \t]*(exclude_zone_ids|#.{{20,}}\n[ \t]*zones_without_\w+)[ \t]*=[ \t]*{ZONE_IDS}", re.M
 )
+# A whole web ACL, whose region says nothing about where the example runs when it is of CloudFront:
+# AWS only has those in us-east-1.
+WEB_ACL = re.compile(r'^resource "aws_wafv2_web_acl" "[^"]+" \{\n.*?^\}', re.M | re.S)
 
 module = Path(os.environ["usage_module"])
 files = {
@@ -216,9 +219,16 @@ def check_nulls():
                             report(name, f"try(..., true) accepts a null in {variable}.{path}, which is required (rule 9)")
 
 
+def without_global_region(web_acl):
+    text = web_acl[0]
+    if re.search(r'^  scope *= "CLOUDFRONT"$', text, re.M):
+        text = re.sub(r'^  region *= "us-east-1"\n', "", text, flags=re.M)
+    return text
+
+
 def check_region():
-    """An example runs where the environment says. A unit test reaches no account, and may set the
-    region variable of the module, but not the region of a provider."""
+    """An example runs where the environment says, but for a web ACL of CloudFront. A unit test reaches
+    no account, and may set the region variable of the module, but not the region of a provider."""
     for name, text in texts.items():
         if name.startswith("tests/"):
             # Both forms of the block: one argument on its line, or a body on several.
@@ -226,7 +236,7 @@ def check_region():
             text = "\n".join(re.findall(provider, without_comments(text), re.M | re.S))
         elif not name.startswith("examples/"):
             continue
-        if re.search(r"^\s*region\s*=", text, re.M):
+        if re.search(r"^\s*region\s*=", WEB_ACL.sub(without_global_region, text), re.M):
             report(name, "must not set the region, which comes from the environment (rule 1)")
 
 

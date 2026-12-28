@@ -22,10 +22,10 @@ and a scalable target go with their tags, a service with how many tasks it wants
 repository with its images, a revision of a task definition with its status, a
 scaling policy with the alarms that AWS created for it, a bucket with the versions of
 each object, where the delete markers start with "marker", a load balancer, as
-<type>/<name>/<id>, with the target groups, as <name>/<id>, the certificates and the
-security groups that it uses, a zone of Route 53, by its id, with its name and its
-records, as "<name> <type>": [<value>] or {"alias": <name>}, without the NS and the
-SOA that every zone has, a query logging config with its zone, and:
+<type>/<name>/<id>, with the target groups, as <name>/<id>, the certificates, the
+security groups and the web ACL that it uses, a zone of Route 53, by its id, with its
+name and its records, as "<name> <type>": [<value>] or {"alias": <name>}, without the
+NS and the SOA that every zone has, a query logging config with its zone, and:
 - domain_names: the ones of API Gateway, each with the certificate of ACM that it uses
   and its mappings, {<id>: <API>}. The ones in vanished_mappings are still listed and
   no longer found;
@@ -73,6 +73,11 @@ SOA that every zone has, a query logging config with its zone, and:
   database_cluster_snapshots, database_subnet_groups, database_parameter_groups,
   database_cluster_parameter_groups, database_option_groups and event_subscriptions: each
   by its name;
+- web_acls and ip_sets: the regional ones of WAF, each by its name, a web ACL with the IP
+  sets that it uses, and web_acls_us_east_1 and ip_sets_us_east_1: the ones of CloudFront.
+  A load balancer and a distribution use a web ACL by its name. AWS deletes one with the
+  LockToken of its last version, and none that is in use. The ones in changing change right
+  after they are listed;
 - off_limits: what no operation may name, because not even reading it is right;
 - security_group_rules: the group of each rule, its direction and the group or the range
   that it refers to. A group cannot be deleted while a rule of another refers to it;
@@ -97,13 +102,14 @@ SOA that every zone has, a query logging config with its zone, and:
 - vanished_zones: the same, with their names, by id;
 - vanished_domain_names, vanished_apis, vanished_vpc_links, vanished_namespaces,
   vanished_discovery_services, vanished_certificates and the vanished ones of
-  CloudFront, of the log deliveries, of RDS and of Secrets Manager: the same, with what
-  the account keeps of each one;
+  CloudFront, of the log deliveries, of RDS, of Secrets Manager and of WAF: the same, with
+  what the account keeps of each one;
 - broken: operations that always fail, with a message that carries the account ID,
   as some of AWS do.
 
-The listings of get-vpc-links, get-api-mappings, list-vpc-origins, list-functions and
-list-response-headers-policies come in pages, as the CLI does not follow theirs.
+The listings of get-vpc-links, get-api-mappings, list-vpc-origins, list-functions,
+list-response-headers-policies, list-web-acls and list-ip-sets come in pages, as the CLI
+does not follow theirs.
 """
 
 import fcntl
@@ -177,6 +183,8 @@ API_PATHS = {
 }
 # The size of the pages of the listings that the CLI does not follow.
 PAGE = 2
+# The keys of the account with the web ACLs and the IP sets of WAF, the ones of the test region and of CloudFront.
+WAF_KINDS = ("web_acls", "web_acls_us_east_1", "ip_sets", "ip_sets_us_east_1")
 # How a service answers for what it does not find, and for a deletion that it refuses
 # for now, where it is not ResourceNotFoundException or ResourceInUseException.
 NOT_FOUND = {
@@ -195,6 +203,7 @@ NOT_FOUND = {
     "database_option_groups": "OptionGroupNotFoundFault", "event_subscriptions": "SubscriptionNotFound",
     "database_clusters": "DBClusterNotFoundFault", "database_cluster_snapshots": "DBClusterSnapshotNotFoundFault",
     "database_cluster_parameter_groups": "DBParameterGroupNotFound",
+    **dict.fromkeys(WAF_KINDS, "WAFNonexistentItemException"),
 }
 # How CloudFront and CloudWatch Logs refuse to delete what something else uses. The
 # others answer DeleteConflict.
@@ -206,6 +215,7 @@ IN_USE = {
     "database_parameter_groups": "InvalidDBParameterGroupState",
     "database_option_groups": "InvalidOptionGroupStateFault",
     "database_cluster_parameter_groups": "InvalidDBParameterGroupState",
+    **dict.fromkeys(WAF_KINDS, "WAFAssociatedItemException"),
 }
 BUSY = {
     "domain_names": "TooManyRequestsException", "vpc_links": "TooManyRequestsException",
@@ -302,6 +312,8 @@ service, command, *arguments = sys.argv[1:]
 operation = "".join(word.capitalize() for word in command.split("-"))
 if service == "rds":
     operation = operation.replace("Db", "DB")
+if service == "wafv2":
+    operation = operation.replace("Acl", "ACL").replace("Ip", "IP")
 iam_name = IAM_NAMES.get(service, service)
 options = {}
 for argument in arguments:
@@ -575,6 +587,11 @@ def authorizations():
         return [(command.partition("-")[0].upper(), f"arn:aws:apigateway:{region}::{path}", None)]
     if service == "cloudfront":
         return [(operation, cloudfront_resource(), None)]
+    if service == "wafv2" and target:
+        scope = {"REGIONAL": "regional", "CLOUDFRONT": "global"}[options["scope"][0]]
+        kind = {"delete-web-acl": "webacl", "delete-ip-set": "ipset"}[command]
+        # Its option is --name, as the one of an event rule, so arn_of cannot tell.
+        return [(operation, f"arn:aws:wafv2:{region}:123456789012:{scope}/{kind}/{target}/{options['id'][0]}", None)]
     if service == "logs" and command.startswith("delete-delivery"):
         return [(operation, log_arn(command.removeprefix("delete-"), target), None)]
     if command == "create-private-dns-namespace":
@@ -1742,6 +1759,57 @@ def list_response_headers_policies():
     )
 
 
+def waf_kind(kind):
+    """The key of the account that has the web ACLs or the IP sets that the command reaches by its scope."""
+    scope = options["scope"][0]
+    if scope == "CLOUDFRONT" and region != "us-east-1":
+        refusal = "Error reason: The scope is not valid., field: SCOPE_VALUE, parameter: CLOUDFRONT"
+        fail("WAFInvalidParameterException", refusal)
+    # The account keeps none of the regional ones of another region.
+    return {("REGIONAL", "ca-central-1"): kind, ("CLOUDFRONT", "us-east-1"): f"{kind}_us_east_1"}.get((scope, region), "")
+
+
+def waf_id(kind, name):
+    return id_of(f"{kind}/{name}")
+
+
+def lock_token(kind, name):
+    """The version of a resource of WAF, which a change makes another."""
+    return etag_of([kind, name, listing(kind)[name]])
+
+
+def list_waf(kind, key):
+    """A page of the listing, by name. As in the example of the AWS CLI, one that is not empty names a next page,
+    even if it is the last."""
+    listed, marker = waf_kind(kind), options.get("next-marker", [""])[0]
+    page = sorted(name for name in listing(listed) if name > marker)[:PAGE]
+    found = [{"Name": name, "Id": waf_id(listed, name), "LockToken": lock_token(listed, name)} for name in page]
+    for name in [name for name in page if name in names("changing")]:
+        account["changing"].remove(name)
+        account[listed][name]["changed"] = True
+    return {key: found} | ({"NextMarker": page[-1]} if page else {})
+
+
+def delete_of_waf(kind):
+    """AWS deletes one by its ID and the LockToken of its last version."""
+    listed = waf_kind(kind)
+    if target not in names(listed) or options["id"] != [waf_id(listed, target)]:
+        fail("WAFNonexistentItemException", f"{target} does not exist")
+    if options["lock-token"] != [lock_token(listed, target)]:
+        fail("WAFOptimisticLockException", f"{target} changed since it was read")
+    delete(listed, target, used_in_waf(listed, target))
+
+
+def used_in_waf(listed, name):
+    """AWS refuses to delete a web ACL that is associated, and an IP set that a web ACL of its scope refers to."""
+    if listed == "web_acls":
+        return any(name in used for used in account.get("load_balancers", {}).values())
+    if listed == "web_acls_us_east_1":
+        return used_by_a_distribution(name)
+    web_acls = account.get(listed.replace("ip_sets", "web_acls"), {}).values()
+    return any(name in web_acl.get("uses", []) for web_acl in web_acls)
+
+
 def in_us_east_1(items):
     """Where the examples deliver the logs of CloudFront. The other regions have none."""
     return items if region == "us-east-1" else []
@@ -1944,6 +2012,10 @@ OPERATIONS = {
     "cloudfront delete-response-headers-policy": lambda: delete_checked(
         "response_headers_policies", target, used_by_a_distribution(target)
     ),
+    "wafv2 list-web-acls": lambda: list_waf("web_acls", "WebACLs"),
+    "wafv2 delete-web-acl": lambda: delete_of_waf("web_acls"),
+    "wafv2 list-ip-sets": lambda: list_waf("ip_sets", "IPSets"),
+    "wafv2 delete-ip-set": lambda: delete_of_waf("ip_sets"),
     "route53 list-hosted-zones": list_hosted_zones,
     "route53 list-resource-record-sets": lambda: {"ResourceRecordSets": record_sets(zone_of(target))},
     "route53 change-resource-record-sets": change_resource_record_sets,
