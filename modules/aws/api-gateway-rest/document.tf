@@ -289,20 +289,24 @@ locals {
   } : field => value if field != "x-amazon-apigateway-auth" || route.authorization == null } }
 
   # The preflight of a browser, and the headers that answers of the API itself carry to a page of another origin.
+  # With "*" in the list, the others add nothing: every origin is let in.
+  cors_origins = var.cors == null ? [] : contains(var.cors.allow_origins, "*") ? ["*"] : var.cors.allow_origins
+
   cors_headers = var.cors == null ? {} : { for name, value in {
-    "Access-Control-Allow-Origin"      = var.cors.allow_origins[0]
+    "Access-Control-Allow-Origin"      = local.cors_origins[0]
     "Access-Control-Allow-Methods"     = join(",", var.cors.allow_methods)
     "Access-Control-Allow-Headers"     = join(",", var.cors.allow_headers)
     "Access-Control-Max-Age"           = try(tostring(var.cors.max_age_in_seconds), "")
     "Access-Control-Allow-Credentials" = var.cors.allow_credentials ? "true" : ""
-    "Vary"                             = length(var.cors.allow_origins) > 1 ? "Origin" : ""
+    "Vary"                             = length(local.cors_origins) > 1 ? "Origin" : ""
   } : name => value if value != null && value != "" }
 
-  # One origin is written as it is. Of several, the template takes the one of the page.
-  echo_origin = var.cors == null ? "" : length(var.cors.allow_origins) == 1 ? "" : join("", concat(
+  # One origin is written as it is. Of several, the template takes the one of the page. A text may come right after, so
+  # each directive ends between braces: #endup would be no directive at all.
+  echo_origin = length(local.cors_origins) < 2 ? "" : join("", concat(
     # A browser sends Origin, or origin over HTTP/2, and a template tells one from the other.
-    ["#set($origin = $input.params().header.get('Origin'))#if(!$origin || $origin == '')#set($origin = $input.params().header.get('origin'))#end"],
-    [for origin in var.cors.allow_origins : "#if($origin == '${origin}')#set($context.responseOverride.header.Access-Control-Allow-Origin = $origin)#end"],
+    ["#set($origin = $input.params().header.get('Origin'))#if(!$origin || $origin == '')#set($origin = $input.params().header.get('origin'))#{end}"],
+    [for origin in local.cors_origins : "#if($origin == '${origin}')#set($context.responseOverride.header.Access-Control-Allow-Origin = $origin)#{end}"],
   ))
 
   preflight = { for name in ["options"] : name => {
@@ -339,7 +343,7 @@ locals {
       statusCode = try(tostring(var.gateway_responses[type].status_code), null)
       responseParameters = merge(
         { for header, value in local.answer_headers : "gatewayresponse.header.${header}" =>
-        header == "Access-Control-Allow-Origin" && length(var.cors.allow_origins) > 1 ? "method.request.header.origin" : "'${value}'" },
+        header == "Access-Control-Allow-Origin" && length(local.cors_origins) > 1 ? "method.request.header.origin" : "'${value}'" },
         { for header, value in try(var.gateway_responses[type].headers, {}) : "gatewayresponse.header.${header}" => "'${value}'" },
       )
       responseTemplates = { "application/json" = coalesce(try(var.gateway_responses[type].body, null), "{\"message\":$context.error.messageString}") }

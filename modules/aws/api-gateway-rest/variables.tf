@@ -741,6 +741,16 @@ variable "cors" {
     allow_credentials  = optional(bool, false)
   })
   default = null
+
+  validation {
+    condition     = var.cors == null ? true : try(length(var.cors.allow_origins) > 0, false)
+    error_message = "cors.allow_origins must have at least one origin, such as \"https://shop.example.com\", or \"*\" for any."
+  }
+
+  validation {
+    condition     = var.cors == null ? true : !var.cors.allow_credentials ? true : var.cors.allow_origins == null ? true : !contains(var.cors.allow_origins, "*")
+    error_message = "cors.allow_credentials is refused with the origin \"*\": list in cors.allow_origins the origins of the pages that send credentials."
+  }
 }
 
 variable "throttling" {
@@ -756,6 +766,11 @@ variable "throttling" {
   })
   default  = {}
   nullable = false
+
+  validation {
+    condition     = var.throttling.rate_limit > 0 && var.throttling.burst_limit > 0
+    error_message = "throttling.rate_limit and throttling.burst_limit must be greater than 0."
+  }
 }
 
 variable "usage_plans" {
@@ -864,12 +879,27 @@ variable "vpc_link" {
     subnet_ids = list(string)
   })
   default = null
+
+  validation {
+    condition     = var.vpc_link == null ? true : can(regex("^vpc-[0-9a-z]+$", var.vpc_link.vpc_id))
+    error_message = "vpc_link.vpc_id must be the ID of a VPC, such as \"vpc-0123456789abcdef0\"."
+  }
+
+  validation {
+    condition     = var.vpc_link == null ? true : try(length(var.vpc_link.subnet_ids) > 0, false)
+    error_message = "vpc_link.subnet_ids must have at least one subnet of the VPC."
+  }
 }
 
 variable "vpc_link_id" {
   description = "ID of a VPC link that exists, such as the output `vpc_link_id` of another API, in place of `vpc_link`, or null. The module then writes no rule in a security group."
   type        = string
   default     = null
+
+  validation {
+    condition     = var.vpc_link_id == null ? true : var.vpc_link == null
+    error_message = "vpc_link_id and vpc_link are alternatives: set vpc_link_id to use a link that exists, or vpc_link to create one."
+  }
 }
 
 variable "domain" {
@@ -939,6 +969,21 @@ variable "stage_variables" {
   type        = map(string)
   default     = {}
   nullable    = false
+
+  validation {
+    condition     = alltrue([for name in keys(var.stage_variables) : can(regex("^[0-9A-Za-z_]+$", name))])
+    error_message = "stage_variables must have only names of letters, digits and _."
+  }
+
+  validation {
+    condition     = alltrue([for value in values(var.stage_variables) : try(length(value) <= 512, false)])
+    error_message = "stage_variables must give to each name a value, not null, of at most 512 characters."
+  }
+
+  validation {
+    condition     = alltrue([for name in keys(var.stage_variables) : !contains(concat(["vpc_link_id"], [for key in keys(var.integrations) : replace(key, "-", "_")]), name)])
+    error_message = "stage_variables must have neither vpc_link_id nor a key of integrations, with _ in place of each -: the module writes those variables."
+  }
 }
 
 variable "access_logs" {
@@ -1017,6 +1062,14 @@ variable "minimum_compression_size_in_bytes" {
   description = "Size, in bytes, from which an answer is compressed for a caller that accepts it, or null to compress none."
   type        = number
   default     = null
+
+  validation {
+    condition = var.minimum_compression_size_in_bytes == null ? true : (
+      var.minimum_compression_size_in_bytes >= 0 && var.minimum_compression_size_in_bytes <= 10485760 &&
+      floor(var.minimum_compression_size_in_bytes) == var.minimum_compression_size_in_bytes
+    )
+    error_message = "minimum_compression_size_in_bytes must be a whole number from 0 to 10485760, or null to compress none."
+  }
 }
 
 variable "tags" {

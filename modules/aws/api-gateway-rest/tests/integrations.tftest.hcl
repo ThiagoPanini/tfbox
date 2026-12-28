@@ -885,3 +885,33 @@ run "rejects_the_permission_of_a_function_of_another_region" {
 
   expect_failures = [aws_lambda_permission.integration]
 }
+
+run "rejects_a_link_to_create_along_with_one_that_exists" {
+  command = plan
+
+  variables {
+    vpc_link_id = "vl9999"
+  }
+
+  expect_failures = [var.vpc_link_id]
+}
+
+run "rejects_a_link_without_a_vpc" {
+  command = plan
+
+  variables {
+    vpc_link = { vpc_id = null, subnet_ids = ["subnet-1"] }
+  }
+
+  expect_failures = [var.vpc_link]
+}
+
+run "rejects_a_link_without_subnets" {
+  command = plan
+
+  variables {
+    vpc_link = { vpc_id = "vpc-0123456789abcdef0", subnet_ids = [] }
+  }
+
+  expect_failures = [var.vpc_link]
+}

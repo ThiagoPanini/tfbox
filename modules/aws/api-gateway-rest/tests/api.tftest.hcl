@@ -347,3 +347,123 @@ run "turns_the_logs_off" {
     error_message = "With the logs off, there must be neither a log group nor a destination."
   }
 }
+
+run "rejects_a_limit_of_zero_requests_a_second" {
+  command = plan
+
+  variables {
+    throttling = { rate_limit = 0 }
+  }
+
+  expect_failures = [var.throttling]
+}
+
+run "rejects_a_burst_of_zero" {
+  command = plan
+
+  variables {
+    throttling = { burst_limit = 0 }
+  }
+
+  expect_failures = [var.throttling]
+}
+
+run "rejects_a_stage_variable_with_a_hyphen" {
+  command = plan
+
+  variables {
+    stage_variables = { "my-colour" = "blue" }
+  }
+
+  expect_failures = [var.stage_variables]
+}
+
+run "rejects_a_stage_variable_of_more_than_512_characters" {
+  command = plan
+
+  variables {
+    stage_variables = { colour = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+  }
+
+  expect_failures = [var.stage_variables]
+}
+
+run "rejects_a_stage_variable_without_a_value" {
+  command = plan
+
+  variables {
+    stage_variables = { colour = null }
+  }
+
+  expect_failures = [var.stage_variables]
+}
+
+# The module writes the variable of the VPC link and one for each function.
+run "rejects_the_stage_variable_of_the_vpc_link" {
+  command = plan
+
+  variables {
+    stage_variables = { vpc_link_id = "vl1" }
+  }
+
+  expect_failures = [var.stage_variables]
+}
+
+run "rejects_the_stage_variable_of_a_function" {
+  command = plan
+
+  variables {
+    integrations    = { "my-orders" = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders" } } }
+    routes          = { "GET /orders" = { integration = "my-orders", authorization = "iam" } }
+    stage_variables = { my_orders = "other" }
+  }
+
+  expect_failures = [var.stage_variables]
+}
+
+run "rejects_a_compression_from_a_negative_size" {
+  command = plan
+
+  variables {
+    minimum_compression_size_in_bytes = -1
+  }
+
+  expect_failures = [var.minimum_compression_size_in_bytes]
+}
+
+run "rejects_a_compression_from_more_than_10_mb" {
+  command = plan
+
+  variables {
+    minimum_compression_size_in_bytes = 10485761
+  }
+
+  expect_failures = [var.minimum_compression_size_in_bytes]
+}
+
+run "rejects_a_compression_from_a_fraction_of_a_byte" {
+  command = plan
+
+  variables {
+    minimum_compression_size_in_bytes = 0.5
+  }
+
+  expect_failures = [var.minimum_compression_size_in_bytes]
+}
+
+run "takes_the_longest_stage_variable_and_compresses_from_the_first_byte" {
+  command = plan
+
+  variables {
+    stage_variables                   = { colour = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }
+    minimum_compression_size_in_bytes = 0
+  }
+
+  assert {
+    condition = (
+      length(aws_api_gateway_stage.this.variables["colour"]) == 512 &&
+      jsondecode(aws_api_gateway_rest_api_put.this.body)["x-amazon-apigateway-minimum-compression-size"] == 0
+    )
+    error_message = "The stage and the document must take what was asked."
+  }
+}
