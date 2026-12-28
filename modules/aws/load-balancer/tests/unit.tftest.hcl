@@ -539,6 +539,55 @@ run "opens_the_load_balancer_to_the_internet_only_on_request" {
   }
 }
 
+run "has_no_web_acl_by_default" {
+  command = plan
+
+  assert {
+    condition     = length(aws_wafv2_web_acl_association.this) == 0
+    error_message = "The module must associate no web ACL by default."
+  }
+}
+
+run "puts_the_web_acl_in_front_of_the_load_balancer" {
+  command = plan
+
+  variables {
+    web_acl = { arn = "arn:aws:wafv2:ca-central-1:123456789012:regional/webacl/portal/11111111-1111-1111-1111-111111111111" }
+  }
+
+  override_resource {
+    target          = aws_lb.this
+    override_during = plan
+    values          = { arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:loadbalancer/app/main/50dc6c495c0c9188" }
+  }
+
+  assert {
+    condition = (
+      aws_wafv2_web_acl_association.this[0].resource_arn == "arn:aws:elasticloadbalancing:ca-central-1:123456789012:loadbalancer/app/main/50dc6c495c0c9188" &&
+      aws_wafv2_web_acl_association.this[0].web_acl_arn == "arn:aws:wafv2:ca-central-1:123456789012:regional/webacl/portal/11111111-1111-1111-1111-111111111111"
+    )
+    error_message = "The module must associate the given web ACL with the load balancer."
+  }
+
+  assert {
+    condition     = !aws_lb.this.enable_waf_fail_open
+    error_message = "By default, a load balancer that cannot reach AWS WAF must pass no request on."
+  }
+}
+
+run "passes_the_requests_without_the_waf_only_on_request" {
+  command = plan
+
+  variables {
+    web_acl = { arn = "arn:aws:wafv2:ca-central-1:123456789012:regional/webacl/portal/11111111-1111-1111-1111-111111111111", fail_open = true }
+  }
+
+  assert {
+    condition     = aws_lb.this.enable_waf_fail_open
+    error_message = "With fail_open, a load balancer that cannot reach AWS WAF must pass the requests on."
+  }
+}
+
 run "creates_a_private_and_protected_network_load_balancer_by_default" {
   command = plan
 
@@ -752,6 +801,7 @@ run "null_takes_the_defaults" {
     addresses           = null
     logs                = { bucket = "main-logs", access = null, connection = null, health_check = null }
     tags                = null
+    web_acl             = { arn = "arn:aws:wafv2:ca-central-1:123456789012:regional/webacl/portal/11111111-1111-1111-1111-111111111111", fail_open = null }
   }
 
   assert {
@@ -786,6 +836,11 @@ run "null_takes_the_defaults" {
   assert {
     condition     = length(aws_lb.this.tags) == 0
     error_message = "A null must add no tag."
+  }
+
+  assert {
+    condition     = !aws_lb.this.enable_waf_fail_open
+    error_message = "A null must not let a request through without the WAF."
   }
 }
 
@@ -1198,4 +1253,27 @@ run "rejects_a_network_load_balancer_without_a_security_group" {
   }
 
   expect_failures = [var.security_group_ids]
+}
+
+run "rejects_a_web_acl_in_a_network_load_balancer" {
+  command = plan
+
+  variables {
+    type    = "network"
+    http    = null
+    web_acl = { arn = "arn:aws:wafv2:ca-central-1:123456789012:regional/webacl/portal/11111111-1111-1111-1111-111111111111" }
+  }
+
+  expect_failures = [var.web_acl]
+}
+
+# The web ACL of a CloudFront distribution, which only exists in us-east-1.
+run "rejects_a_web_acl_with_the_cloudfront_scope" {
+  command = plan
+
+  variables {
+    web_acl = { arn = "arn:aws:wafv2:us-east-1:123456789012:global/webacl/portal/11111111-1111-1111-1111-111111111111" }
+  }
+
+  expect_failures = [var.web_acl]
 }

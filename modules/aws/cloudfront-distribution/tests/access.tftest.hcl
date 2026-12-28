@@ -71,7 +71,6 @@ run "refuses_the_countries_of_deny" {
   }
 }
 
-# Out of the real apply for being a security boundary: the test role reaches no web ACL.
 run "attaches_the_web_acl" {
   command = plan
 

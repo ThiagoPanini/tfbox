@@ -29,6 +29,9 @@ resource "aws_vpc_security_group_ingress_rule" "this" {
   cidr_ipv6                    = each.value.cidr_ipv6
   prefix_list_id               = each.value.prefix_list_id
   referenced_security_group_id = each.value.referenced_security_group_id
+
+  # No port opens before the web ACL filters it. Why the wait is here: see the association in main.tf.
+  depends_on = [aws_wafv2_web_acl_association.this]
 }
 
 resource "aws_vpc_security_group_egress_rule" "this" {

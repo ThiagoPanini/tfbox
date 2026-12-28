@@ -127,6 +127,36 @@
  * }
  * ```
  *
+ * With `web_acl`, AWS WAF filters every request to an Application Load Balancer, and in a
+ * new one no ingress rule of `security_group` lets a client in before it does. The web ACL
+ * has a module of its own, `waf-web-acl`:
+ *
+ * ```hcl
+ * module "web_acl" {
+ *   source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/waf-web-acl/vX.Y.Z"
+ *
+ *   name  = "main"
+ *   scope = "REGIONAL"
+ * }
+ *
+ * module "load_balancer" {
+ *   source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/load-balancer/vX.Y.Z"
+ *
+ *   name       = "main"
+ *   type       = "application"
+ *   subnet_ids = var.subnet_ids
+ *   https      = { certificate_arn = module.certificate.arn }
+ *   web_acl    = { arn = module.web_acl.arn }
+ *
+ *   security_group = {
+ *     vpc_id = var.vpc_id
+ *     ingress_rules = {
+ *       clients = { ip_protocol = "tcp", from_port = 443, to_port = 443, cidr_ipv4 = "10.0.0.0/8" }
+ *     }
+ *   }
+ * }
+ * ```
+ *
  * Changing `name`, `type` or `internal` recreates the load balancer, with another DNS
  * name. So does taking a subnet out of a Network Load Balancer, or changing one of its
  * fixed addresses. When services of the same configuration use the load balancer,
@@ -184,6 +214,7 @@ resource "aws_lb" "this" {
   drop_invalid_header_fields = true
   desync_mitigation_mode     = "defensive"
   idle_timeout               = var.idle_timeout
+  enable_waf_fail_open       = try(var.web_acl.fail_open, false)
 
   # Each log that the type has is always declared, on or off, and not left to what the provider does
   # without its block. The empty bucket of a log that is off is only for the schema: AWS never
@@ -273,4 +304,16 @@ resource "aws_lb_listener" "http" {
   }
 
   tags = var.tags
+}
+
+# Never with create_before_destroy: AWS takes only the ARN of the load balancer to undo an
+# association, so deleting the old one would remove the new one and leave no web ACL. That is also why
+# the listeners do not wait for it. Terraform forces create_before_destroy on all that a resource with
+# it depends on, and a service has such resources on the ARN of a listener. The wait is in the ingress
+# rules of network.tf, which no output leads to.
+resource "aws_wafv2_web_acl_association" "this" {
+  count = var.web_acl == null ? 0 : 1
+
+  resource_arn = aws_lb.this.arn
+  web_acl_arn  = var.web_acl.arn
 }

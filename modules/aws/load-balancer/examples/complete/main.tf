@@ -65,6 +65,12 @@ module "load_balancer" {
   idle_timeout        = 120
   deletion_protection = false
 
+  # An empty web ACL, to show the option. The requests still go through if AWS WAF is out of reach.
+  web_acl = {
+    arn       = aws_wafv2_web_acl.main.arn
+    fail_open = true
+  }
+
   logs = {
     bucket       = aws_s3_bucket.logs.bucket
     prefix       = "application"
@@ -159,6 +165,26 @@ resource "aws_security_group" "services" {
 
   tags = {
     Name = "${var.name_prefix}complete-services"
+  }
+}
+
+# Without rules, it lets everything through. For real use, take one from the `waf-web-acl` module.
+resource "aws_wafv2_web_acl" "main" {
+  name  = "${var.name_prefix}complete"
+  scope = "REGIONAL"
+
+  default_action {
+    allow {}
+  }
+
+  visibility_config {
+    cloudwatch_metrics_enabled = true
+    metric_name                = "${var.name_prefix}complete"
+    sampled_requests_enabled   = true
+  }
+
+  tags = {
+    Name = "${var.name_prefix}complete"
   }
 }
 

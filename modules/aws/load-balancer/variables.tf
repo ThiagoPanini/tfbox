@@ -287,3 +287,37 @@ variable "tags" {
   default     = {}
   nullable    = false
 }
+
+variable "web_acl" {
+  description = <<-EOT
+    Web ACL of AWS WAF that filters every request to an Application Load Balancer, or null for none. The module associates it and does not create it: the `waf-web-acl` module does.
+
+    - `arn`: ARN of a web ACL with the REGIONAL scope, in the region of the load balancer, such as the `arn` of the `waf-web-acl` module.
+    - `fail_open`: whether a load balancer that cannot reach AWS WAF passes the requests on, without filtering them. Defaults to false, and then it answers them with an HTTP 500 error.
+
+    In a new load balancer, the ingress rules of `security_group` are only created after the web ACL is on, so their ports do not open before it. A rule of a group of yours does not wait for it, and neither does one that something else writes in the created group, such as the VPC link of an API.
+
+    Changing `arn` deletes the association and only then creates the new one, so the load balancer is without a web ACL for a few seconds. Do not name the module in a `depends_on`, as in `depends_on = [module.load_balancer]`. With something there that has `create_before_destroy`, Terraform does the two in the other order, and the load balancer stays without a web ACL until another apply.
+
+    If a resource of yours already associates a web ACL with the load balancer, bring it to the module in the same apply that sets `web_acl`: delete the resource, and add this block, with the names that you gave to both. The plan then changes nothing. Without it, the apply creates one association and deletes the other, which can leave the load balancer without a web ACL.
+
+    ```hcl
+    moved {
+      from = aws_wafv2_web_acl_association.main
+      to   = module.load_balancer.aws_wafv2_web_acl_association.this[0]
+    }
+    ```
+  EOT
+  type        = object({ arn = string, fail_open = optional(bool, false) })
+  default     = null
+
+  validation {
+    condition     = var.type != "network" || var.web_acl == null
+    error_message = "web_acl must be null when type is \"network\", because AWS WAF does not filter a Network Load Balancer."
+  }
+
+  validation {
+    condition     = var.web_acl == null ? true : can(regex("^arn:aws[a-z-]*:wafv2:[a-z0-9-]+:[0-9]{12}:regional/webacl/.+$", var.web_acl.arn))
+    error_message = "web_acl.arn must be the ARN of a web ACL with the REGIONAL scope, in the region of the load balancer, such as \"arn:aws:wafv2:us-east-1:123456789012:regional/webacl/main/11111111-2222-3333-4444-555555555555\"."
+  }
+}
