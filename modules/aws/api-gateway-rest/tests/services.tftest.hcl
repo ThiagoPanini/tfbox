@@ -114,24 +114,22 @@ run "writes_a_constant_by_its_codes" {
   }
 }
 
-run "runs_each_of_the_ten_actions" {
+run "runs_each_of_the_nine_actions" {
   command = plan
 
   variables {
     integrations = {
-      appconfig = { service = { subtype = "AppConfig-GetConfiguration", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { Application = "shop", Environment = "live", Configuration = "flags", ClientId = "$context.requestId" } } }
-      events    = { service = { subtype = "EventBridge-PutEvents", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { Source = "shop", DetailType = "order", Detail = "$request.body" } } }
-      kinesis   = { service = { subtype = "Kinesis-PutRecord", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { StreamName = "orders", PartitionKey = "$request.path.id", Data = "$request.body" } } }
-      delete    = { service = { subtype = "SQS-DeleteMessage", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { QueueUrl = "https://sqs.ca-central-1.amazonaws.com/123456789012/orders", ReceiptHandle = "$request.querystring.handle" } } }
-      purge     = { service = { subtype = "SQS-PurgeQueue", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { QueueUrl = "https://sqs.ca-central-1.amazonaws.com/123456789012/orders", Region = "us-east-1" } } }
-      receive   = { service = { subtype = "SQS-ReceiveMessage", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { QueueUrl = "https://sqs.ca-central-1.amazonaws.com/123456789012/orders", MaxNumberOfMessages = "10" } } }
-      send      = { service = { subtype = "SQS-SendMessage", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { QueueUrl = "https://sqs.ca-central-1.amazonaws.com/123456789012/orders", MessageBody = "ping" } } }
-      start     = { service = { subtype = "StepFunctions-StartExecution", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { StateMachineArn = "arn:aws:states:ca-central-1:123456789012:stateMachine:orders", Input = "$request.body" } } }
-      sync      = { service = { subtype = "StepFunctions-StartSyncExecution", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { StateMachineArn = "arn:aws:states:ca-central-1:123456789012:stateMachine:orders" } } }
-      stop      = { service = { subtype = "StepFunctions-StopExecution", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { ExecutionArn = "$request.body.execution" } } }
+      events  = { service = { subtype = "EventBridge-PutEvents", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { Source = "shop", DetailType = "order", Detail = "$request.body" } } }
+      kinesis = { service = { subtype = "Kinesis-PutRecord", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { StreamName = "orders", PartitionKey = "$request.path.id", Data = "$request.body" } } }
+      delete  = { service = { subtype = "SQS-DeleteMessage", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { QueueUrl = "https://sqs.ca-central-1.amazonaws.com/123456789012/orders", ReceiptHandle = "$request.querystring.handle" } } }
+      purge   = { service = { subtype = "SQS-PurgeQueue", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { QueueUrl = "https://sqs.ca-central-1.amazonaws.com/123456789012/orders", Region = "us-east-1" } } }
+      receive = { service = { subtype = "SQS-ReceiveMessage", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { QueueUrl = "https://sqs.ca-central-1.amazonaws.com/123456789012/orders", MaxNumberOfMessages = "10" } } }
+      send    = { service = { subtype = "SQS-SendMessage", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { QueueUrl = "https://sqs.ca-central-1.amazonaws.com/123456789012/orders", MessageBody = "ping" } } }
+      start   = { service = { subtype = "StepFunctions-StartExecution", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { StateMachineArn = "arn:aws:states:ca-central-1:123456789012:stateMachine:orders", Input = "$request.body" } } }
+      sync    = { service = { subtype = "StepFunctions-StartSyncExecution", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { StateMachineArn = "arn:aws:states:ca-central-1:123456789012:stateMachine:orders" } } }
+      stop    = { service = { subtype = "StepFunctions-StopExecution", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { ExecutionArn = "$request.body.execution" } } }
     }
     routes = {
-      "GET /appconfig"       = { integration = "appconfig", authorization = "iam" }
       "POST /events"         = { integration = "events", authorization = "iam" }
       "POST /kinesis/{id}"   = { integration = "kinesis", authorization = "iam" }
       "DELETE /messages"     = { integration = "delete", authorization = "iam" }
@@ -145,10 +143,9 @@ run "runs_each_of_the_ten_actions" {
   }
 
   assert {
-    condition = [for key in ["GET /appconfig", "POST /events", "POST /kinesis/{id}", "DELETE /messages", "POST /purge", "GET /messages", "POST /messages", "POST /executions", "POST /executions/now", "DELETE /executions"] :
+    condition = [for key in ["POST /events", "POST /kinesis/{id}", "DELETE /messages", "POST /purge", "GET /messages", "POST /messages", "POST /executions", "POST /executions/now", "DELETE /executions"] :
       try(jsondecode(aws_api_gateway_rest_api_put.this.body).paths[split(" ", key)[1]][lower(split(" ", key)[0])]["x-amazon-apigateway-integration"].requestParameters["integration.request.header.X-Amz-Target"], "")
       ] == [
-      "",
       "'AWSEvents.PutEvents'",
       "'Kinesis_20131202.PutRecord'",
       "'AmazonSQS.DeleteMessage'",
@@ -172,16 +169,6 @@ run "runs_each_of_the_ten_actions" {
       "arn:aws:apigateway:ca-central-1:states:action/StartSyncExecution",
     ]
     error_message = "Each action must go to its service, in the region of the API or in the one given."
-  }
-
-  assert {
-    condition = jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/appconfig"].get["x-amazon-apigateway-integration"].httpMethod == "GET" && jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/appconfig"].get["x-amazon-apigateway-integration"].requestParameters == {
-      "integration.request.path.Application"      = "'shop'"
-      "integration.request.path.Environment"      = "'live'"
-      "integration.request.path.Configuration"    = "'flags'"
-      "integration.request.querystring.client_id" = "context.requestId"
-    }
-    error_message = "AppConfig takes its parameters in the address, and no body."
   }
 
   assert {
@@ -521,21 +508,12 @@ run "rejects_a_claim_as_data" {
   expect_failures = [var.integrations]
 }
 
-run "rejects_a_configuration_parameter_made_of_two_values" {
+# A REST API refuses the integration with AppConfig when it is deployed: "AWS Service of type appconfig not supported".
+run "rejects_appconfig_which_a_rest_api_does_not_call" {
   command = plan
 
   variables {
-    integrations = { queue = { service = { subtype = "AppConfig-GetConfiguration", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { Application = "shop", Environment = "live", Configuration = "flags", ClientId = "id-$${context.requestId}" } } } }
-  }
-
-  expect_failures = [var.integrations]
-}
-
-run "rejects_a_configuration_parameter_with_a_single_quote" {
-  command = plan
-
-  variables {
-    integrations = { queue = { service = { subtype = "AppConfig-GetConfiguration", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { Application = "shop", Environment = "live", Configuration = "flags", ClientId = "shop's" } } } }
+    integrations = { queue = { service = { subtype = "AppConfig-GetConfiguration", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { Application = "shop", Environment = "live", Configuration = "flags", ClientId = "a" } } } }
   }
 
   expect_failures = [var.integrations]
@@ -653,11 +631,9 @@ run "passes_on_a_request_without_a_template_when_every_type_is_binary" {
     binary_media_types = ["*/*"]
     integrations = {
       upload = { service = { action = "s3:path/shop-files", role_arn = "arn:aws:iam::123456789012:role/shop" } }
-      flags  = { service = { subtype = "AppConfig-GetConfiguration", role_arn = "arn:aws:iam::123456789012:role/shop", parameters = { Application = "shop", Environment = "live", Configuration = "flags", ClientId = "a" } } }
     }
     routes = {
       "PUT /files" = { integration = "upload", authorization = "iam" }
-      "GET /flags" = { integration = "flags", authorization = "iam" }
     }
   }
 
@@ -706,20 +682,12 @@ run "takes_each_value_where_it_fits" {
           parameters = { StreamName = "orders", PartitionKey = "a", Data = "one record" }
         }
       }
-      flags = {
-        service = {
-          subtype    = "AppConfig-GetConfiguration"
-          role_arn   = "arn:aws:iam::123456789012:role/shop"
-          parameters = { Application = "shop", Environment = "live", Configuration = "flags", ClientId = "a", ClientConfigurationVersion = null }
-        }
-      }
     }
     routes = {
       "POST /orders/{id}" = { integration = "queue", authorization = "iam" }
       "GET /messages"     = { integration = "attributes", authorization = "iam" }
       "POST /stream"      = { integration = "stream", authorization = "iam" }
       "POST /price"       = { integration = "price", authorization = "iam" }
-      "GET /flags"        = { integration = "flags", authorization = "iam" }
     }
   }
 
@@ -731,16 +699,6 @@ run "takes_each_value_where_it_fits" {
   assert {
     condition     = strcontains(jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/messages"].get["x-amazon-apigateway-integration"].uri, "arn:aws:apigateway:ca-central-1:sqs:path/")
     error_message = "A Region with no value is the one of the API."
-  }
-
-  assert {
-    condition = jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/flags"].get["x-amazon-apigateway-integration"].requestParameters == {
-      "integration.request.path.Application"      = "'shop'"
-      "integration.request.path.Environment"      = "'live'"
-      "integration.request.path.Configuration"    = "'flags'"
-      "integration.request.querystring.client_id" = "'a'"
-    }
-    error_message = "A parameter of AppConfig with no value must be left out."
   }
 }
 

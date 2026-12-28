@@ -3,7 +3,6 @@ locals {
   # text. document.tf has these tables too, from which it writes the templates: tests/services.tftest.hcl keeps the two
   # equal.
   service_parameters = {
-    "AppConfig-GetConfiguration"       = ["Application", "ClientId", "Configuration", "Environment"]
     "EventBridge-PutEvents"            = ["Detail", "DetailType", "Source"]
     "Kinesis-PutRecord"                = ["Data", "PartitionKey", "StreamName"]
     "SQS-DeleteMessage"                = ["QueueUrl", "ReceiptHandle"]
@@ -15,7 +14,6 @@ locals {
     "StepFunctions-StopExecution"      = ["ExecutionArn"]
   }
   optional_parameters = {
-    "AppConfig-GetConfiguration"       = ["ClientConfigurationVersion"]
     "EventBridge-PutEvents"            = ["EventBusName", "Resources", "Time", "TraceHeader"]
     "Kinesis-PutRecord"                = ["ExplicitHashKey", "SequenceNumberForOrdering"]
     "SQS-ReceiveMessage"               = ["AttributeNames", "MaxNumberOfMessages", "MessageAttributeNames", "ReceiveRequestAttemptId", "VisibilityTimeout", "WaitTimeSeconds"]
@@ -92,13 +90,12 @@ variable "integrations" {
     - `http`: public URL that the routes forward the request to.
       - `url`: URL of the destination, with `https://`. Path parameters of the route fill the ones in braces, so every route of the integration must have each of them: `$default` also answers at `/`, which has none, unless `ANY /` is a route of its own.
     - `service`: action of an AWS service that the routes run directly, with no function in the middle: a `subtype` or an `action`, never both.
-      - `subtype`: one of the ten actions of the `api-gateway` module, with `parameters`. The module writes the request to the service, with every text escaped: `EventBridge-PutEvents`, `SQS-SendMessage`, `SQS-ReceiveMessage`, `SQS-DeleteMessage`, `SQS-PurgeQueue`, `Kinesis-PutRecord`, `StepFunctions-StartExecution`, `StepFunctions-StartSyncExecution`, `StepFunctions-StopExecution` or `AppConfig-GetConfiguration`.
+      - `subtype`: one of the actions of the `api-gateway` module, with `parameters`, except `AppConfig-GetConfiguration`, which a REST API does not call. The module writes the request to the service, with every text escaped: `EventBridge-PutEvents`, `SQS-SendMessage`, `SQS-ReceiveMessage`, `SQS-DeleteMessage`, `SQS-PurgeQueue`, `Kinesis-PutRecord`, `StepFunctions-StartExecution`, `StepFunctions-StartSyncExecution`, `StepFunctions-StopExecution` or `AppConfig-GetConfiguration`.
       - `parameters`: parameters of the `subtype`, by the names AWS gives them. The required ones must be there, and one set to null is left out. A value is a constant, or one of the request or of the authorizer (`$request.body`, `$request.body.<field>`, `$request.header.<name>`, `$request.querystring.<name>`, `$request.path.<name>`, `$context.<name>` or `$stageVariables.<name>`), or a text with `$${...}` in the middle, such as `order-$${request.path.id}`. A name of `$context` has only letters, digits, `_` and `-`, but the one of a claim, such as `$context.authorizer.claims.cognito:username`. Besides:
         - `QueueUrl` and `Region` are constants. `Region` is that of the API by default, and the only parameter taken with `action`.
         - A number, such as `DelaySeconds`, is a constant or one value of the request.
         - A parameter of JSON, such as `MessageAttributes`, is JSON, as `jsonencode()` writes it, with `$${...}` only inside its texts, or the body or one of its fields, such as `$request.body.attributes`, or, on the routes of a `jwt` authorizer, a claim, such as `$context.authorizer.claims.roles`. Any other value of the request would reach the service as text, which it refuses.
         - `Data`, of Kinesis, is one value, not empty, and never a claim of the token.
-        - Each one of `AppConfig-GetConfiguration` is a constant without a single quote, or one value of the request, without braces.
       - `action`: in place of `subtype`, any action of any service, as API Gateway writes it, such as `dynamodb:action/PutItem`.
       - `method`: method of the request to the service, with `action`. Defaults to `POST`.
       - `template`: with `action`, the mapping template (VTL) that writes the request to the service, of up to 300 KB, with up to 1,000 turns in a `#foreach`. Without it, the body of the caller reaches the service as it came. Escape every value that comes from the caller, which would otherwise write the request: in a text of JSON with `$util.escapeJavaScript(<value>).replaceAll("\\'", "'")`, and in a form, such as the one SNS takes, with `$util.urlEncode(<value>)`:
@@ -285,14 +282,21 @@ variable "integrations" {
     error_message = "integrations[*].service.template and integrations[*].service.method are only of action: a subtype writes its own request."
   }
 
+  # The integration is created, and only the deployment of the API refuses it, as "AWS Service of type appconfig not
+  # supported".
+  validation {
+    condition     = alltrue([for integration in var.integrations : integration.service == null ? true : integration.service.subtype != "AppConfig-GetConfiguration"])
+    error_message = "integrations[*].service.subtype must not be \"AppConfig-GetConfiguration\": a REST API does not call AppConfig. Read the configuration in a function, and take it as a lambda integration."
+  }
+
   validation {
     condition = alltrue([
-      for integration in var.integrations : integration.service == null ? true : integration.service.subtype == null ? true : can(local.service_parameters[integration.service.subtype])
+      for integration in var.integrations : integration.service == null ? true : integration.service.subtype == null ? true : integration.service.subtype == "AppConfig-GetConfiguration" ? true : can(local.service_parameters[integration.service.subtype])
     ])
     error_message = "integrations[*].service.subtype must be one of: ${join(", ", keys(local.service_parameters))}."
   }
 
-  # A subtype that is not one of them is left to the validation above.
+  # A subtype that is not one of them is left to the validations above.
   validation {
     condition = alltrue([
       for integration in var.integrations : integration.service == null ? true : alltrue([
@@ -393,16 +397,6 @@ variable "integrations" {
     error_message = "integrations[*].service.parameters.Data must be one value, not empty, a constant or one of the request, such as \"$request.body\", and not a claim of the token, which a jwt authorizer gives between quotes."
   }
 
-  # The parameters of AppConfig go in the address, where nothing is joined.
-  validation {
-    condition = alltrue([
-      for integration in var.integrations : integration.service == null ? true : integration.service.subtype != "AppConfig-GetConfiguration" ? true : alltrue([
-        for value in values(integration.service.parameters) : value == null ? true : !strcontains(value, "$${") && !strcontains(value, "'")
-      ])
-    ])
-    error_message = "integrations[*].service.parameters of AppConfig-GetConfiguration must each be a constant without a single quote, or one value of the request, such as \"$request.header.x-client\", without braces."
-  }
-
   validation {
     condition = alltrue([
       for integration in var.integrations : integration.service == null ? true : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$", integration.service.role_arn))
@@ -410,11 +404,11 @@ variable "integrations" {
     error_message = "integrations[*].service.role_arn must be the ARN of an IAM role, such as \"arn:aws:iam::123456789012:role/api\"."
   }
 
-  # A binary body reaches a template in base64. An action without a template, and AppConfig, have none.
+  # A binary body reaches a template in base64. An action without a template has none.
   validation {
     condition = alltrue([
       for integration in var.integrations : integration.service == null ? true : (
-        integration.service.template == null && (integration.service.subtype == null || integration.service.subtype == "AppConfig-GetConfiguration")
+        integration.service.template == null && integration.service.subtype == null
         ) ? true : !anytrue(flatten([
           for type in integration.service.content_types : [
             for binary in var.binary_media_types : contains([lower(type), "${split("/", lower(type))[0]}/*", "*/*"], lower(binary))

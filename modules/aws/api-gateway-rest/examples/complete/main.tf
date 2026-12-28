@@ -4,7 +4,6 @@ locals {
   other_actions = merge(
     { for action in ["DeleteMessage", "PurgeQueue", "ReceiveMessage"] : "SQS-${action}" => { QueueUrl = aws_sqs_queue.jobs.url } },
     { for subtype, names in {
-      "AppConfig-GetConfiguration"       = ["Application", "ClientId", "Configuration", "Environment"]
       "EventBridge-PutEvents"            = ["Detail", "DetailType", "Source"]
       "Kinesis-PutRecord"                = ["Data", "PartitionKey", "StreamName"]
       "StepFunctions-StartExecution"     = ["StateMachineArn"]

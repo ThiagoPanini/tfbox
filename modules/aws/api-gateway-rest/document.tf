@@ -28,7 +28,6 @@ locals {
   # What each action of a service receives.
   # The parameters have the names of the api-gateway module, and the first ones are required.
   service_actions = {
-    "AppConfig-GetConfiguration"       = { uri = "appconfig:path/applications/{Application}/environments/{Environment}/configurations/{Configuration}", target = "", version = "", required = ["Application", "ClientId", "Configuration", "Environment"], optional = ["ClientConfigurationVersion"] }
     "EventBridge-PutEvents"            = { uri = "events:action/PutEvents", target = "AWSEvents.PutEvents", version = "1.1", required = ["Detail", "DetailType", "Source"], optional = ["EventBusName", "Resources", "Time", "TraceHeader"] }
     "Kinesis-PutRecord"                = { uri = "kinesis:action/PutRecord", target = "Kinesis_20131202.PutRecord", version = "1.1", required = ["Data", "PartitionKey", "StreamName"], optional = ["ExplicitHashKey", "SequenceNumberForOrdering"] }
     "SQS-DeleteMessage"                = { uri = "sqs:path/", target = "AmazonSQS.DeleteMessage", version = "1.0", required = ["QueueUrl", "ReceiptHandle"], optional = [] }
@@ -53,7 +52,7 @@ locals {
       "\\$\\{(?:request|context|stageVariables)\\.[^}]+\\}|[^$]+|\\$",
       can(regex("^\\$(request|context|stageVariables)\\.", value)) ? "$${${trimprefix(value, "$")}}" : value,
     ) if value != null
-  } if integration.service == null ? false : integration.service.subtype == null ? false : integration.service.subtype != "AppConfig-GetConfiguration" }
+  } if integration.service == null ? false : integration.service.subtype != null }
 
   # A claim of a jwt authorizer comes as JSON, with quotes, and every other value as plain text. Taking one for the
   # other would let a caller write fields of the action, so each kind of route has its own template.
@@ -94,21 +93,12 @@ locals {
     fields  = fields
   }) } }
 
-  # AppConfig takes no body: the parameters are in its address.
-  configuration_parameters = { Application = "path.Application", ClientConfigurationVersion = "querystring.client_configuration_version", ClientId = "querystring.client_id", Configuration = "path.Configuration", Environment = "path.Environment" }
-
-  service_mappings = { for key, integration in var.integrations : key => (
-    integration.service.subtype == "AppConfig-GetConfiguration" ? { for name, value in integration.service.parameters : "integration.request.${local.configuration_parameters[name]}" =>
-      startswith(value, "$request.") ? "method.request.${trimprefix(value, "$request.")}" :
-      startswith(value, "$context.") || startswith(value, "$stageVariables.") ? trimprefix(value, "$") :
-      "'${value}'"
-      if value != null && contains(keys(local.configuration_parameters), name) } : {
-      for name, value in {
-        Content-Type = "'application/x-amz-json-${local.service_actions[integration.service.subtype].version}'"
-        X-Amz-Target = "'${local.service_actions[integration.service.subtype].target}'"
-      } : "integration.request.header.${name}" => value
-    }
-  ) if integration.service == null ? false : integration.service.subtype != null }
+  service_headers = { for key, integration in var.integrations : key => {
+    for name, value in {
+      Content-Type = "'application/x-amz-json-${local.service_actions[integration.service.subtype].version}'"
+      X-Amz-Target = "'${local.service_actions[integration.service.subtype].target}'"
+    } : "integration.request.header.${name}" => value
+  } if integration.service == null ? false : integration.service.subtype != null }
 
   service_uris = { for key, integration in var.integrations : key => format("arn:%s:apigateway:%s:%s%s",
     local.partition,
@@ -132,11 +122,11 @@ locals {
     integration.service != null ? jsonencode(merge(
       {
         type                = "aws"
-        httpMethod          = integration.service.subtype == "AppConfig-GetConfiguration" ? "GET" : integration.service.method
+        httpMethod          = integration.service.method
         uri                 = local.service_uris[key]
         credentials         = integration.service.role_arn
-        passthroughBehavior = integration.service.subtype == "AppConfig-GetConfiguration" || (integration.service.subtype == null && integration.service.template == null) ? "when_no_match" : "never"
-        requestParameters   = try(local.service_mappings[key], {})
+        passthroughBehavior = integration.service.subtype == null && integration.service.template == null ? "when_no_match" : "never"
+        requestParameters   = try(local.service_headers[key], {})
         # The answer of a service is text, or an API that takes every type as binary would read it as base64.
         responses = { for status, code in { default = "200", "4\\d{2}" = "400", "5\\d{2}" = "502" } : status => merge(
           { statusCode = code, contentHandling = "CONVERT_TO_TEXT" },
