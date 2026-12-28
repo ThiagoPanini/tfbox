@@ -512,7 +512,7 @@ variable "integrations" {
 
 variable "routes" {
   description = <<-EOT
-    Routes of the API, by `METHOD /path`, such as `GET /orders/{id}`, or `$default`, which takes every request that no other route takes, with any method. Declare them here or in `contract`, and in only one of the two. The methods are ANY, DELETE, GET, HEAD, OPTIONS, PATCH, POST and PUT. A path may have parameters, such as `{id}`, and end with a greedy one, such as `{proxy+}`. A REST API takes one variable at each point of the paths: `/orders/{id}` goes with `/orders/{id}/items`, not with `/orders/{order}/items`. With a `domain` without `path`, `/ping` and `/sping` are refused, because AWS answers them itself.
+    Routes of the API, by `METHOD /path`, such as `GET /orders/{id}`, or `$default`, which takes every request that no other route takes, with any method. `$default` takes neither `throttling` nor `cache`. Declare them here or in `contract`, and in only one of the two. The methods are ANY, DELETE, GET, HEAD, OPTIONS, PATCH, POST and PUT. A path may have parameters, such as `{id}`, and end with a greedy one, such as `{proxy+}`. A REST API takes one variable at each point of the paths: `/orders/{id}` goes with `/orders/{id}/items`, not with `/orders/{order}/items`. With a `domain` without `path`, `/ping` and `/sping` are refused, because AWS answers them itself.
 
     What a caller meets:
 
@@ -528,10 +528,10 @@ variable "routes" {
     - `scopes`: scopes of which the token must have at least one, on a route of a `jwt` or `cognito` authorizer.
     - `api_key_required`: whether the route also asks for the key of a client of `usage_plans`. Defaults to false.
     - `throttling`: limit of the route, instead of the one of `throttling`, with both numbers: `rate_limit`, requests a second, and `burst_limit`, the burst above it.
-    - `cache`: keeps the answers of the route in the cache of `cache`.
-      - `ttl_in_seconds`: how long an answer is kept. Defaults to 300.
-      - `key_parameters`: what else, besides the path, tells one answer from another, such as `["$request.querystring.page"]`.
-      - `shared`: whether the same answer goes to everyone who may call the route. When false, a route that is not public also keeps the answers by who asks. Defaults to false.
+    - `cache`: keeps the answers of the route in the cache of `cache`. Only on a `GET` route, because the cache does not look at the body, and not with `response_streaming`.
+      - `ttl_in_seconds`: how long an answer is kept, from 1 to 3600. Defaults to 300.
+      - `key_parameters`: what else, besides the path, tells one answer from another, each one `$request.header.<name>`, `$request.querystring.<name>` or `$request.path.<name>`, such as `["$request.querystring.page"]`, or `[]` for nothing else. A request that differs only in what is not named here gets the kept answer.
+      - `shared`: whether the same answer goes to everyone who may call the route. When false, a route that is not public also keeps the answers by who asks: by the token of a `jwt` or `cognito` authorizer, or by the values of the request in `identity_sources` of a `lambda` one. Only true is taken by an `iam` route, and by one whose `lambda` authorizer reads in `identity_sources` anything but `$request.` values, or nothing: the cache keeps answers by those only. Defaults to false.
   EOT
   type = map(object({
     integration      = string
@@ -617,6 +617,45 @@ variable "routes" {
   validation {
     condition     = alltrue([for route in var.routes : route.cache == null ? true : route.authorization != "iam" || route.cache.shared])
     error_message = "routes[*].cache of a route with authorization \"iam\" needs shared = true: the same answer goes to everyone who may call it."
+  }
+
+  validation {
+    condition = alltrue([
+      for route in var.routes : route.cache == null ? true : (
+        route.cache.ttl_in_seconds >= 1 && route.cache.ttl_in_seconds <= 3600 && floor(route.cache.ttl_in_seconds) == route.cache.ttl_in_seconds
+      )
+    ])
+    error_message = "routes[*].cache.ttl_in_seconds must be a whole number from 1 to 3600."
+  }
+
+  # The key of the cache does not see the body.
+  validation {
+    condition     = alltrue([for key, route in var.routes : route.cache == null ? true : key == "$default" || startswith(key, "GET ")])
+    error_message = "routes[*].cache is only of a GET route: the cache does not look at the body, so it would answer another request with the answer to this one."
+  }
+
+  validation {
+    condition = alltrue([
+      for route in var.routes : route.cache == null ? true : !try(var.integrations[route.integration].response_streaming, false)
+    ])
+    error_message = "routes[*].cache is not taken on a route whose integration has response_streaming: the API keeps no answer that goes out in parts."
+  }
+
+  validation {
+    condition = alltrue([
+      for route in var.routes : route.cache == null ? true : try(alltrue([for source in route.cache.key_parameters : can(regex("^\\$request\\.(header|querystring|path)\\.[^\\s'{}$]+$", source))]), false)
+    ])
+    error_message = "routes[*].cache.key_parameters must each be \"$request.header.<name>\", \"$request.querystring.<name>\" or \"$request.path.<name>\": the cache keeps answers by no other value."
+  }
+
+  # Only a value of the request tells one caller from another in the key of the cache.
+  validation {
+    condition = alltrue([
+      for route in var.routes : route.cache == null ? true : route.cache.shared ? true : try(var.authorizers[route.authorization].lambda, null) == null ? true : (
+        length(var.authorizers[route.authorization].lambda.identity_sources) > 0 && alltrue([for source in var.authorizers[route.authorization].lambda.identity_sources : startswith(source, "$request.")])
+      )
+    ])
+    error_message = "routes[*].cache of a route whose lambda authorizer has no source in identity_sources, or one that is no value of the request, such as \"$context.identity.sourceIp\", needs shared = true: the cache keeps answers by the \"$request.\" ones only, and would give the answer of one caller to another."
   }
 
   # A claim goes into the request as it comes, and only a jwt authorizer gives it as JSON.
@@ -1099,7 +1138,9 @@ variable "usage_plans" {
 
 variable "cache" {
   description = <<-EOT
-    Cache of the stage, which keeps the answers of the routes that ask for it, or null for none. AWS charges it by the hour, even without requests.
+    Cache of the stage, which keeps, encrypted, the answers of the routes that ask for it in `routes` or in `contract`, or null for none. AWS charges it by the hour, even without requests: the one of 0.5 GB costs about US$ 15 a month in `us-east-1` and US$ 20 in `sa-east-1`, at the prices of December 2026 (https://aws.amazon.com/api-gateway/pricing/). Turning it on, changing its size or turning it off takes AWS 4 to 10 minutes, which the `apply` waits for.
+
+    An answer of more than 1 MB is not kept. A caller who asks to skip the cache, with `Cache-Control: max-age=0`, needs `execute-api:InvalidateCache`, and without it gets the kept answer, with a `Warning` header.
 
     - `size_in_gb`: size of the cache: 0.5, 1.6, 6.1, 13.5, 28.4, 58.2, 118 or 237. Defaults to 0.5.
   EOT
@@ -1107,6 +1148,28 @@ variable "cache" {
     size_in_gb = optional(number, 0.5)
   })
   default = null
+
+  validation {
+    condition     = var.cache == null ? true : contains([0.5, 1.6, 6.1, 13.5, 28.4, 58.2, 118, 237], var.cache.size_in_gb)
+    error_message = "cache.size_in_gb must be 0.5, 1.6, 6.1, 13.5, 28.4, 58.2, 118 or 237."
+  }
+
+  validation {
+    condition = var.cache != null ? true : alltrue(concat(
+      [for route in var.routes : route.cache == null],
+      var.contract == null ? [] : [for operation in var.contract.operations : operation.cache == null],
+    ))
+    error_message = "routes[*].cache and contract.operations[*].cache need cache, the cache of the stage: set cache = {} for one of 0.5 GB."
+  }
+
+  # AWS charges the cache by the hour, also when no route asks for it.
+  validation {
+    condition = var.cache == null ? true : anytrue(concat(
+      [for route in var.routes : route.cache != null],
+      var.contract == null ? [] : [for operation in var.contract.operations : operation.cache != null],
+    ))
+    error_message = "cache is charged by the hour, and keeps only the answers of the routes that ask for it: set routes[*].cache or contract.operations[*].cache on at least one, or leave cache out."
+  }
 }
 
 variable "web_acl" {
