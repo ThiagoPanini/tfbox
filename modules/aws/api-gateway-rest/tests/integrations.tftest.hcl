@@ -255,6 +255,8 @@ run "answers_a_route_with_a_fixed_text" {
   }
 }
 
+# A function of another account or region is left out of the apply of the examples as a security boundary: the
+# test role reaches only its own.
 run "streams_the_answer_of_a_function_and_leaves_one_of_another_region_to_its_owner" {
   command = plan
 

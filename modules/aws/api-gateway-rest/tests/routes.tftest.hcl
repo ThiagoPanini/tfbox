@@ -193,6 +193,7 @@ run "keeps_the_defaults_on_a_declared_method_next_to_a_limited_any" {
   }
 }
 
+# The cache is left out of the apply of the examples for time: each change of it takes AWS 4 to 10 minutes.
 run "keeps_the_answers_of_a_route_in_the_cache" {
   command = plan
 

@@ -87,6 +87,8 @@ run "answers_at_a_domain_of_its_own" {
   }
 }
 
+# mutual_tls is left out of the apply of the examples as a security boundary: the test role reads no object of a
+# bucket, where the truststore is.
 run "takes_another_policy_and_asks_for_a_certificate" {
   command = plan
 
@@ -116,6 +118,21 @@ run "takes_another_policy_and_asks_for_a_certificate" {
       output.url == "https://shop.example.com"
     )
     error_message = "The domain must take what was asked, and keep the address of AWS open when told."
+  }
+}
+
+# A name with "*" is left out of the apply of the examples: its certificate must be validated, which takes a
+# registered domain.
+run "answers_at_every_name_below_a_domain" {
+  command = plan
+
+  variables {
+    domain = { name = "*.shop.example.com", certificate = { arn = "arn:aws:acm:ca-central-1:123456789012:certificate/1" } }
+  }
+
+  assert {
+    condition     = aws_api_gateway_domain_name.this[0].domain_name == "*.shop.example.com" && output.domain_name == "*.shop.example.com"
+    error_message = "A public domain must take a name with \"*\"."
   }
 }
 

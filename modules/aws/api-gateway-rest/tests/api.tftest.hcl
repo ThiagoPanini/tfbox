@@ -297,6 +297,8 @@ run "passes_on_the_description_tags_and_settings_of_the_api" {
   }
 }
 
+# A KMS key of the caller is left out of the apply of the examples as a security boundary: the test role creates
+# no key.
 run "keeps_the_logs_as_asked" {
   command = plan
 
