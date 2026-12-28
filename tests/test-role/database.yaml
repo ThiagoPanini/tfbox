@@ -20,13 +20,23 @@ Resources:
             Action:
               - rds:CreateDBInstance
               - rds:ModifyDBInstance
+              - rds:CreateDBCluster
+              - rds:ModifyDBCluster
             Resource: !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:og:default:*
+          - Sid: UseDefaultAuroraParameterGroups
+            Effect: Allow
+            Action:
+              - rds:CreateDBInstance
+              - rds:ModifyDBInstance
+            Resource: !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:pg:default.aurora-*
           - Sid: SecretsThatRdsKeeps
             Effect: Allow
             Action:
               - secretsmanager:CreateSecret
               - secretsmanager:TagResource
-            Resource: !Sub arn:${AWS::Partition}:secretsmanager:ca-central-1:${AWS::AccountId}:secret:rds!db-*
+            Resource:
+              - !Sub arn:${AWS::Partition}:secretsmanager:ca-central-1:${AWS::AccountId}:secret:rds!db-*
+              - !Sub arn:${AWS::Partition}:secretsmanager:ca-central-1:${AWS::AccountId}:secret:rds!cluster-*
             Condition:
               Bool:
                 aws:ViaAWSService: "true"

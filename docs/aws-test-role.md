@@ -97,7 +97,7 @@ O que foge disto recebe `AccessDenied`:
 - Nenhum exemplo grava objeto num bucket. A trava de objetos só aparece no modo `GOVERNANCE`, por 1 dia e num bucket sem objetos. O modo `COMPLIANCE`, que ninguém desfaz, é recusado por `check:standard`.
 - Um serviço ECS não tem IP público.
 - Um load balancer é interno.
-- Um banco do RDS não tem endereço público e é `db.t3.micro`, `db.t4g.micro` ou `db.t4g.small`. As tags do exemplo levam a `Name` de teste: sem ela, o papel não cria o security group do banco.
+- Um banco do RDS não tem endereço público e é `db.t3.micro`, `db.t4g.micro` ou `db.t4g.small`. Um nó do Aurora também não tem, e é `db.serverless`, `db.r6g.large` ou `db.r5.large`. A lista de classes do papel é uma só: ele não nega a um banco as classes dos nós, mas os exemplos ficam nas menores, pelo custo. O exemplo de um banco ou de um cluster leva a `Name` de teste nas tags: sem ela, o papel não cria o security group dele.
 - O certificado de um listener é um certificado de servidor do IAM (`aws_iam_server_certificate`). O do domínio de uma API é importado no ACM (`aws_acm_certificate`), porque o API Gateway só aceita certificado de lá.
 - A rede é a VPC padrão da região, lida por data sources. Só os exemplos do `vpc` criam a própria rede.
 - Nenhum exemplo põe serviço ECS, load balancer ou função numa rede nova. O serviço e a função, o IAM recusa.
@@ -170,17 +170,20 @@ O módulo relê a senha que guarda com a permissão dos [segredos de teste](#sec
 
 | Permite | Como fica confinado |
 | --- | --- |
-| Criar, mudar e apagar bancos, snapshots, assinaturas de aviso e grupos de subnets, parâmetros e opções | Pelo nome, `tfbox-test-*` |
-| Criar e mudar um banco no grupo de opções padrão da AWS (`og:default:*`) | Ninguém muda esse grupo. É o que a AWS confere num banco sem opções |
-| Criar, mudar e apagar log groups `/aws/rds/instance/tfbox-test-*` | Pelo nome |
-| Criar e marcar o segredo de uma senha gerida pelo RDS, `rds!db-*` | Só quando o pedido vem de um serviço da AWS (`aws:ViaAWSService`). O nome não diz de que banco é, mas o papel só alcança bancos de teste |
-| Listar bancos, snapshots, grupos e assinaturas | A região inteira, porque a AWS não aceita condição |
+| Criar, mudar e apagar bancos, clusters, snapshots dos dois, assinaturas de aviso e grupos de subnets, opções e parâmetros, inclusive os de parâmetros de cluster | Pelo nome, `tfbox-test-*` |
+| Criar e mudar um banco ou um cluster no grupo de opções padrão da AWS (`og:default:*`) | Ninguém muda esse grupo. É o que a AWS confere em quem não tem opções |
+| Criar e mudar um nó no grupo de parâmetros padrão do Aurora (`pg:default.aurora-*`) | Ninguém muda esse grupo. O nó não tem um próprio |
+| Criar, mudar e apagar log groups `/aws/rds/instance/tfbox-test-*` e `/aws/rds/cluster/tfbox-test-*`, inclusive a proteção deles | Pelo nome |
+| Criar e marcar o segredo de uma senha gerida pelo RDS, `rds!db-*` e `rds!cluster-*` | Só quando o pedido vem de um serviço da AWS (`aws:ViaAWSService`). O nome não diz de que banco ou cluster é, mas o papel só alcança os de teste |
+| Listar bancos, clusters, snapshots, grupos, assinaturas e bancos globais, que o provider consulta em toda leitura de um cluster | A região inteira, porque a AWS não aceita condição |
+| Ler o catálogo da AWS: versões, famílias e classes por zona | Não diz nada da conta. Serve para perguntar o nome certo, em vez de adivinhar |
 
 | Nega | Por quê |
 | --- | --- |
-| Criar ou restaurar um banco com endereço público | `rds:PubliclyAccessible` |
-| Uma classe fora de `db.t3.micro`, `db.t4g.micro` e `db.t4g.small` | Custo. A chave `rds:DatabaseClass` não vem nos pedidos dos grupos, daí o `Null` |
-| Baixar logs, e exportar e compartilhar snapshot | Leem dados ou os levam para fora |
+| Criar ou restaurar um banco, ou um nó, com endereço público | `rds:PubliclyAccessible` |
+| Criar ou restaurar um cluster sem VPC | Ele responderia na internet. `rds:VpcNetworkingEnabled` |
+| Uma classe fora de `db.t3.micro`, `db.t4g.micro`, `db.t4g.small`, `db.serverless`, `db.r6g.large` e `db.r5.large` | Custo. As três últimas são dos nós do Aurora: a sem servidor e as duas fixas do menor tamanho fora da classe `t`, que a Data API recusa, com a `db.r5.large` de reserva. Só um cluster de três nós tem classe própria. A chave `rds:DatabaseClass` não vem nos pedidos dos grupos, daí o `Null` |
+| Baixar logs, exportar e compartilhar snapshot, de banco ou de cluster, e ligar a auditoria em tempo real de um cluster | Leem dados ou os levam para fora |
 | Passar uma role ao RDS | As métricas do sistema operacional e as roles de um banco ficam fora do apply real. Ligar as métricas pediria também um boundary que escrevesse no `RDSOSMetrics`, que a limpeza não apaga |
 
 ## Limpar sobras
@@ -205,7 +208,7 @@ gh workflow run apply.yml --ref <branch>
 
 O IAM não fecha estes pontos. Quem controla o código que roda numa branch `feature/` controla o que o papel faz.
 
-- `ca-central-1` é reservada aos testes: **não crie nada nela**. Listagens não aceitam restrição por prefixo, e a limpeza depende delas, então o papel enxerga o que existir na região, inclusive as variáveis de ambiente das funções Lambda (`lambda:ListFunctions`) e das task definitions (`ecs:DescribeTaskDefinition`), e o nome de todo cluster, serviço, repositório, alarme, load balancer, target group, banco, snapshot e segredo, este com a descrição e as tags. Vê também, com as tags, as APIs, os domínios, as pontes, os certificados, os namespaces e os serviços do Cloud Map, com as instâncias deles.
+- `ca-central-1` é reservada aos testes: **não crie nada nela**. Listagens não aceitam restrição por prefixo, e a limpeza depende delas, então o papel enxerga o que existir na região, inclusive as variáveis de ambiente das funções Lambda (`lambda:ListFunctions`) e das task definitions (`ecs:DescribeTaskDefinition`), e o nome de todo cluster, serviço, repositório, alarme, load balancer, target group, banco, snapshot e segredo, este com a descrição e as tags. Do Aurora, vê o nome de todo cluster, snapshot de cluster e grupo de parâmetros de cluster. Vê também, com as tags, as APIs, os domínios, as pontes, os certificados, os namespaces e os serviços do Cloud Map, com as instâncias deles.
 - **A VPC padrão não pode ganhar NAT, endpoint nem IPv6.** O internet gateway que ela já tem só atende quem tem IP público. Qualquer outra saída deixaria uma tarefa de teste puxar a imagem e rodar. Uma rede de teste pode ter saída, porque nenhum serviço vai para ela. A [limpeza](#limpar-sobras) reprova se a VPC padrão ganhar uma das três.
 - Quem controla a branch pode pedir uma tarefa, no serviço ou no mínimo da escala. Ela ficaria sem rota e falharia ao puxar a imagem.
 - Duas permissões só aceitam `*`. Desregistrar task definition (`ecs:DeregisterTaskDefinition`) alcançaria uma de fora dos testes. O token de login do ECR (`ecr:GetAuthorizationToken`) vale por 12 horas, mais que a sessão da CI, mas só abre o que a política já permite: os repositórios de teste.
@@ -215,7 +218,9 @@ O IAM não fecha estes pontos. Quem controla o código que roda numa branch `fea
 - O S3 pode chamar uma função de teste, e o IAM não exige `source_arn` em `lambda:AddPermission`: um exemplo que o omitisse abriria a função aos avisos de qualquer bucket, inclusive de outra conta.
 - **Um banco de teste que já exista pode virar público:** `rds:PubliclyAccessible` não vale em `ModifyDBInstance`. Os security groups de teste e a falta de dados limitam o estrago. Também não está provado que a negação veja um pedido de criação que não diz se o banco é público: sem grupo de subnets, ou no grupo `default`, o RDS o faria público.
 - **Um banco de teste que já exista pode crescer:** a AWS liga `rds:DatabaseClass` ao banco, e não está provado que numa mudança a chave traga a classe pedida, e não a atual.
-- Num banco, o custo só é confinado pela classe. A política não olha o tamanho nem o desempenho do disco, a segunda zona nem quantos bancos há.
+- **Um cluster de teste que já exista pode sair da VPC:** `rds:VpcNetworkingEnabled` não vale em `ModifyDBCluster`. Só entraria nele quem tem um token do IAM, e não há dados.
+- Num banco, o custo só é confinado pela classe, numa lista que é a mesma para um banco e para um nó do Aurora. A política não olha o tamanho nem o desempenho do disco, a segunda zona nem quantos bancos há.
+- **Um cluster de teste pode pedir até 256 ACU**, cerca de US$ 36 por hora: nenhuma condição do IAM olha a capacidade. A limpeza o apaga no fim da execução.
 - O IAM também não olha o modo de trava que um bucket dá por padrão aos objetos. Só o `check:standard` barra o `COMPLIANCE`. Como o papel não grava objeto, o estrago possível é um serviço da AWS entregar um log num bucket travado.
 - O IAM é global: o papel lista todas as roles da conta, com a política de confiança de cada uma, todas as políticas e todos os certificados de servidor, sem a chave. A listagem do S3 também mostra o nome dos buckets de todas as regiões.
 - Uma regra de teste do EventBridge pode casar com **qualquer evento do barramento padrão da região de teste** e entregá-lo a uma função de teste, que tem saída para a internet. O IAM não distingue regra agendada de regra por padrão de evento. Ao trocar de região, evite `us-east-1`, `us-east-2`, `us-west-2`, `eu-north-1` e `ap-southeast-2`, que recebem eventos globais, de login no console ou cópias do AWS Health.

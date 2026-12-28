@@ -534,7 +534,55 @@ expect passes "" "${create_database[@]}" tfbox-test-7-a "${small[@]}" --manage-m
 expect_account '{"databases": {"tfbox-test-7-a": {}}, "secrets": {"rds!db-1": {}}}'
 
 new_database_case "secret with a name of RDS, made by the role itself"
-expect fails "$denied CreateSecret" ci/session aws secretsmanager create-secret --name 'rds!db-1'
+for secret in 'rds!db-1' 'rds!cluster-1'; do
+  expect fails "$denied CreateSecret" ci/session aws secretsmanager create-secret --name "$secret"
+done
+expect_account "$no_database"
+
+# AWS checks an Aurora cluster against its groups and against the group of options of its
+# engine, and RDS keeps its password under another name.
+create_cluster=(ci/session aws rds create-db-cluster --engine aurora-postgresql --db-subnet-group-name tfbox-test-7-a
+  --db-cluster-parameter-group-name tfbox-test-7-a --db-cluster-identifier)
+cluster_of_the_tests='{"database_clusters": {"tfbox-test-7-a": {}}}'
+
+new_database_case "cluster of the tests, with a password that RDS keeps"
+expect passes "" "${create_cluster[@]}" tfbox-test-7-a --manage-master-user-password
+expect_account '{"database_clusters": {"tfbox-test-7-a": {}}, "secrets": {"rds!cluster-1": {}}}'
+
+new_database_case "cluster without the name of the tests"
+expect fails "$denied CreateDBCluster" "${create_cluster[@]}" production
+expect_account "$no_database"
+
+# Without a VPC, a cluster answers on the internet.
+new_database_case "cluster without a VPC"
+expect fails "$denied CreateDBCluster" "${create_cluster[@]}" tfbox-test-7-a --no-enable-vpc-networking
+expect_account "$no_database"
+expect passes "" "${create_cluster[@]}" tfbox-test-7-a --enable-vpc-networking
+expect_account "$cluster_of_the_tests"
+
+# Only a cluster of three instances has a class of its own, and it costs much.
+new_database_case "cluster with a class of its own"
+expect fails "$denied CreateDBCluster" "${create_cluster[@]}" tfbox-test-7-a --db-cluster-instance-class db.m6gd.large
+expect_account "$no_database"
+
+# An instance of a cluster goes to a group of parameters of AWS, which checks it against
+# the cluster too.
+create_instance=(ci/session aws rds create-db-instance --engine aurora-mysql --db-subnet-group-name tfbox-test-7-a
+  --db-instance-identifier tfbox-test-7-a-1 --db-cluster-identifier)
+serverless=(--db-instance-class db.serverless --no-publicly-accessible)
+
+new_database_case "private instance of a cluster of the tests"
+for class in db.serverless db.r5.large db.r6g.large; do
+  expect passes "" "${create_instance[@]}" tfbox-test-7-a --db-instance-class "$class" --no-publicly-accessible
+done
+expect_account '{"databases": {"tfbox-test-7-a-1": {}}}'
+
+new_database_case "instance of a cluster that is public, large, or in a cluster of someone else"
+expect fails "$denied CreateDBInstance" "${create_instance[@]}" tfbox-test-7-a --db-instance-class db.serverless \
+  --publicly-accessible
+expect fails "$denied CreateDBInstance" "${create_instance[@]}" tfbox-test-7-a --db-instance-class db.r6g.16xlarge \
+  --no-publicly-accessible
+expect fails "$denied CreateDBInstance" "${create_instance[@]}" production "${serverless[@]}"
 expect_account "$no_database"
 
 exit "$status"

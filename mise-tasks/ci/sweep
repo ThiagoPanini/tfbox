@@ -45,12 +45,15 @@ gateway that it holds, a subnet before its route table, and the VPC last. An int
 gateway is detached first. The group named default and the main route table of a VPC go
 away with it, and AWS refuses to delete them: they are left alone.
 
-Of RDS, the subscription to the events of a database goes before it, and after it go its
-manual snapshots and its groups of subnets, of parameters and of options, then the
-secrets, all before the security groups and the log groups, which the database would
-create again. A database goes with no final snapshot and no automated backups, after its
-deletion protection is turned off. The secret of a password that RDS manages goes away
-with its database, and is not looked for.
+Of RDS, the subscriptions to the events go first, then the clusters, and then the
+databases. After them go the manual snapshots and the groups of subnets, of parameters
+and of options, and then the secrets, all before the security groups and the log groups,
+which a cluster or a database would create again. A cluster goes with its nodes, which
+are not deleted as databases; its listing has the clusters of DocumentDB and of Neptune
+too, and only the name tells them apart. A cluster and a database go with no final
+snapshot and no automated backups, after their deletion protection is turned off. The
+secret of a password that RDS manages goes away with its cluster or database, and is not
+looked for.
 
 For a queue, a load balancer, a target group, a server certificate, a bucket, a secret,
 the records of a zone, a distribution, a VPC origin and a key value store, it is enough
@@ -58,8 +61,8 @@ that AWS accepts the deletion, which cannot be undone. The listings may be behin
 go on listing a queue for a minute, and Secrets Manager a secret for 5. It may also take
 that long to list a new secret, which is then left for the next run. The role only reads
 the last three by their tag, which goes with them: once one is deleted, reading it is
-denied, and not "not found". It is not enough for a database, which only goes away
-minutes later.
+denied, and not "not found". It is not enough for a cluster or a database, which only go
+away minutes later.
 
 A scaling policy or target, a load balancer, a server certificate, a bucket, a secret or
 a zone that AWS no longer finds counts as deleted, even if it is still listed. So does what
@@ -82,11 +85,12 @@ and every change and deletion in CloudFront takes the ETag of the last read. Unt
 then AWS refuses to delete it, and what it uses, as in use: all of these are tried
 again.
 
-A database takes up to 10 minutes to be created, and up to 7 to be deleted. AWS
-refuses to delete one, or to turn off its protection, while it is being created or
-deleted, to delete a snapshot that is being created, and, until the database is gone, to
-delete its groups and, because of its network interface, its security group. All of these
-are tried again.
+A database takes up to 10 minutes to be created, and up to 7 to be deleted, and a node of
+a cluster longer: one without servers takes about 12 minutes to be deleted. AWS refuses
+to delete a cluster or a database, or to turn off its protection, while it is being
+created or deleted, to delete a snapshot that is being created, and, until the cluster or
+the database is gone, to delete its groups and, because of its network interfaces, its
+security group. All of these are tried again.
 
 A NAT gateway takes about a minute to go, and until then it holds its address, its
 subnet and the internet gateway of its VPC: those deletions are tried again. EC2 answers
@@ -116,6 +120,7 @@ long each one took. The certificate of a Network Load Balancer takes the longest
 The deletion protection of a table is also turned off first. That is an update of the
 table, and AWS refuses to update one that is still being created and to delete one that
 is still being updated: both are tried again, as any other deletion that AWS refuses.
+So is the deletion protection of a log group, which its listing tells.
 
 A security group loses its rules before it is deleted: the ones of a load balancer and
 of a service refer to each other, and AWS refuses to delete a group that a rule of
@@ -453,14 +458,31 @@ def delete_of_rds(operation, option):
 
 
 # The ones whose deletion protection was on in the last listing.
-protected_databases = set()
+protected_database_clusters, protected_databases = set(), set()
+
+
+def database_clusters():
+    found = aws("rds", "describe-db-clusters").get("DBClusters", [])
+    protected_database_clusters.clear()
+    protected_database_clusters.update(one["DBClusterIdentifier"] for one in found if one["DeletionProtection"])
+    return of_tests(one["DBClusterIdentifier"] for one in found)
+
+
+def delete_database_cluster(name):
+    """With its nodes, and with no final snapshot and no automated backups, or they would be left behind."""
+    if name in protected_database_clusters:
+        aws("rds", "modify-db-cluster", db_cluster_identifier=name, no_deletion_protection=[], apply_immediately=[])
+    options = {"db_cluster_identifier": name, "skip_final_snapshot": [], "delete_automated_backups": []}
+    aws("rds", "delete-db-cluster", delete_db_instances=[], **options)
 
 
 def databases():
+    """Not the nodes of the clusters, which the listing has too."""
     found = aws("rds", "describe-db-instances").get("DBInstances", [])
+    alone = [database for database in found if "DBClusterIdentifier" not in database]
     protected_databases.clear()
-    protected_databases.update(database["DBInstanceIdentifier"] for database in found if database["DeletionProtection"])
-    return of_tests(database["DBInstanceIdentifier"] for database in found)
+    protected_databases.update(database["DBInstanceIdentifier"] for database in alone if database["DeletionProtection"])
+    return of_tests(database["DBInstanceIdentifier"] for database in alone)
 
 
 def delete_database(name):
@@ -762,15 +784,30 @@ def ways_out_of_the_default_vpc():
     return [what for what, items in found.items() if items]
 
 
+# The ones whose deletion protection was on in the last listing.
+protected_log_groups = set()
+
+
 def log_groups():
     services = (
-        "/aws/lambda/", "/aws/apigateway/", "/aws/ecs/containerinsights/", "/ecs/", "/aws/vpc/", "/aws/rds/instance/"
+        "/aws/lambda/", "/aws/apigateway/", "/aws/ecs/containerinsights/", "/ecs/", "/aws/vpc/", "/aws/rds/instance/",
+        "/aws/rds/cluster/",
     )
-    return [
-        group["logGroupName"]
+    found = [
+        group
         for prefix in (PREFIX, *(f"{service}{PREFIX}" for service in services))
         for group in aws("logs", "describe-log-groups", log_group_name_prefix=prefix).get("logGroups", [])
     ]
+    protected_log_groups.clear()
+    protected_log_groups.update(group["logGroupName"] for group in found if group.get("deletionProtectionEnabled"))
+    return [group["logGroupName"] for group in found]
+
+
+def delete_log_group(name):
+    # AWS refuses to delete one that is protected.
+    if name in protected_log_groups:
+        aws("logs", "put-log-group-deletion-protection", log_group_identifier=name, no_deletion_protection_enabled=[])
+    aws("logs", "delete-log-group", log_group_name=name)
 
 
 def topics():
@@ -837,17 +874,29 @@ KINDS = {
     "API": (apis, lambda identifier: aws("apigatewayv2", "delete-api", api_id=id_of(identifier))),
     # Its network interfaces use security groups.
     "VPC link": (vpc_links, lambda identifier: aws("apigatewayv2", "delete-vpc-link", vpc_link_id=id_of(identifier))),
-    # Of RDS. A database holds its groups and its security group until it is gone, which takes
-    # minutes, and writes to its log groups.
+    # Of RDS. A cluster and a database hold their groups and their security group until they
+    # are gone, which takes minutes, and write to their log groups.
     "event subscription": (
         partial(of_rds, "describe-event-subscriptions", "EventSubscriptionsList", "CustSubscriptionId"),
         delete_of_rds("delete-event-subscription", "subscription_name"),
     ),
+    # With its nodes.
+    "database cluster": (database_clusters, delete_database_cluster),
     "database": (databases, delete_database),
-    # The automated ones go with their database.
+    # The automated ones go with their cluster or database.
     "database snapshot": (
         partial(of_rds, "describe-db-snapshots", "DBSnapshots", "DBSnapshotIdentifier", snapshot_type="manual"),
         delete_of_rds("delete-db-snapshot", "db_snapshot_identifier"),
+    ),
+    "database cluster snapshot": (
+        partial(
+            of_rds,
+            "describe-db-cluster-snapshots",
+            "DBClusterSnapshots",
+            "DBClusterSnapshotIdentifier",
+            snapshot_type="manual",
+        ),
+        delete_of_rds("delete-db-cluster-snapshot", "db_cluster_snapshot_identifier"),
     ),
     "database subnet group": (
         partial(of_rds, "describe-db-subnet-groups", "DBSubnetGroups", "DBSubnetGroupName"),
@@ -856,6 +905,15 @@ KINDS = {
     "database parameter group": (
         partial(of_rds, "describe-db-parameter-groups", "DBParameterGroups", "DBParameterGroupName"),
         delete_of_rds("delete-db-parameter-group", "db_parameter_group_name"),
+    ),
+    "database cluster parameter group": (
+        partial(
+            of_rds,
+            "describe-db-cluster-parameter-groups",
+            "DBClusterParameterGroups",
+            "DBClusterParameterGroupName",
+        ),
+        delete_of_rds("delete-db-cluster-parameter-group", "db_cluster_parameter_group_name"),
     ),
     # A snapshot holds it too.
     "database option group": (
@@ -997,7 +1055,7 @@ KINDS = {
     ),
     "VPC": (partial(network_parts, "describe-vpcs", "Vpcs", "VpcId"), delete_by_id("delete-vpc", "vpc_id")),
     "cluster": (clusters, lambda arn: aws("ecs", "delete-cluster", cluster=arn)),
-    "log group": (log_groups, lambda name: aws("logs", "delete-log-group", log_group_name=name)),
+    "log group": (log_groups, delete_log_group),
     "topic": (topics, delete_topic),
     "queue": (queues, lambda url: aws("sqs", "delete-queue", queue_url=url)),
     "table": (tables, delete_table),
@@ -1056,6 +1114,9 @@ NOT_FOUND = {
     "origin access control": "NoSuchOriginAccessControl",
     "response headers policy": "NoSuchResponseHeadersPolicy",
     "event subscription": "SubscriptionNotFound",
+    "database cluster": "DBClusterNotFoundFault",
+    "database cluster snapshot": "DBClusterSnapshotNotFoundFault",
+    "database cluster parameter group": "DBParameterGroupNotFound",
     "database": "DBInstanceNotFound",
     "database snapshot": "DBSnapshotNotFound",
     "database subnet group": "DBSubnetGroupNotFoundFault",
@@ -1152,7 +1213,8 @@ still_listed = {
         "load balancer", "target group", "server certificate", "bucket"
     ),
     "databases and what goes with them that are gone and AWS still lists": listed(
-        "event subscription", "database", "database snapshot", "database subnet group", "database parameter group",
+        "event subscription", "database cluster", "database", "database snapshot", "database cluster snapshot",
+        "database subnet group", "database parameter group", "database cluster parameter group",
         "database option group",
     ),
     "secrets that are gone and AWS still lists": listed("secret"),

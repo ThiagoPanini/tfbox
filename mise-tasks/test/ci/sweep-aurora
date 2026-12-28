@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+#MISE description="Prove how ci:sweep deletes clusters of Aurora and what goes with them"
+#MISE hide=true
+#MISE quiet=true
+set -euo pipefail
+
+. tests/ci/lib.sh
+use_fakes
+
+new_case "cluster with all that goes with it"
+cat >"$FAKE_AWS" <<'JSON'
+{
+  "event_subscriptions": {"tfbox-test-7-a": {}, "tfbox-test-7-a-instances": {}},
+  "database_clusters": {"tfbox-test-7-a": {"uses": ["tfbox-test-7-a-subnets", "tfbox-test-7-a-pg", "sg-1"]}},
+  "databases": {
+    "tfbox-test-7-a-1": {"cluster": "tfbox-test-7-a"},
+    "tfbox-test-7-a-2": {"cluster": "tfbox-test-7-a"},
+    "tfbox-test-7-b": {}
+  },
+  "database_cluster_snapshots": {"tfbox-test-7-a-final": {}},
+  "database_subnet_groups": {"tfbox-test-7-a-subnets": {}},
+  "database_cluster_parameter_groups": {"tfbox-test-7-a-pg": {}},
+  "secrets": {"tfbox-test-7-a-credentials": {}},
+  "security_groups": {"sg-1": {"Name": "tfbox-test-7-a"}},
+  "log_groups": ["/aws/rds/cluster/tfbox-test-7-a/deletion-protection", "/aws/rds/cluster/tfbox-test-7-a/postgresql"]
+}
+JSON
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{}'
+# The order of the spec, and the log groups after the cluster, which would create them again.
+order=("event subscription" "database cluster" "database" "database cluster snapshot" "database subnet group"
+  "database cluster parameter group" "secret" "security group")
+for ((i = 1; i < ${#order[@]}; i++)); do
+  expect_absent "deleting ${order[i]} tfbox*deleting ${order[i - 1]} tfbox"
+done
+expect_absent "deleting log group*deleting database cluster tfbox"
+# The nodes go with their cluster.
+expect_absent "deleting database tfbox-test-7-a"
+
+# AWS refuses to delete one that is protected, and the fake one with nodes, unless they go with
+# it, or with a final snapshot or with automated backups.
+new_case "cluster with the deletion protection on"
+echo '{"database_clusters": {"tfbox-test-7-a": {}}, "databases": {"tfbox-test-7-a-1": {"cluster": "tfbox-test-7-a"}}, "protected": ["tfbox-test-7-a"]}' >"$FAKE_AWS"
+expect passes "deleting database cluster tfbox-test-7-a" "${sweep[@]}"
+expect_account '{}'
+
+new_case "log group with the deletion protection on"
+lock=/aws/rds/cluster/tfbox-test-7-a/deletion-protection
+echo "{\"log_groups\": [\"$lock\"], \"protected\": [\"$lock\"]}" >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{}'
+
+# A cluster takes minutes to be created and to be deleted, and AWS takes no change of it
+# meanwhile. The run goes on until it is gone.
+new_case "cluster that is still being created"
+creating='{"database_clusters": {"tfbox-test-7-a": {"status": "creating"}}, "protected": ["tfbox-test-7-a"]}'
+echo "$creating" >"$FAKE_AWS"
+refused="An error occurred (InvalidDBClusterStateFault) when calling the ModifyDBCluster operation"
+expect fails "cannot delete database cluster tfbox-test-7-a: $refused" "${sweep_once[@]}"
+echo "$creating" >"$FAKE_AWS"
+expect passes "AWS only let go of database cluster tfbox-test-7-a after " "${sweep[@]}"
+expect_account '{}'
+
+new_case "cluster that is already being deleted"
+echo '{"database_clusters": {"tfbox-test-7-a": {"status": "deleting"}}, "databases": {"tfbox-test-7-a-1": {"cluster": "tfbox-test-7-a"}}}' >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{}'
+
+# That AWS accepts the deletion of a cluster is not enough: it may be gone only minutes later,
+# and it is charged and holds its groups until then.
+new_case "cluster that is still being deleted when the time is up"
+echo '{"database_clusters": {"tfbox-test-7-a": {}}}' >"$FAKE_AWS"
+expect fails "cannot delete database cluster tfbox-test-7-a: AWS still lists it" "${sweep_once[@]}"
+
+new_case "groups that a cluster holds"
+held='{
+  "database_clusters": {"tfbox-test-7-a": {"uses": ["tfbox-test-7-a-subnets", "tfbox-test-7-a-pg", "sg-1"]}},
+  "database_subnet_groups": {"tfbox-test-7-a-subnets": {}},
+  "database_cluster_parameter_groups": {"tfbox-test-7-a-pg": {}},
+  "security_groups": {"sg-1": {"Name": "tfbox-test-7-a"}}
+}'
+echo "$held" >"$FAKE_AWS"
+error="An error occurred"
+expect fails "\
+cannot delete database subnet group tfbox-test-7-a-subnets: $error (InvalidDBSubnetGroupStateFault) when calling the DeleteDBSubnetGroup operation: tfbox-test-7-a-subnets is in use
+cannot delete database cluster parameter group tfbox-test-7-a-pg: $error (InvalidDBParameterGroupState) when calling the DeleteDBClusterParameterGroup operation: tfbox-test-7-a-pg is in use
+cannot delete security group tfbox-test-7-a/sg-1: $error (DependencyViolation) when calling the DeleteSecurityGroup operation: resource sg-1 has a dependent object" "${sweep_once[@]}"
+echo "$held" >"$FAKE_AWS"
+expect passes "AWS only let go of security group tfbox-test-7-a/sg-1 after " "${sweep[@]}"
+expect_account '{}'
+
+new_case "cluster snapshot that is still being created"
+echo '{"database_cluster_snapshots": {"tfbox-test-7-a-final": {}}, "busy": ["tfbox-test-7-a-final"]}' >"$FAKE_AWS"
+expect passes "AWS only let go of database cluster snapshot tfbox-test-7-a-final after " "${sweep[@]}"
+expect_account '{}'
+
+new_case "one of each that AWS no longer finds and still lists"
+cat >"$FAKE_AWS" <<'JSON'
+{
+  "vanished_database_clusters": {"tfbox-test-7-a": {}, "tfbox-test-7-b": {}},
+  "protected": ["tfbox-test-7-b"],
+  "vanished_database_cluster_snapshots": {"tfbox-test-7-a": {}},
+  "vanished_database_cluster_parameter_groups": {"tfbox-test-7-a": {}}
+}
+JSON
+expect passes "nothing left with the prefix tfbox-test-, except databases and what goes with them that are gone and AWS still lists: 4" "${sweep_once[@]}"
+
+# The listing of the clusters has the ones of DocumentDB and of Neptune too, and only the name
+# tells them apart. The fake fails on anything that names one of these, and the log is public.
+new_case "one of each that is not from the tests"
+others='{"database_cluster_parameter_groups": {"default.aurora-postgresql17": {}, "shop": {}}, "database_cluster_snapshots": {"shop-tfbox-test-7-a": {}}, "database_clusters": {"shop": {}, "shop-docdb": {}, "shop-neptune": {}}, "databases": {"shop-1": {"cluster": "shop"}}, "log_groups": ["/aws/rds/cluster/shop/deletion-protection"], "off_limits": ["shop", "shop-1", "shop-docdb", "shop-neptune", "shop-tfbox-test-7-a", "default.aurora-postgresql17", "/aws/rds/cluster/shop/deletion-protection", "rds!cluster-1"], "protected": ["shop", "/aws/rds/cluster/shop/deletion-protection"], "secrets": {"rds!cluster-1": {}}}'
+echo "$others" >"$FAKE_AWS"
+expect passes "nothing left with the prefix tfbox-test-" "${sweep[@]}"
+for name in shop default.aurora 'rds!cluster'; do
+  expect_absent "$name"
+done
+expect_account "$others"
+
+# What the sweep asks, the role only takes of what is from the tests.
+new_case "deletion of what is not from the tests"
+echo "$others" >"$FAKE_AWS"
+denied="An error occurred (AccessDenied) when calling the"
+delete_of_others=(
+  "rds modify-db-cluster --db-cluster-identifier shop --no-deletion-protection"
+  "rds delete-db-cluster --db-cluster-identifier shop --delete-db-instances --skip-final-snapshot --delete-automated-backups"
+  "rds delete-db-cluster-snapshot --db-cluster-snapshot-identifier shop-tfbox-test-7-a"
+  "rds delete-db-cluster-parameter-group --db-cluster-parameter-group-name shop"
+  "logs put-log-group-deletion-protection --log-group-identifier /aws/rds/cluster/shop/deletion-protection --no-deletion-protection-enabled"
+  "logs delete-log-group --log-group-name /aws/rds/cluster/shop/deletion-protection"
+)
+for command in "${delete_of_others[@]}"; do
+  read -r -a arguments <<<"$command"
+  expect fails "$denied" ci/session aws "${arguments[@]}"
+done
+expect_account "$others"
+
+# AWS asks for the deletion of each node too.
+new_case "deletion of a cluster with a node that is not from the tests"
+mixed='{"database_clusters": {"tfbox-test-7-a": {}}, "databases": {"shop-1": {"cluster": "tfbox-test-7-a"}}}'
+echo "$mixed" >"$FAKE_AWS"
+expect fails "$denied DeleteDBCluster operation: not authorized to perform: rds:DeleteDBInstance" ci/session aws rds \
+  delete-db-cluster --db-cluster-identifier tfbox-test-7-a --delete-db-instances --skip-final-snapshot \
+  --delete-automated-backups
+expect_account "$mixed"
+
+exit "$status"

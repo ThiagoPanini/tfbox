@@ -69,8 +69,8 @@ jobs:
     needs: pending
     if: ${{ !cancelled() && needs.pending.result == 'success' && needs.pending.outputs.pending != '[]' }}
     runs-on: ubuntu-26.04
-    # AWS takes up to 15 minutes to create a VPC origin of CloudFront, and 10 a database of RDS.
-    timeout-minutes: ${{ matrix.module == 'aws/cloudfront-distribution' && 30 || matrix.module == 'aws/rds-instance' && 20 || 10 }}
+    # AWS takes up to 15 minutes to create a VPC origin of CloudFront, 10 a database of RDS and 20 an instance of Aurora.
+    timeout-minutes: ${{ (matrix.module == 'aws/cloudfront-distribution' || matrix.module == 'aws/rds-aurora') && 30 || matrix.module == 'aws/rds-instance' && 20 || 10 }}
     permissions:
       contents: read
       id-token: write

@@ -12,7 +12,7 @@ resource, the permissions boundary, which every role of the account has, the nam
 of the records that a change writes, the VPC of a new zone, the origin of the key of
 a certificate of ACM, the VPC of a resource of EC2, the subnets and the public IP of
 a service, the VPC of a function, the class and the public address of a database,
-and whether a request is one that an AWS service makes for the role, as Cloud Map
+whether a cluster is in a VPC, and whether a request is one that an AWS service makes for the role, as Cloud Map
 does with the zone of a namespace and RDS with the secret of a password that it
 manages. One that it does not know never opens anything: an Allow with it is left
 out, and a Deny with it applies.
@@ -63,12 +63,16 @@ SOA that every zone has, a query logging config with its zone, and:
   delivery_destinations: by name;
 - log_groups_us_east_1: the log groups of that region, and not of the test one;
 - databases: the ones of RDS, each by its name, with what it uses, its groups and its
-  security groups, and its status, "creating" or "deleting", if it is not available. AWS
-  changes nothing in one with a status, which is listed once with it: the next listing
-  finds it available, or gone after a deletion. Until it is gone it holds what it uses;
+  security groups, its cluster if it is a node of one, and its status, "creating" or
+  "deleting", if it is not available. AWS changes nothing in one with a status, which is
+  listed once with it: the next listing finds it available, or gone after a deletion.
+  Until it is gone it holds what it uses;
+- database_clusters: the ones of Aurora, each by its name, with what it uses and its
+  status, as a database. Its nodes go with it;
 - database_snapshots, the manual ones, with the group of options that each one uses, and
-  database_subnet_groups, database_parameter_groups, database_option_groups and
-  event_subscriptions: each by its name;
+  database_cluster_snapshots, database_subnet_groups, database_parameter_groups,
+  database_cluster_parameter_groups, database_option_groups and event_subscriptions: each
+  by its name;
 - off_limits: what no operation may name, because not even reading it is right;
 - security_group_rules: the group of each rule, its direction and the group or the range
   that it refers to. A group cannot be deleted while a rule of another refers to it;
@@ -79,10 +83,10 @@ SOA that every zone has, a query logging config with its zone, and:
   go away. What such a load balancer uses becomes busy. A certificate of ACM goes on
   telling its tags, and the tagging API those of a distribution, which the other
   operations no longer find;
-- protected: load balancers, tables and databases with the deletion protection on,
-  records, as "<name> <type>", that Route 53 does not let go of, and flow logs and
-  endpoints that EC2 refuses to delete. A slow NAT gateway is listed once as "deleting",
-  and holds until then what it uses;
+- protected: load balancers, tables, databases, clusters and log groups with the
+  deletion protection on, records, as "<name> <type>", that Route 53 does not let go of,
+  and flow logs and endpoints that EC2 refuses to delete. A slow NAT gateway is listed
+  once as "deleting", and holds until then what it uses;
 - slow_to_update: tables that any update makes busy, even one that changes nothing;
 - fading_<kind>: the slow ones already deleted. The clusters are listed as inactive.
   The services are not listed, and make AWS refuse the first deletion of their
@@ -123,7 +127,8 @@ TARGETS = {
     "rule": "rule/", "name": "rule/", "function-name": "function:", "layer-name": "layer:", "service": "service/",
     "cluster": "cluster/", "clusters": "cluster/", "task-definition": "task-definition/",
     "task-definitions": "task-definition/", "repository-name": "repository/",
-    "log-group-name": "log-group:", "subscription-arn": "", "topic-arn": "", "queue-url": "",
+    "log-group-name": "log-group:", "log-group-identifier": "log-group:", "subscription-arn": "", "topic-arn": "",
+    "queue-url": "",
     "table-name": "table/", "role-name": "role/", "policy-arn": "policy/", "group-id": "security-group/",
     "resources": "security-group/", "resource-id": "scalable-target/", "resource-arn": "", "alarm-names": "alarm:",
     "load-balancer-arn": "", "target-group-arn": "", "server-certificate-name": "server-certificate/",
@@ -138,9 +143,12 @@ TARGETS = {
     "domain-name": "", "api-id": "", "vpc-link-id": "", "certificate-arn": "",
     # Of CloudFront, whose ARNs are built apart too.
     "resource": "",
-    # Of RDS and of Secrets Manager. The database comes first: its creation names its groups too.
-    "db-instance-identifier": "db:", "db-subnet-group-name": "subgrp:", "db-parameter-group-name": "pg:",
+    # Of RDS and of Secrets Manager. The database and the cluster come first: the creation of
+    # one names its groups too, and that of an instance, its cluster.
+    "db-instance-identifier": "db:", "db-cluster-identifier": "cluster:",
+    "db-subnet-group-name": "subgrp:", "db-parameter-group-name": "pg:",
     "option-group-name": "og:", "db-snapshot-identifier": "snapshot:", "subscription-name": "es:",
+    "db-cluster-snapshot-identifier": "cluster-snapshot:", "db-cluster-parameter-group-name": "cluster-pg:",
     "secret-id": "secret:",
 }
 # The services and the operations that IAM knows by another name.
@@ -185,6 +193,8 @@ NOT_FOUND = {
     "databases": "DBInstanceNotFound", "database_snapshots": "DBSnapshotNotFound",
     "database_subnet_groups": "DBSubnetGroupNotFoundFault", "database_parameter_groups": "DBParameterGroupNotFound",
     "database_option_groups": "OptionGroupNotFoundFault", "event_subscriptions": "SubscriptionNotFound",
+    "database_clusters": "DBClusterNotFoundFault", "database_cluster_snapshots": "DBClusterSnapshotNotFoundFault",
+    "database_cluster_parameter_groups": "DBParameterGroupNotFound",
 }
 # How CloudFront and CloudWatch Logs refuse to delete what something else uses. The
 # others answer DeleteConflict.
@@ -195,6 +205,7 @@ IN_USE = {
     "delivery_destinations": "ConflictException", "database_subnet_groups": "InvalidDBSubnetGroupStateFault",
     "database_parameter_groups": "InvalidDBParameterGroupState",
     "database_option_groups": "InvalidOptionGroupStateFault",
+    "database_cluster_parameter_groups": "InvalidDBParameterGroupState",
 }
 BUSY = {
     "domain_names": "TooManyRequestsException", "vpc_links": "TooManyRequestsException",
@@ -204,7 +215,8 @@ BUSY = {
     # A change that has not reached every edge yet.
     "distributions": "DistributionNotDisabled",
     # One that is still being created.
-    "database_snapshots": "InvalidDBSnapshotState", **IN_USE,
+    "database_snapshots": "InvalidDBSnapshotState",
+    "database_cluster_snapshots": "InvalidDBClusterSnapshotStateFault", **IN_USE,
 }
 IAM_ACTIONS = {"ListBuckets": "ListAllMyBuckets", "ListObjectVersions": "ListBucketVersions"}
 BOUNDARY = "arn:aws:iam::123456789012:policy/tfbox-ci-test-boundary"
@@ -487,9 +499,15 @@ def values_of(key, action, resource, part_of):
         # A creation tells it, and a change has no such key.
         asked = {"publicly-accessible": "true", "no-publicly-accessible": "false"}
         return [value for option, value in asked.items() if option in options] if command.startswith("create-") else []
+    if name == "rds:VpcNetworkingEnabled":
+        # A creation tells it, and a change has no such key.
+        asked = {"enable-vpc-networking": "true", "no-enable-vpc-networking": "false"}
+        return [value for option, value in asked.items() if option in options] if command.startswith("create-") else []
     if name == "rds:DatabaseClass":
-        # Only the check against the database has it, and not the ones against its groups.
-        return options.get("db-instance-class", []) if kind == "db" else []
+        # Only the check against the database, or against the cluster, has it, and not the
+        # ones against their groups. A cluster only has one if it has instances of its own.
+        option = {"db": "db-instance-class", "cluster": "db-cluster-instance-class"}.get(kind)
+        return options.get(option, [])
     network = " ".join(options.get("network-configuration", []))
     if name == "ecs:subnet":
         found = re.search(r"subnets=\[([^\]]*)\]", network)
@@ -567,17 +585,31 @@ def authorizations():
     if zone:
         hosted_zone = f"arn:aws:route53:::hostedzone/{zone}"
         return [(operation, arn_of(target), None), ("route53:DeleteHostedZone", hosted_zone, None)]
-    if command == "create-db-instance":
-        # AWS checks the database against each group that it goes to. Without options, it
-        # goes to the one that AWS makes for its engine.
-        named = [("subgrp", "db-subnet-group-name"), ("pg", "db-parameter-group-name")]
+    if command in ("create-db-instance", "create-db-cluster"):
+        # AWS checks the database, or the cluster, against each group that it goes to.
+        # Without options, it goes to the one that AWS makes for its engine.
+        named = [
+            ("subgrp", "db-subnet-group-name"), ("pg", "db-parameter-group-name"),
+            ("cluster-pg", "db-cluster-parameter-group-name"),
+        ]
         groups = [(kind, options[option][0]) for kind, option in named if option in options]
         groups.append(("og", options.get("option-group-name", [f"default:{options['engine'][0]}"])[0]))
+        if command == "create-db-instance" and "db-cluster-identifier" in options:
+            # An instance of Aurora is checked against its cluster too and, without a group
+            # of parameters of its own, against the one that AWS makes for its version.
+            groups.append(("cluster", options["db-cluster-identifier"][0]))
+            if "db-parameter-group-name" not in options:
+                groups.append(("pg", f"default.{options['engine'][0]}"))
         checked = [arn_of(target), *(ARN.format(service, f"{kind}:{name}") for kind, name in groups)]
         # RDS makes the secret of a password that it manages for who creates the database.
-        kept = ARN.format("secretsmanager", "secret:rds!db-new")
+        made = "cluster" if command == "create-db-cluster" else "db"
+        kept = ARN.format("secretsmanager", f"secret:rds!{made}-new")
         asked = ["CreateSecret", "TagResource"] if "manage-master-user-password" in options else []
         return [(operation, resource, None) for resource in checked] + [(f"secretsmanager:{one}", kept, None) for one in asked]
+    if command == "delete-db-cluster" and "delete-db-instances" in options:
+        # AWS asks for the deletion of each node too.
+        nodes = [("DeleteDBInstance", ARN.format(service, f"db:{node}"), None) for node in nodes_of(target)]
+        return [(operation, arn_of(target), None), *nodes]
     if command == "create-secret":
         return [(operation, ARN.format(service, f"secret:{target}"), None)]
     if command == "create-security-group":
@@ -1040,9 +1072,10 @@ def revoke_security_group_rules():
 
 
 def used_by_a_database(name):
-    """A database holds what it uses until it is gone, and a snapshot holds its group of options."""
-    holders = [*account.get("databases", {}).values(), *account.get("database_snapshots", {}).values()]
-    return any(name in holder.get("uses", []) for holder in holders)
+    """A database and a cluster hold what they use until they are gone, and a snapshot holds its
+    group of options."""
+    kinds = ("databases", "database_clusters", "database_snapshots")
+    return any(name in holder.get("uses", []) for kind in kinds for holder in account.get(kind, {}).values())
 
 
 def delete_security_group():
@@ -1062,11 +1095,20 @@ def delete_security_group():
     account["security_group_rules"] = {rule: value for rule, value in rules.items() if value[0] != target}
 
 
+def keep_password(made):
+    if "manage-master-user-password" in options:
+        # Its name has nothing of the database, or of the cluster.
+        account.setdefault("secrets", {})[f"rds!{made}-{len(names('secrets')) + 1}"] = {}
+
+
 def create_db_instance():
     account.setdefault("databases", {})[target] = {}
-    if "manage-master-user-password" in options:
-        # Its name has nothing of the database.
-        account.setdefault("secrets", {})[f"rds!db-{len(names('secrets')) + 1}"] = {}
+    keep_password("db")
+
+
+def create_db_cluster():
+    account.setdefault("database_clusters", {})[target] = {}
+    keep_password("cluster")
 
 
 def database_of_the_request():
@@ -1079,31 +1121,72 @@ def database_of_the_request():
     return database
 
 
-def modify_db_instance():
-    database_of_the_request()
+def cluster_of_the_request():
+    """AWS changes nothing in one that is being created or deleted, and takes no new deletion of it."""
+    cluster = account.get("database_clusters", {}).get(target)
+    if cluster is None:
+        fail("DBClusterNotFoundFault", f"DBCluster {target} not found.")
+    if "status" in cluster:
+        fail("InvalidDBClusterStateFault", f"DB Cluster {target} is {cluster['status']}.")
+    return cluster
+
+
+def turn_off_protection():
     if "no-deletion-protection" in options:
         account["protected"] = [name for name in names("protected") if name != target]
 
 
-def delete_db_instance():
-    database = database_of_the_request()
+def modify_db_instance():
+    database_of_the_request()
+    turn_off_protection()
+
+
+def modify_db_cluster():
+    cluster_of_the_request()
+    turn_off_protection()
+
+
+def mark_as_deleting(resource, kind):
+    """AWS takes its time to delete one, and here it goes with no snapshot and no backup."""
     if target in names("protected"):
-        fail("InvalidParameterCombination", "Cannot delete protected DB Instance, please disable deletion protection.")
+        fail("InvalidParameterCombination", f"Cannot delete protected {kind}, please disable deletion protection.")
     if not {"skip-final-snapshot", "delete-automated-backups"} <= options.keys():
         refusal = "the fake only knows how to delete one with no final snapshot and no automated backups"
         fail("InvalidParameterCombination", refusal)
-    database["status"] = "deleting"
+    resource["status"] = "deleting"
+
+
+def delete_db_instance():
+    mark_as_deleting(database_of_the_request(), "DB Instance")
+
+
+def nodes_of(cluster):
+    return [name for name, database in account.get("databases", {}).items() if database.get("cluster") == cluster]
+
+
+def delete_db_cluster():
+    cluster = cluster_of_the_request()
+    if nodes_of(target) and "delete-db-instances" not in options:
+        fail("InvalidDBClusterStateFault", "Cluster cannot be deleted, it still contains DB instances.")
+    mark_as_deleting(cluster, "Cluster")
+
+
+def settle(kind):
+    """What the listing before told as being created or deleted is over. Returns the ones that are gone."""
+    resources = account.get(kind, {})
+    gone = []
+    for name, resource in list(resources.items()):
+        if resource.pop("told", False) and resource.pop("status") == "deleting":
+            del resources[name]
+            gone.append(name)
+    for resource in resources.values():
+        if "status" in resource:
+            resource["told"] = True
+    return gone
 
 
 def describe_db_instances():
-    databases = account.get("databases", {})
-    for name, database in list(databases.items()):
-        # What the listing before told as being created or deleted is over.
-        if database.pop("told", False) and database.pop("status") == "deleting":
-            del databases[name]
-    for database in databases.values():
-        if "status" in database:
-            database["told"] = True
+    settle("databases")
     return {
         "DBInstances": [
             {
@@ -1111,9 +1194,50 @@ def describe_db_instances():
                 "DBInstanceStatus": database.get("status", "available"),
                 "DeletionProtection": name in names("protected"),
             }
+            | ({"DBClusterIdentifier": database["cluster"]} if "cluster" in database else {})
             for name, database in listing("databases").items()
         ]
     }
+
+
+def describe_db_clusters():
+    for cluster in settle("database_clusters"):
+        for node in nodes_of(cluster):
+            del account["databases"][node]
+    return {
+        "DBClusters": [
+            {
+                "DBClusterIdentifier": name,
+                "Status": cluster.get("status", "available"),
+                "DeletionProtection": name in names("protected"),
+            }
+            for name, cluster in listing("database_clusters").items()
+        ]
+    }
+
+
+def describe_log_groups():
+    return {
+        "logGroups": [
+            {"logGroupName": name, "deletionProtectionEnabled": name in names("protected")}
+            for name in starting_with("log-group-name-prefix", log_groups)
+        ]
+    }
+
+
+def put_log_group_deletion_protection():
+    if "no-deletion-protection-enabled" not in options:
+        fail("InvalidParameterException", "the fake only knows how to turn off the deletion protection")
+    if target not in names(log_groups):
+        fail("ResourceNotFoundException", "The specified log group does not exist.")
+    account["protected"] = [name for name in names("protected") if name != target]
+
+
+def delete_log_group():
+    if target in names("protected"):
+        told = "Cannot delete log group with deletion protection enabled. Disable deletion protection first."
+        fail("ValidationException", told)
+    delete(log_groups, target)
 
 
 def named(kind, key, id_key):
@@ -1779,10 +1903,9 @@ OPERATIONS = {
         "MetricAlarms": [{"AlarmName": name} for name in starting_with("alarm-name-prefix", "alarms")]
     },
     "cloudwatch delete-alarms": delete_alarms,
-    "logs describe-log-groups": lambda: {
-        "logGroups": [{"logGroupName": name} for name in starting_with("log-group-name-prefix", log_groups)]
-    },
-    "logs delete-log-group": lambda: delete(log_groups, target),
+    "logs describe-log-groups": describe_log_groups,
+    "logs put-log-group-deletion-protection": put_log_group_deletion_protection,
+    "logs delete-log-group": delete_log_group,
     "logs describe-deliveries": describe_deliveries,
     "logs describe-delivery-sources": describe_delivery_sources,
     "logs describe-delivery-destinations": lambda: {
@@ -1861,6 +1984,20 @@ OPERATIONS = {
     "secretsmanager restore-secret": restore_secret,
     "secretsmanager remove-regions-from-replication": remove_regions_from_replication,
     "secretsmanager delete-secret": delete_secret,
+    "rds create-db-cluster": create_db_cluster,
+    "rds modify-db-cluster": modify_db_cluster,
+    "rds describe-db-clusters": describe_db_clusters,
+    "rds delete-db-cluster": delete_db_cluster,
+    "rds describe-db-cluster-snapshots": lambda: named(
+        "database_cluster_snapshots", "DBClusterSnapshots", "DBClusterSnapshotIdentifier"
+    ),
+    "rds delete-db-cluster-snapshot": lambda: delete("database_cluster_snapshots", target),
+    "rds describe-db-cluster-parameter-groups": lambda: named(
+        "database_cluster_parameter_groups", "DBClusterParameterGroups", "DBClusterParameterGroupName"
+    ),
+    "rds delete-db-cluster-parameter-group": lambda: delete(
+        "database_cluster_parameter_groups", target, used_by_a_database(target)
+    ),
     "rds create-db-instance": create_db_instance,
     "rds modify-db-instance": modify_db_instance,
     "rds describe-db-instances": describe_db_instances,

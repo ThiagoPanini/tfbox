@@ -458,6 +458,22 @@ PY
 defect plan-that-reads-ec2-unanswered plans 'tests/plans.py does not answer DescribeAvailabilityZones'
 reads_ec2
 
+# DELETED_FIRST must wait for every resource of the module, even one that the call of its
+# first case does not create, as the dead-letter queue.
+deleted_first() {
+  echo "DELETED_FIRST = \"$1\"" >>"$copy/tests/plans.py"
+}
+
+defect deleted-after-all-the-others plans '] passed'
+deleted_first aws_sqs_queue.this
+sed -i '0,/= var.region$/s//&\n  depends_on              = [aws_sqs_queue.dead_letter]/' "$copy/main.tf"
+
+defect deleted-before-what-it-should-protect plans 'tests/plans.py: aws_sqs_queue.dead_letter can be deleted before aws_sqs_queue.this'
+deleted_first aws_sqs_queue.this
+
+defect deleted-first-that-the-module-does-not-have plans 'tests/plans.py: DELETED_FIRST is aws_sqs_queue.lock, which the module does not have'
+deleted_first aws_sqs_queue.lock
+
 # --- validations ---
 
 defect untested-validation validations 'variables.tf:18: no run breaks this validation of dead_letter_queue alone'

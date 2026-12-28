@@ -13,6 +13,10 @@ and may define answer(operation, request, resources), which plays the service th
 provider asks while it plans. It gets what the state of all cases has of each resource.
 It returns the answer as a dictionary, or, for EC2, as the text of its XML.
 
+It may also define DELETED_FIRST, the address of the resource that Terraform must delete
+before any other of the module. It is how a module refuses its own deletion: AWS does not
+delete that resource while the protection is on, and nothing else is touched.
+
 The word CASE, anywhere in a case, stands for its name.
 """
 
@@ -183,6 +187,32 @@ def plan(module, cases, answer):
     return changes, errors
 
 
+def deleted_before(first, module, arguments):
+    """The resources of the module that do not wait for this one, when Terraform deletes them.
+
+    It deletes in the reverse order of the dependencies, so this one must depend on every other.
+    """
+    call = f'module "it" {{\n  source = {json.dumps(str(module))}\n{arguments}\n}}\n'
+    with tempfile.TemporaryDirectory() as directory:
+        Path(directory, "main.tf").write_text(ROOT + call)
+        for command in (["init", "-no-color", "-input=false"], ["graph"]):
+            done = subprocess.run(["terraform", f"-chdir={directory}", *command], capture_output=True, text=True)
+            if done.returncode:
+                sys.exit(done.stdout + done.stderr)
+    found = set(re.findall(r'^\s*"module\.it\.([^"]+)" \[', done.stdout, re.M))
+    edges = re.findall(r'"module\.it\.([^"]+)" -> "module\.it\.([^"]+)"', done.stdout)
+    if first not in found:
+        sys.exit(f"tests/plans.py: DELETED_FIRST is {first}, which the module does not have")
+    reached, pending = {first}, [first]
+    while pending:
+        one = pending.pop()
+        others = {other for source, other in edges if source == one} - reached
+        reached |= others
+        pending += others
+    # Only what Terraform manages is deleted.
+    return sorted(address for address in found - reached if not address.startswith(("data.", "ephemeral.")))
+
+
 def as_expected(expected, planned):
     return expected.keys() == planned.keys() and all(
         planned[address] == action or (action == "replace" and "_then_" in planned[address])
@@ -217,6 +247,10 @@ if refused:
         for name, given in refused.items()
         if not any(given["refused"] in " ".join(error.split()) for error in errors[name])
     ]
+
+if first := defined.get("DELETED_FIRST"):
+    arguments = next(iter(cases.values()))["arguments"].replace("CASE", "it") if cases else ""
+    failures += [f"{address} can be deleted before {first}" for address in deleted_before(first, module, arguments)]
 
 if failures:
     sys.exit("\n".join(f"tests/plans.py: {failure}" for failure in failures))

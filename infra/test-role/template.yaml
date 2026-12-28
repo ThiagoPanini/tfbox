@@ -1178,23 +1178,38 @@ Resources:
             Action: rds:*
             Resource:
               - !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:db:tfbox-test-*
+              - !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:cluster:tfbox-test-*
               - !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:subgrp:tfbox-test-*
               - !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:pg:tfbox-test-*
+              - !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:cluster-pg:tfbox-test-*
               - !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:og:tfbox-test-*
               - !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:es:tfbox-test-*
               - !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:snapshot:tfbox-test-*
-          # A database without options goes to the group that AWS makes for its engine,
-          # and AWS checks the database against it too. Nobody changes that group.
+              - !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:cluster-snapshot:tfbox-test-*
+          # A database or a cluster without options goes to the group that AWS makes for
+          # its engine, and AWS checks it against that group too. Nobody changes it.
           - Sid: UseDefaultOptionGroups
             Effect: Allow
             Action:
               - rds:CreateDBInstance
               - rds:ModifyDBInstance
+              - rds:CreateDBCluster
+              - rds:ModifyDBCluster
             Resource: !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:og:default:*
+          # The instance of an Aurora cluster has no parameter group of its own, and goes
+          # to the one that AWS makes for its version. Nobody changes that group either.
+          - Sid: UseDefaultAuroraParameterGroups
+            Effect: Allow
+            Action:
+              - rds:CreateDBInstance
+              - rds:ModifyDBInstance
+            Resource: !Sub arn:${AWS::Partition}:rds:ca-central-1:${AWS::AccountId}:pg:default.aurora-*
           - Sid: TestDatabaseLogs
             Effect: Allow
             Action: logs:*
-            Resource: !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/rds/instance/tfbox-test-*
+            Resource:
+              - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/rds/instance/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:/aws/rds/cluster/tfbox-test-*
           # The name of the secret that RDS keeps has nothing of its database. RDS makes
           # it with the permissions of the caller, who only reaches databases of the
           # tests, and no request of the role itself is accepted.
@@ -1203,21 +1218,31 @@ Resources:
             Action:
               - secretsmanager:CreateSecret
               - secretsmanager:TagResource
-            Resource: !Sub arn:${AWS::Partition}:secretsmanager:ca-central-1:${AWS::AccountId}:secret:rds!db-*
+            Resource:
+              - !Sub arn:${AWS::Partition}:secretsmanager:ca-central-1:${AWS::AccountId}:secret:rds!db-*
+              - !Sub arn:${AWS::Partition}:secretsmanager:ca-central-1:${AWS::AccountId}:secret:rds!cluster-*
             Condition:
               Bool:
                 aws:ViaAWSService: "true"
           # The listings, which AWS takes no resource or condition for. They show the
-          # names of every database and snapshot of the region.
+          # names of every database, cluster and snapshot of the region.
           - Sid: ReadDatabases
             Effect: Allow
             Action:
               - rds:DescribeDBInstances
               - rds:DescribeDBSnapshots
+              - rds:DescribeDBClusters
+              - rds:DescribeDBClusterSnapshots
+              - rds:DescribeDBClusterParameterGroups
+              # The provider asks it in every read of a cluster.
+              - rds:DescribeGlobalClusters
               - rds:DescribeDBSubnetGroups
               - rds:DescribeDBParameterGroups
               - rds:DescribeOptionGroups
               - rds:DescribeEventSubscriptions
+              # What AWS offers, and nothing of the account: versions, families and classes.
+              - rds:DescribeDBEngineVersions
+              - rds:DescribeOrderableDBInstanceOptions
             Resource: "*"
           # They read the data of a database, or take it elsewhere.
           - Sid: DenyDataAccessAndSharing
@@ -1226,6 +1251,8 @@ Resources:
               - rds:Download*
               - rds:StartExportTask
               - rds:ModifyDBSnapshotAttribute
+              - rds:ModifyDBClusterSnapshotAttribute
+              - rds:StartActivityStream
             Resource: "*"
           - Sid: DenyPublicDatabases
             Effect: Deny
@@ -1236,6 +1263,16 @@ Resources:
             Condition:
               Bool:
                 rds:PubliclyAccessible: "true"
+          # Without a VPC, a cluster answers on the internet.
+          - Sid: DenyClustersWithoutNetwork
+            Effect: Deny
+            Action:
+              - rds:CreateDBCluster
+              - rds:RestoreDBCluster*
+            Resource: "*"
+            Condition:
+              Bool:
+                rds:VpcNetworkingEnabled: "false"
           # For the cost. The key only comes with the database, and not with its groups,
           # nor with a change that leaves the class alone.
           - Sid: DenyLargeDatabases
@@ -1244,6 +1281,10 @@ Resources:
               - rds:CreateDBInstance*
               - rds:ModifyDBInstance
               - rds:RestoreDBInstance*
+              # Only a cluster of three instances has a class of its own.
+              - rds:CreateDBCluster
+              - rds:ModifyDBCluster
+              - rds:RestoreDBCluster*
             Resource: "*"
             Condition:
               StringNotEquals:
@@ -1251,6 +1292,9 @@ Resources:
                   - db.t3.micro
                   - db.t4g.micro
                   - db.t4g.small
+                  - db.serverless
+                  - db.r5.large
+                  - db.r6g.large
               "Null":
                 rds:DatabaseClass: "false"
 
