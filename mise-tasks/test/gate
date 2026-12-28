@@ -474,6 +474,40 @@ deleted_first aws_sqs_queue.this
 defect deleted-first-that-the-module-does-not-have plans 'tests/plans.py: DELETED_FIRST is aws_sqs_queue.lock, which the module does not have'
 deleted_first aws_sqs_queue.lock
 
+# The provider accepts any name of a queue: only the module knows what is wrong with one.
+defect plan-with-a-problem plans 'tests/plans.py: renamed: the queue is named other'
+cat >>"$copy/tests/plans.py" <<'PY'
+
+
+def problems(planned):
+    name = planned[QUEUE]["name"]
+    return [f"the queue is named {name}"] if name == "other" else []
+PY
+
+# A resource that the plan deletes will have nothing, and is not handed to the function.
+defect plan-without-problems plans '] passed'
+cat >>"$copy/tests/plans.py" <<'PY'
+
+
+CASES["without_dead_letter"] = case(
+    'name = "CASE"', {QUEUE: CREATED, "aws_sqs_queue.dead_letter[0]": CREATED}, {"aws_sqs_queue.dead_letter[0]": "delete"}
+)
+
+
+def problems(planned):
+    return [f"{address} has no name" for address, attributes in planned.items() if not attributes["name"]]
+PY
+
+# With a plan that failed, there is nothing to look at: the function would break on it.
+defect failed-plan-with-problems plans 'renamed: the plan failed: Invalid value for variable'
+sed -i 's/<= 76/<= 4/' "$copy/variables.tf"
+cat >>"$copy/tests/plans.py" <<'PY'
+
+
+def problems(planned):
+    raise AssertionError("called after a plan that failed")
+PY
+
 # --- validations ---
 
 defect untested-validation validations 'variables.tf:18: no run breaks this validation of dead_letter_queue alone'

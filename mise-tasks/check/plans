@@ -17,6 +17,10 @@ It may also define DELETED_FIRST, the address of the resource that Terraform mus
 before any other of the module. It is how a module refuses its own deletion: AWS does not
 delete that resource while the protection is on, and nothing else is touched.
 
+It may also define problems(planned), which gets what each resource of an accepted case will
+have, as {address: attributes}, and returns what is wrong with it, for a text that the provider
+accepts without looking at it. An attribute that is only known at the apply is not there.
+
 The word CASE, anywhere in a case, stands for its name.
 """
 
@@ -130,7 +134,8 @@ def service(answer, resources):
 
 
 def plan(module, cases, answer):
-    """What the plan of these calls does in each one: {name: {address: action}} and {name: [errors]}."""
+    """What the plan of these calls does in each one, as {name: {address: action}}, {name: [errors]}
+    and {name: {address: attributes}}, the last one empty when the plan failed."""
     calls, resources = [ROOT], []
     for name, given in cases.items():
         arguments = given["arguments"].replace("CASE", name)
@@ -157,17 +162,24 @@ def plan(module, cases, answer):
             sys.exit(started.stdout)
         # Without -refresh=false, the service would have to answer for every attribute.
         planned = terraform("plan", "-refresh=false", "-input=false", "-json", "-out=saved")
-        output, replaced = planned.stdout, {}
+        output, replaced, values = planned.stdout, {}, {name: {} for name in cases}
         # The messages of a plan call both orders of a replacement "replace": only the saved plan,
         # which a plan with an error does not have, tells them apart.
         if not planned.returncode:
             command = ["terraform", f"-chdir={directory}", "show", "-json", "saved"]
             saved = subprocess.run(command, env=environment, check=True, stdout=subprocess.PIPE, text=True)
+            resource_changes = json.loads(saved.stdout).get("resource_changes", [])
             replaced = {
                 resource["address"]: "_then_".join(resource["change"]["actions"])
-                for resource in json.loads(saved.stdout).get("resource_changes", [])
+                for resource in resource_changes
                 if len(resource["change"]["actions"]) == 2
             }
+            for resource in resource_changes:
+                name = resource["module_address"].removeprefix("module.")
+                address = resource["address"].removeprefix(f"{resource['module_address']}.")
+                # One that the plan deletes will have nothing.
+                if resource["change"]["after"] is not None:
+                    values[name][address] = resource["change"]["after"]
 
     changes, errors = {name: {} for name in cases}, {name: [] for name in cases}
     for line in output.splitlines():
@@ -184,7 +196,7 @@ def plan(module, cases, answer):
                 sys.exit(f"{message['diagnostic']['summary']}\n{message['diagnostic'].get('detail', '')}")
             for name in owners:
                 errors[name].append(f"{message['diagnostic']['summary']}: {message['diagnostic'].get('detail', '')}")
-    return changes, errors
+    return changes, errors, values
 
 
 def deleted_before(first, module, arguments):
@@ -227,21 +239,24 @@ def told(changes):
 module = Path(os.environ["usage_module"]).resolve()
 defined = runpy.run_path(str(module / "tests/plans.py"), {"case": case})
 cases, answer = defined["CASES"], defined.get("answer", lambda *_: None)
+problems = defined.get("problems", lambda _: [])
 failures = []
 
 # Apart, because an error would leave the others without a plan.
 refused = {name: given for name, given in cases.items() if given["refused"]}
 accepted = {name: given for name, given in cases.items() if not given["refused"]}
 if accepted:
-    changes, errors = plan(module, accepted, answer)
+    changes, errors, values = plan(module, accepted, answer)
     broken = [f"{name}: the plan failed: {error}" for name, found in errors.items() for error in found]
     failures += broken or [
         f"{name}: expected {told(given['changes'])}, and the plan has {told(changes[name])}"
         for name, given in accepted.items()
         if not as_expected(given["changes"], changes[name])
     ]
+    if not broken:
+        failures += [f"{name}: {problem}" for name in accepted for problem in problems(values[name])]
 if refused:
-    _, errors = plan(module, refused, answer)
+    _, errors, _ = plan(module, refused, answer)
     failures += [
         f"{name}: must be refused with {given['refused']!r}, and got: {'; '.join(errors[name]) or 'no error'}"
         for name, given in refused.items()

@@ -85,6 +85,8 @@ Cada arquivo leva `mock_provider "aws" {}` e `command = plan` em todo `run`. Rod
 
 O provider simulado planeja tudo como novo. O que o módulo faz com um recurso que já existe se prova em `tests/plans.py`, que `check:plans` planeja com o provider real, sem credencial, a partir de um state escrito à mão. Escreva um caso ali quando o módulo contorna o provider: uma mudança que ele não planeja, planeja errado ou que precisa ser recusada. É o único aviso quando uma versão nova do provider muda esse comportamento. O arquivo prova também uma mudança que o módulo promete fazer sem recriar. Quem responde ao que o provider pergunta à AWS durante o `plan` é a função `answer` do arquivo: com um dicionário ou, para o EC2, com o texto do XML. O exemplo é `modules/aws/dynamodb-table/tests/plans.py`.
 
+O arquivo pode ter também a função `problems`, para um texto que o provider aceita sem olhar e que só a AWS recusaria, como um documento em JSON num argumento. Ela recebe o que cada recurso de um caso aceito vai ter, como `{endereço: atributos}`, e devolve a lista do que está errado. O que o `plan` apaga não chega a ela, nem o atributo que só se conhece no `apply`. Com um `plan` que falhou, ela não é chamada.
+
 O código que um módulo gera ou executa se prova rodando, num caso em `mise-tasks/test/ci`, como o programa que constrói a imagem no `ecs-service` e a função em JavaScript do `cloudfront-distribution`. O arquivo entra na lista `PROVED_BY_TEST_CI` do `ci:changes`, para que mudar só ele rode essa prova.
 
 Um recurso efêmero não pode ser conferido num `assert`. O texto que vai para um argumento write-only passa por um valor local, e o teste confere esse valor.
