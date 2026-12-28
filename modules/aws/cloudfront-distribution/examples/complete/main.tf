@@ -87,6 +87,7 @@ module "site" {
     fields            = ["timestamp(ms)", "cs-method", "cs-uri-stem", "sc-status", "time-taken"]
   }
 
+  web_acl             = { arn = aws_wafv2_web_acl.main.arn }
   geo_restriction     = { deny = ["KP"] }
   price_class         = "PriceClass_100"
   http_version        = "http2"
@@ -128,4 +129,23 @@ resource "aws_s3_bucket_public_access_block" "site" {
 resource "aws_s3_bucket_policy" "site" {
   bucket = aws_s3_bucket.site.id
   policy = module.site.s3_bucket_policies["site"]
+}
+
+# Without rules, it lets everything through. AWS only has a web ACL of CloudFront in us-east-1.
+resource "aws_wafv2_web_acl" "main" {
+  region = "us-east-1"
+  name   = "${var.name_prefix}complete"
+  scope  = "CLOUDFRONT"
+
+  default_action {
+    allow {}
+  }
+
+  visibility_config {
+    cloudwatch_metrics_enabled = true
+    metric_name                = "${var.name_prefix}complete"
+    sampled_requests_enabled   = true
+  }
+
+  tags = { Name = "${var.name_prefix}complete" }
 }
