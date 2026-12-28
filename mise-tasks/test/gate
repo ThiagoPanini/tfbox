@@ -720,6 +720,22 @@ sed -i 's|:s3:::tfbox-test-\*$|:s3:::*|' "$copy"
 template_defect secret-beyond-the-tests 'TestSecrets allows secretsmanager:* on arn:aws:secretsmanager:ca-central-1:123456789012:secret:*'
 sed -i '/Sid: TestSecrets$/,/Resource:/s|:secret:tfbox-test-\*$|:secret:*|' "$copy"
 
+# The name of the log group of a web ACL starts with aws-waf-logs-, so the one of the
+# tests comes after it.
+template_defect web-acl-log-group-beyond-the-tests 'WebAclLogGroups allows logs:* on arn:aws:logs:ca-central-1:123456789012:log-group:aws-waf-logs-*'
+sed -i 's|:log-group:aws-waf-logs-tfbox-test-\*$|:log-group:aws-waf-logs-*|' "$copy"
+
+template_defect web-acl-beyond-the-tests 'TestWebAcls allows wafv2:* on arn:aws:wafv2:ca-central-1:123456789012:regional/webacl/*'
+sed -i 's|:regional/webacl/tfbox-test-\*$|:regional/webacl/*|' "$copy"
+
+# A web ACL is also checked against the groups of rules of AWS, and only for that do the
+# two actions that write a web ACL reach them.
+template_defect web-acl-another-action-on-managed-rules 'UseManagedRules allows wafv2:DeleteWebACL on arn:aws:wafv2:ca-central-1:123456789012:regional/managedruleset/*'
+sed -i 's/wafv2:UpdateWebACL$/wafv2:DeleteWebACL/' "$copy"
+
+template_defect web-acl-managed-rules-of-another-region 'UseManagedRules allows wafv2:CreateWebACL on arn:aws:wafv2:eu-west-1:123456789012:regional/managedruleset/*'
+sed -i '\|:regional/managedruleset/|s|:ca-central-1:|:eu-west-1:|' "$copy"
+
 # Confinement by the Name tag, in the second policy of a throwaway template. As it
 # is, the template must pass.
 tagged=tests/test-role/template.yaml

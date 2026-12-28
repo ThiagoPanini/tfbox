@@ -82,6 +82,14 @@ ALLOWED = (
     (r"rds:(Create|Modify)DB(Instance|Cluster)", rf"arn:aws:rds:ca-central-1:{ACCOUNT}:og:default:\*"),
     # The same for an instance of Aurora without a parameter group of its own.
     (r"rds:(Create|Modify)DBInstance", rf"arn:aws:rds:ca-central-1:{ACCOUNT}:pg:default\.aurora-\*"),
+    # AWS checks a web ACL against the groups of rules that it takes, which only their owner
+    # changes. The web ACL itself is confined by its name.
+    (
+        r"wafv2:(Create|Update)WebACL",
+        rf"arn:aws:wafv2:(ca-central-1:{ACCOUNT}:regional|us-east-1:{ACCOUNT}:global)/managedruleset/\*",
+    ),
+    # AWS WAF only writes to a log group whose name starts with aws-waf-logs-.
+    (r"logs:\*", rf"arn:aws:logs:ca-central-1:{ACCOUNT}:log-group:aws-waf-logs-tfbox-test-\*"),
 )
 # Some resources have no name in their ARN: a security group, a scalable target, an
 # API, a VPC link, a certificate, a namespace or a service of Cloud Map, a
