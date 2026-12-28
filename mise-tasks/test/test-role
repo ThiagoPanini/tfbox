@@ -344,6 +344,22 @@ expect_refused "another service-linked role of CloudFront" CreateVpcOriginServic
   's|/vpcorigin[.]cloudfront[.]amazonaws[.]com/.*$|/logger.cloudfront.amazonaws.com/AWSServiceRoleForCloudFrontLogger|' \
   "iam:CreateServiceLinkedRole on $service_roles/logger.cloudfront.amazonaws.com/AWSServiceRoleForCloudFrontLogger"
 
+# AWS WAF, in the same policy.
+waf=arn:aws:wafv2:ca-central-1:123456789012:regional
+
+expect_refused "any web ACL" TestWebAcls 's|:regional/webacl/tfbox-test-\*$|:regional/webacl/*|' \
+  "wafv2:* on $waf/webacl/*"
+# A web ACL is also checked against the groups of rules of AWS, and only for that do the two actions that write a web
+# ACL reach them.
+expect_refused "another action on the groups of rules of AWS" UseManagedRules 's/wafv2:UpdateWebACL$/wafv2:DeleteWebACL/' \
+  "wafv2:DeleteWebACL on $waf/managedruleset/*"
+expect_refused "groups of rules of another region" UseManagedRules 's|:wafv2:ca-central-1:|:wafv2:eu-west-1:|' \
+  "wafv2:CreateWebACL on arn:aws:wafv2:eu-west-1:123456789012:regional/managedruleset/*"
+# AWS WAF only writes to a log group whose name starts with aws-waf-logs-, so the one of the tests comes after it.
+expect_refused "any log group of a web ACL" WebAclLogGroups \
+  's|:log-group:aws-waf-logs-tfbox-test-\*$|:log-group:aws-waf-logs-*|' \
+  "logs:* on arn:aws:logs:ca-central-1:123456789012:log-group:aws-waf-logs-*"
+
 # --- the databases ---
 
 fixture=tests/test-role/database.yaml

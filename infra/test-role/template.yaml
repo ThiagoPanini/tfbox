@@ -222,7 +222,9 @@ Resources:
           # IAM, Route 53 and CloudFront are global, and IAM counts a request to the last
           # two as one of us-east-1, where their logs also live. The tagging API finds the
           # distributions there, and the policy of CloudFront keeps it to that region. The
-          # logs have their own denial, DenyLogsOfOtherRegions, in the second policy.
+          # logs have their own denial, DenyLogsOfOtherRegions, in the second policy. The web
+          # ACL of a distribution only exists in us-east-1: what allows AWS WAF names its
+          # regions, in the policy of CloudFront.
           - Sid: DenyOtherRegions
             Effect: Deny
             NotAction:
@@ -231,6 +233,7 @@ Resources:
               - cloudfront:*
               - logs:*
               - tag:GetResources
+              - wafv2:*
             Resource: "*"
             Condition:
               StringNotEquals:
@@ -1128,11 +1131,60 @@ Resources:
             Condition:
               StringEquals:
                 iam:AWSServiceName: vpcorigin.cloudfront.amazonaws.com
+          # A web ACL and an IP set have their name in the ARN. The ones of CloudFront are always
+          # in us-east-1. AWS checks an association against the load balancer too.
+          - Sid: TestWebAcls
+            Effect: Allow
+            Action: wafv2:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:wafv2:ca-central-1:${AWS::AccountId}:regional/webacl/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:wafv2:ca-central-1:${AWS::AccountId}:regional/ipset/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:wafv2:us-east-1:${AWS::AccountId}:global/webacl/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:wafv2:us-east-1:${AWS::AccountId}:global/ipset/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:elasticloadbalancing:ca-central-1:${AWS::AccountId}:loadbalancer/app/tfbox-test-*
+          # A web ACL is also checked against the groups of rules that it takes from AWS.
+          - Sid: UseManagedRules
+            Effect: Allow
+            Action:
+              - wafv2:CreateWebACL
+              - wafv2:UpdateWebACL
+            Resource:
+              - !Sub arn:${AWS::Partition}:wafv2:ca-central-1:${AWS::AccountId}:regional/managedruleset/*
+              - !Sub arn:${AWS::Partition}:wafv2:us-east-1:${AWS::AccountId}:global/managedruleset/*
+          - Sid: ReadWaf
+            Effect: Allow
+            Action:
+              - wafv2:DescribeManagedRuleGroup
+              - wafv2:ListIPSets
+              - wafv2:ListWebACLs
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:RequestedRegion:
+                  - ca-central-1
+                  - us-east-1
+          # AWS WAF only writes to a log group whose name starts with aws-waf-logs-.
+          - Sid: WebAclLogGroups
+            Effect: Allow
+            Action: logs:*
+            Resource: !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:aws-waf-logs-tfbox-test-*
           # A function of the tests could be linked to a real KeyValueStore, and this action
           # returns what it reads. No test needs it: publishing a function does not run it.
           - Sid: DenyFunctionTest
             Effect: Deny
             Action: cloudfront:TestFunction
+            Resource: "*"
+          # What clients sent to what a web ACL protects, of the tests or not: samples of requests,
+          # the most asked paths, the addresses that a limit holds and events. Neither the provider
+          # nor the cleanup reads any of it.
+          - Sid: DenyWebAclRequestData
+            Effect: Deny
+            Action:
+              - wafv2:GetSampledRequests
+              - wafv2:GetTopPathStatisticsByTraffic
+              - wafv2:GetRateBasedStatementManagedKeys
+              - wafv2:ListEventsByWebACL
+              - wafv2:GetEvent
             Resource: "*"
 
   # Secrets of Secrets Manager. The denials of the other policies also apply to it.
