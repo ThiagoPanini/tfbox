@@ -24,6 +24,98 @@ locals {
     integration.request_parameters["overwrite:path"], "/\\$\\{request\\.path\\.([^}]+)\\}/", "{$1}"),
   "/\\$request\\.path\\.([0-9A-Za-z._-]+)/", "{$1}") if contains(keys(integration.request_parameters), "overwrite:path") }
 
+  # What each action of a service receives.
+  # The parameters have the names of the api-gateway module, and the first ones are required.
+  service_actions = {
+    "AppConfig-GetConfiguration"       = { uri = "appconfig:path/applications/{Application}/environments/{Environment}/configurations/{Configuration}", target = "", version = "", required = ["Application", "ClientId", "Configuration", "Environment"], optional = ["ClientConfigurationVersion"] }
+    "EventBridge-PutEvents"            = { uri = "events:action/PutEvents", target = "AWSEvents.PutEvents", version = "1.1", required = ["Detail", "DetailType", "Source"], optional = ["EventBusName", "Resources", "Time", "TraceHeader"] }
+    "Kinesis-PutRecord"                = { uri = "kinesis:action/PutRecord", target = "Kinesis_20131202.PutRecord", version = "1.1", required = ["Data", "PartitionKey", "StreamName"], optional = ["ExplicitHashKey", "SequenceNumberForOrdering"] }
+    "SQS-DeleteMessage"                = { uri = "sqs:path/", target = "AmazonSQS.DeleteMessage", version = "1.0", required = ["QueueUrl", "ReceiptHandle"], optional = [] }
+    "SQS-PurgeQueue"                   = { uri = "sqs:path/", target = "AmazonSQS.PurgeQueue", version = "1.0", required = ["QueueUrl"], optional = [] }
+    "SQS-ReceiveMessage"               = { uri = "sqs:path/", target = "AmazonSQS.ReceiveMessage", version = "1.0", required = ["QueueUrl"], optional = ["AttributeNames", "MaxNumberOfMessages", "MessageAttributeNames", "ReceiveRequestAttemptId", "VisibilityTimeout", "WaitTimeSeconds"] }
+    "SQS-SendMessage"                  = { uri = "sqs:path/", target = "AmazonSQS.SendMessage", version = "1.0", required = ["MessageBody", "QueueUrl"], optional = ["DelaySeconds", "MessageAttributes", "MessageDeduplicationId", "MessageGroupId", "MessageSystemAttributes"] }
+    "StepFunctions-StartExecution"     = { uri = "states:action/StartExecution", target = "AWSStepFunctions.StartExecution", version = "1.0", required = ["StateMachineArn"], optional = ["Input", "Name", "TraceHeader"] }
+    "StepFunctions-StartSyncExecution" = { uri = "states:action/StartSyncExecution", target = "AWSStepFunctions.StartSyncExecution", version = "1.0", required = ["StateMachineArn"], optional = ["Input", "Name", "TraceHeader"] }
+    "StepFunctions-StopExecution"      = { uri = "states:action/StopExecution", target = "AWSStepFunctions.StopExecution", version = "1.0", required = ["ExecutionArn"], optional = ["Cause", "Error"] }
+  }
+
+  # What is not here is text.
+  parameter_kinds = {
+    AttributeNames    = "json", Data = "bytes", DelaySeconds = "number", MaxNumberOfMessages = "number", MessageAttributeNames = "json",
+    MessageAttributes = "json", MessageSystemAttributes = "json", Resources = "json", Time = "number", VisibilityTimeout = "number", WaitTimeSeconds = "number",
+  }
+
+  # Each value in pieces: what is constant and what comes from the request. A parameter with no value, such as one of a
+  # variable that is null, is one that was left out.
+  service_pieces = { for key, integration in var.integrations : key => {
+    for name, value in integration.service.parameters : name => regexall(
+      "\\$\\{(?:request|context|stageVariables)\\.[^}]+\\}|[^$]+|\\$",
+      can(regex("^\\$(request|context|stageVariables)\\.", value)) ? "$${${trimprefix(value, "$")}}" : value,
+    ) if value != null
+  } if integration.service == null ? false : integration.service.subtype == null ? false : integration.service.subtype != "AppConfig-GetConfiguration" }
+
+  # A claim of a jwt authorizer comes as JSON, with quotes, and every other value as plain text. Taking one for the
+  # other would let a caller write fields of the action, so each kind of route has its own template.
+  service_fields = { for key, pieces in local.service_pieces : key => { for kind in ["jwt", "other"] : kind => [
+    for index, name in concat(
+      local.service_actions[var.integrations[key].service.subtype].required,
+      [for name in local.service_actions[var.integrations[key].service.subtype].optional : name if contains(keys(pieces), name)],
+      ) : {
+      name     = startswith(var.integrations[key].service.subtype, "StepFunctions-") ? "${lower(substr(name, 0, 1))}${substr(name, 1, -1)}" : name
+      kind     = lookup(local.parameter_kinds, name, "text")
+      optional = contains(local.service_actions[var.integrations[key].service.subtype].optional, name) && length(pieces[name]) == 1 && startswith(pieces[name][0], "$${")
+      parts = [for position, piece in pieces[name] : {
+        id = "${index}_${position}"
+        source = (
+          !startswith(piece, "$${") ? "constant" :
+          piece == "$${request.body}" ? "body" :
+          startswith(piece, "$${request.body.") ? "json" :
+          startswith(piece, "$${request.") ? split(".", piece)[1] :
+          kind == "jwt" && startswith(piece, "$${context.authorizer.claims.") ? "claim" : "variable"
+        )
+        value = (
+          startswith(piece, "$${request.body.") ? "$.${trimsuffix(trimprefix(piece, "$${request.body."), "}")}" :
+          startswith(piece, "$${request.") ? trimsuffix(join(".", slice(split(".", piece), 2, length(split(".", piece)))), "}") :
+          startswith(piece, "$${") ? trimsuffix(trimprefix(piece, "$${"), "}") :
+          # A "$" splits a constant into several pieces, so the template joins them before it writes them in base64.
+          lookup(local.parameter_kinds, name, "text") == "bytes" ? piece :
+          # As JSON writes them by code, so that the template takes no constant for a variable, a directive or an escape.
+          replace(replace(replace(
+            lookup(local.parameter_kinds, name, "text") == "text" ? trimsuffix(trimprefix(jsonencode(piece), "\""), "\"") : piece,
+          "\\\\", "\\u005c"), "$", "\\u0024"), "#", "\\u0023")
+        )
+      }]
+    }
+  ] } }
+
+  service_templates = { for key, kinds in local.service_fields : key => { for kind, fields in kinds : kind => templatefile("${path.module}/service.vtl.tftpl", {
+    entries = var.integrations[key].service.subtype == "EventBridge-PutEvents"
+    fields  = fields
+  }) } }
+
+  # AppConfig takes no body: the parameters are in its address.
+  configuration_parameters = { Application = "path.Application", ClientConfigurationVersion = "querystring.client_configuration_version", ClientId = "querystring.client_id", Configuration = "path.Configuration", Environment = "path.Environment" }
+
+  service_mappings = { for key, integration in var.integrations : key => (
+    integration.service.subtype == "AppConfig-GetConfiguration" ? { for name, value in integration.service.parameters : "integration.request.${local.configuration_parameters[name]}" =>
+      startswith(value, "$request.") ? "method.request.${trimprefix(value, "$request.")}" :
+      startswith(value, "$context.") || startswith(value, "$stageVariables.") ? trimprefix(value, "$") :
+      "'${value}'"
+      if value != null && contains(keys(local.configuration_parameters), name) } : {
+      for name, value in {
+        Content-Type = "'application/x-amz-json-${local.service_actions[integration.service.subtype].version}'"
+        X-Amz-Target = "'${local.service_actions[integration.service.subtype].target}'"
+      } : "integration.request.header.${name}" => value
+    }
+  ) if integration.service == null ? false : integration.service.subtype != null }
+
+  service_uris = { for key, integration in var.integrations : key => format("arn:%s:apigateway:%s:%s%s",
+    local.partition,
+    try(coalesce(integration.service.parameters["Region"]), local.region),
+    integration.service.subtype == null ? integration.service.action : local.service_actions[integration.service.subtype].uri,
+    try(startswith(integration.service.subtype, "SQS-"), false) ? join("/", slice(split("/", integration.service.parameters["QueueUrl"]), 3, 5)) : "",
+  ) if integration.service != null }
+
   # Each one as a text of JSON, because they have different shapes.
   destinations = { for key, integration in var.integrations : key => jsondecode(
     integration.lambda != null ? jsonencode({ type = "aws_proxy", httpMethod = "POST", uri = local.function_uris[key] }) :
@@ -36,6 +128,24 @@ locals {
       uri = integration.load_balancer.server_name == null ? "http://${var.name}:${integration.load_balancer.port}" : "https://${integration.load_balancer.server_name}:${integration.load_balancer.port}"
     }) :
     integration.http != null ? jsonencode({ type = "http_proxy", uri = integration.http.url }) :
+    integration.service != null ? jsonencode(merge(
+      {
+        type                = "aws"
+        httpMethod          = integration.service.subtype == "AppConfig-GetConfiguration" ? "GET" : integration.service.method
+        uri                 = local.service_uris[key]
+        credentials         = integration.service.role_arn
+        passthroughBehavior = integration.service.subtype == "AppConfig-GetConfiguration" || (integration.service.subtype == null && integration.service.template == null) ? "when_no_match" : "never"
+        requestParameters   = try(local.service_mappings[key], {})
+        # The answer of a service is text, or an API that takes every type as binary would read it as base64.
+        responses = { for status, code in { default = "200", "4\\d{2}" = "400", "5\\d{2}" = "502" } : status => merge(
+          { statusCode = code, contentHandling = "CONVERT_TO_TEXT" },
+          { for name in ["responseParameters"] : name => { for header, value in local.answer_headers : "method.response.header.${header}" => "'${value}'" } if length(local.answer_headers) > 0 },
+          # The error of a service may carry ARNs and the number of the account.
+          { for name in ["responseTemplates"] : name => { "application/json" = "${local.echo_origin}${status == "default" ? "$input.body" : code == "400" ? "{\"message\":\"Bad Request\"}" : "{\"message\":\"Bad Gateway\"}"}" } if status != "default" || local.echo_origin != "" },
+        ) }
+      },
+      { for name in ["requestTemplates"] : name => { for type in integration.service.content_types : type => integration.service.template } if integration.service.template != null },
+    )) :
     jsonencode({
       type = "mock"
       # In an API that takes every type as binary, AWS reads a text as base64, unless the document says what it is.
@@ -82,6 +192,7 @@ locals {
   path_parameters = { for key, route in local.all_routes : key => [for match in regexall("\\{([^}+]+)\\+?\\}", route.path) : match[0]] }
 
   request_mappings = { for key, route in local.all_routes : key => merge(
+    try(local.destinations[route.integration].requestParameters, {}),
     # The path of the caller is the path at the load balancer, and fills the braces of a public URL.
     { for name in local.path_parameters[key] : "integration.request.path.${name}" => "method.request.path.${name}"
     if strcontains(try(local.own_paths[route.integration], var.integrations[route.integration].http.url, var.integrations[route.integration].load_balancer == null ? "" : replace(route.path, "+}", "}")), "{${name}}") },
@@ -102,10 +213,16 @@ locals {
   )) }
 
   operations = { for key, route in local.all_routes : key => { for field, value in {
-    responses = { for mock in var.integrations[route.integration].mock[*] : tostring(mock.status_code) => {
-      description = "Fixed answer"
-      headers     = { for name in concat(keys(local.answer_headers), keys(mock.headers)) : name => { schema = { type = "string" } } }
-    } }
+    responses = merge(
+      { for code in ["200", "400", "502"] : code => {
+        description = code
+        headers     = { for name in keys(local.answer_headers) : name => { schema = { type = "string" } } }
+      } if var.integrations[route.integration].service != null },
+      { for mock in var.integrations[route.integration].mock[*] : tostring(mock.status_code) => {
+        description = "Fixed answer"
+        headers     = { for name in concat(keys(local.answer_headers), keys(mock.headers)) : name => { schema = { type = "string" } } }
+      } },
+    )
     parameters = [for cited in local.cited_parameters[key] : {
       name     = join(".", slice(split(".", cited), 1, length(split(".", cited))))
       in       = split(".", cited)[0] == "querystring" ? "query" : split(".", cited)[0]
@@ -118,6 +235,10 @@ locals {
       { httpMethod = route.method, passthroughBehavior = "when_no_match", timeoutInMillis = floor(var.integrations[route.integration].timeout_in_seconds * 1000 + 0.5) },
       local.destinations[route.integration],
       { for name in ["uri"] : name => "${local.destinations[route.integration].uri}${lookup(local.own_paths, route.integration, replace(route.path, "+}", "}"))}" if var.integrations[route.integration].load_balancer != null },
+      # A claim of a token of jwt comes as JSON, and every other value as plain text.
+      { for name in ["requestTemplates"] : name => {
+        for type in var.integrations[route.integration].service.content_types : type => local.service_templates[route.integration][try(var.authorizers[route.authorization].jwt, null) == null ? "other" : "jwt"]
+      } if contains(keys(local.service_templates), route.integration) },
       { for name in ["requestParameters"] : name => local.request_mappings[key] if length(local.request_mappings[key]) > 0 },
       { for name in ["responseTransferMode"] : name => "STREAM" if var.integrations[route.integration].response_streaming },
       { for name in ["cacheKeyParameters"] : name => local.cache_keys[key] if route.cache != null },

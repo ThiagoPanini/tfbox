@@ -1,0 +1,34 @@
+%{ for field in fields ~}
+%{ for part in field.parts ~}
+%{ if part.source != "constant" ~}
+#set($raw${part.id} = "")
+%{ endif ~}
+%{ if part.source == "header" ~}
+#foreach($header in $input.params().header.keySet())#if($header.equalsIgnoreCase('${part.value}'))#set($raw${part.id} = $input.params().header.get($header))#end#end
+%{ endif ~}
+%{ if part.source == "querystring" || part.source == "path" ~}
+#set($raw${part.id} = $input.params().${part.source}.get('${part.value}'))
+%{ endif ~}
+%{ if part.source == "body" ~}
+#set($raw${part.id} = %{ if field.kind == "json" && length(field.parts) == 1 }$input.json('$')%{ else }$input.body%{ endif })
+%{ endif ~}
+%{ if part.source == "json" ~}
+#set($raw${part.id} = $input.json('${part.value}'))
+%{ endif ~}
+%{ if part.source == "variable" || part.source == "claim" ~}
+#set($raw${part.id} = "$!${replace(part.value, "/^context\\.authorizer\\.claims\\.(.+)$/", "context.authorizer.claims['$1']")}")
+%{ endif ~}
+%{ if part.source != "constant" ~}
+#set($text${part.id} = "")
+#if($raw${part.id})#set($text${part.id} = $util.escapeJavaScript($raw${part.id}).replaceAll("\\'", "'"))#end
+%{ endif ~}
+%{ if part.source == "json" || part.source == "claim" ~}
+#if($raw${part.id}.startsWith('"'))#set($text${part.id} = $raw${part.id}.replaceAll('^"|"$', ""))#end
+%{ endif ~}
+%{ endfor ~}
+%{ endfor ~}
+{%{ if entries }"Entries":[{%{ endif }
+%{ for index, field in fields ~}
+%{ if field.optional }#if($text${field.parts[0].id} != "")%{ endif }%{ if index > 0 },%{ endif }"${field.name}":%{ if field.kind == "text" }"%{ for part in field.parts }%{ if part.source == "constant" }${part.value}%{ else }$${text${part.id}}%{ endif }%{ endfor }"%{ endif }%{ if field.kind == "number" }%{ if field.parts[0].source == "constant" }${field.parts[0].value}%{ else }#if($text${field.parts[0].id}.matches("[0-9]+"))$${text${field.parts[0].id}}#else"$${text${field.parts[0].id}}"#end%{ endif }%{ endif }%{ if field.kind == "json" }%{ for part in field.parts }%{ if part.source == "constant" }${part.value}%{ else }%{ if length(field.parts) > 1 }$${text${part.id}}%{ else }%{ if contains(["body", "json", "claim"], part.source) }$${raw${part.id}}%{ else }"$${text${part.id}}"%{ endif }%{ endif }%{ endif }%{ endfor }%{ endif }%{ if field.kind == "bytes" }%{ if field.parts[0].source == "constant" }"${base64encode(join("", field.parts[*].value))}"%{ else }%{ if field.parts[0].source == "json" }#if($raw${field.parts[0].id}.startsWith('"'))"$util.base64Encode($input.path('${field.parts[0].value}'))"#else"$util.base64Encode($raw${field.parts[0].id})"#end%{ else }"$util.base64Encode($raw${field.parts[0].id})"%{ endif }%{ endif }%{ endif }%{ if field.optional }#end%{ endif }
+%{ endfor ~}
+}%{ if entries }]}%{ endif }
