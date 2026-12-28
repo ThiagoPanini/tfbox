@@ -36,6 +36,15 @@ resource "aws_lambda_permission" "authorizer" {
   source_arn    = "${aws_api_gateway_rest_api.this.execution_arn}/authorizers/*"
   function_name = join(":", slice(split(":", each.value.arn), 0, 7))
   qualifier     = try(split(":", each.value.arn)[7], null)
+
+  # AWS adds a permission only to a function of the account and region of who asks. The account of a new API is only
+  # known at the apply.
+  lifecycle {
+    precondition {
+      condition     = split(":", each.value.arn)[3] == local.region && split(":", each.value.arn)[4] == local.account_id
+      error_message = "authorizers[\"${each.key}\"].lambda is a function of another account or region than the API: set permission = false, and have its owner let the API invoke it, with \"<execution_arn>/authorizers/*\" as source_arn."
+    }
+  }
 }
 
 # A warning and not an error: the same function may also serve something that waits longer, such as a queue.

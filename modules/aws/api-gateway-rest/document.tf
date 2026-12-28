@@ -396,7 +396,7 @@ locals {
           authorizerUri = "arn:${local.partition}:apigateway:${local.region}:lambda:path/2015-03-31/functions/${authorizer.lambda.arn}/invocations"
           identitySource = join(", ", concat(
             [for source in authorizer.lambda.identity_sources : startswith(source, "$request.") ? "method.request.${trimprefix(source, "$request.")}" : trimprefix(source, "$")],
-            authorizer.lambda.cache_ttl_in_seconds > 0 && authorizer.lambda.type == "request" ? ["context.httpMethod", "context.resourcePath"] : [],
+            authorizer.lambda.cache_ttl_in_seconds > 0 && authorizer.lambda.type == "request" ? ["context.httpMethod", "context.path"] : [],
           ))
           authorizerResultTtlInSeconds = authorizer.lambda.cache_ttl_in_seconds
         }) :

@@ -726,26 +726,26 @@ variable "contract" {
 
 variable "authorizers" {
   description = <<-EOT
-    Authorizers of the routes, by name, other than `public`, `iam` and `api_key`. A route asks one by naming it in `authorization`, or in the `security` of its operation in `contract`. Each one has exactly one of `jwt`, `lambda` and `cognito`.
+    Authorizers of the routes, by name, with letters, digits, hyphens and underscores, other than `public`, `iam` and `api_key`. A route asks one by naming it in `authorization`, or in the `security` of its operation in `contract`. AWS takes 10 authorizers in an API, unless it raises the quota. Each one has exactly one of `jwt`, `lambda` and `cognito`.
 
-    - `jwt`: checks the token of a login (JWT) from an OpenID Connect or OAuth 2.0 provider, with no function.
-      - `issuer`: URL of who issues the tokens, with `https://`, exactly as the `iss` of the token.
-      - `audience`: values of which the `aud` of the token, or its `client_id`, must be one.
-      - `identity_source`: header where the token is. Defaults to `$request.header.Authorization`.
-      - `algorithms`: signing algorithms taken. Defaults to `["RS256", "RS384", "RS512"]`.
-      - `claims`: claims that the token must have, each with this value.
-      - `other_issuers`: other issuers that the same route takes, each with its `issuer`, `audience` and `claims`.
-    - `lambda`: function of your own that decides, and answers with an IAM policy. The whole `lambda-function` module fits in it.
-      - `arn`: ARN of the function or of one of its aliases or versions.
-      - `permission`: whether the module lets the API invoke the function as an authorizer. Defaults to true.
-      - `type`: `request`, which receives the request, or `token`, which receives only the token. Defaults to `request`.
-      - `identity_sources`: values of the request that the function decides by. Defaults to `["$request.header.Authorization"]`.
-      - `cache_ttl_in_seconds`: how long an answer is kept for the same `identity_sources`, and, in a `request` one, for the same method and path. Defaults to 0, which asks the function about every request.
+    - `jwt`: checks the token of a login (JWT) from an OpenID Connect or OAuth 2.0 provider, with no function. A missing or invalid token gets 401, and one that lacks a scope or a claim that is asked, 403. AWS reads the document of each issuer every time it imports the API, so each issuer must be up, public and with a certificate of a known authority in every `apply` that changes the API. It keeps the keys of an issuer for up to 1 hour.
+      - `issuer`: URL of who issues the tokens, with `https://`, without query or fragment. The `iss` of the token must be the whole of it, a final slash included.
+      - `audience`: values of which the `aud` of the token, or its `client_id`, must be one, from 1 to 100.
+      - `identity_source`: header where the token is, the only place it may come from. Defaults to `$request.header.Authorization`.
+      - `algorithms`: signing algorithms taken, of RS256, RS384, RS512, ES256, ES384 and ES512. Defaults to `["RS256", "RS384", "RS512"]`.
+      - `claims`: up to 10 claims that the token must have, each with this value, other than `iss`, `aud`, `exp`, `nbf`, `iat`, `scope` and `scp`, which AWS checks by itself. A claim that is a list matches no value.
+      - `other_issuers`: up to 9 other issuers that the same route takes, each with its `issuer`, `audience` and `claims`.
+    - `lambda`: function of your own that decides, and answers with an IAM policy. The whole `lambda-function` module fits in it. On a private API, or with a `policy` that lets anyone in, a request that the function neither allows nor denies on its route goes through: to refuse it, answer with a Deny.
+      - `arn`: ARN of the function or of one of its aliases or versions, not with `:$LATEST`. `name` and the key of the authorizer have at most 76 characters together.
+      - `permission`: whether the module lets the API invoke the function as an authorizer. Set to false for a function of another account or region, whose owner writes the permission, with `<execution_arn>/authorizers/*` as `source_arn`. Defaults to true.
+      - `type`: `request`, whose function receives the request, or `token`, whose function receives only the token. Defaults to `request`.
+      - `identity_sources`: values that the function decides by, each one `$request.header.<name>`, `$request.querystring.<name>`, `$context.<name>` or `$stageVariables.<name>`. A `token` one takes a single header. In a `request` one, a request without one of them gets 401, and the function is not asked, whether it keeps answers or not. Defaults to `["$request.header.Authorization"]`.
+      - `cache_ttl_in_seconds`: how long an answer is kept for the same `identity_sources`, up to 3600. Defaults to 0, which asks the function about every request. The kept policy of a `token` one serves every route that asks it, so it must cover all of them. In a `request` one, the module adds the method and the path as called, `$context.path`, to the sources, so a yes to `/orders/1` is not a yes to `/orders/2` nor to another method. Each path is asked about once in the time.
       - `payload_format_version`: format of the event that the function receives. A REST API only sends `1.0`.
       - `simple_responses`: not taken by a REST API, whose authorizer answers with an IAM policy: only `false`.
-      - `timeout`: timeout of the function, in seconds, as the `lambda-function` module gives it.
+      - `timeout`: timeout of the function, in seconds, as the `lambda-function` module gives it. The module does not read it, because AWS does not document how long a REST API waits for the function of an authorizer.
     - `cognito`: asks a token of a user pool of Cognito. With `scopes` in the route, the access token; without, the ID token.
-      - `user_pool_arns`: ARNs of the user pools.
+      - `user_pool_arns`: ARNs of the user pools, at least one.
   EOT
   type = map(object({
     jwt = optional(object({
@@ -776,6 +776,169 @@ variable "authorizers" {
   }))
   default  = {}
   nullable = false
+
+  validation {
+    condition     = alltrue([for key in keys(var.authorizers) : can(regex("^[0-9A-Za-z_-]+$", key))])
+    error_message = "authorizers must have only keys with letters, digits, hyphens and underscores."
+  }
+
+  validation {
+    condition     = length(setintersection(keys(var.authorizers), ["public", "iam", "api_key"])) == 0
+    error_message = "authorizers must have no key \"public\" or \"iam\", which routes[*].authorization reserves, nor \"api_key\", the name AWS exports the key of a client with."
+  }
+
+  validation {
+    condition = alltrue([
+      for authorizer in var.authorizers : length([for kind in [authorizer.jwt, authorizer.lambda, authorizer.cognito] : true if kind != null]) == 1
+    ])
+    error_message = "authorizers[*] must have exactly one of jwt, lambda and cognito."
+  }
+
+  # AWS reads the document of the issuer under this URL, and compares it, in whole, with the iss of the token.
+  validation {
+    condition = alltrue(flatten([
+      for authorizer in var.authorizers : [
+        for jwt in authorizer.jwt[*] : [for issuer in concat([jwt.issuer], jwt.other_issuers[*].issuer) : can(regex("^https://[^?#\\s]+$", issuer))]
+      ]
+    ]))
+    error_message = "authorizers[*].jwt.issuer and authorizers[*].jwt.other_issuers[*].issuer must be a URL that starts with \"https://\", with no query and no fragment, exactly as the iss of the token."
+  }
+
+  # Without one, a token that was issued for anything else would do.
+  validation {
+    condition = alltrue(flatten([
+      for authorizer in var.authorizers : [
+        for jwt in authorizer.jwt[*] : [
+          for audience in concat([jwt.audience], jwt.other_issuers[*].audience) : try(length(audience) > 0 && length(audience) <= 100, false)
+        ]
+      ]
+    ]))
+    error_message = "authorizers[*].jwt.audience must have at least one value, and at most 100, and so must the audience of each of jwt.other_issuers."
+  }
+
+  validation {
+    condition     = alltrue([for authorizer in var.authorizers : try(length(authorizer.jwt.other_issuers) <= 9, true)])
+    error_message = "authorizers[*].jwt.other_issuers must have at most 9 issuers: AWS takes 10 in one authorizer, the one of jwt.issuer included."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for authorizer in var.authorizers : [
+        for jwt in authorizer.jwt[*] : [for claims in concat([jwt.claims], jwt.other_issuers[*].claims) : length(claims) <= 10]
+      ]
+    ]))
+    error_message = "authorizers[*].jwt.claims and authorizers[*].jwt.other_issuers[*].claims must have at most 10 claims each."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for authorizer in var.authorizers : [
+        for jwt in authorizer.jwt[*] : [
+          for claims in concat([jwt.claims], jwt.other_issuers[*].claims) : [for name in keys(claims) : !contains(["iss", "aud", "exp", "nbf", "iat", "scope", "scp"], name)]
+        ]
+      ]
+    ]))
+    error_message = "authorizers[*].jwt.claims and authorizers[*].jwt.other_issuers[*].claims must not name iss, aud, exp, nbf, iat, scope or scp, which AWS checks by itself: the issuer by jwt.issuer, the audience by jwt.audience and the scopes by routes[*].scopes."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for authorizer in var.authorizers : [
+        for jwt in authorizer.jwt[*] : [for claims in concat([jwt.claims], jwt.other_issuers[*].claims) : [for value in values(claims) : value != null]]
+      ]
+    ]))
+    error_message = "authorizers[*].jwt.claims and authorizers[*].jwt.other_issuers[*].claims must give each claim a value, not null."
+  }
+
+  validation {
+    condition = alltrue([
+      for authorizer in var.authorizers : authorizer.jwt == null ? true : try(length(authorizer.jwt.algorithms) > 0 && alltrue([for algorithm in authorizer.jwt.algorithms : can(regex("^(RS|ES)(256|384|512)$", algorithm))]), false)
+    ])
+    error_message = "authorizers[*].jwt.algorithms must have at least one of RS256, RS384, RS512, ES256, ES384 and ES512, and no other."
+  }
+
+  validation {
+    condition = alltrue([
+      for authorizer in var.authorizers : authorizer.jwt == null ? true : can(regex("^\\$request\\.header\\.[^\\s'{}$]+$", authorizer.jwt.identity_source))
+    ])
+    error_message = "authorizers[*].jwt.identity_source must be a header, such as \"$request.header.Authorization\": a jwt authorizer takes the token from nowhere else."
+  }
+
+  validation {
+    condition = alltrue([
+      for authorizer in var.authorizers : authorizer.lambda == null ? true : can(regex(local.function_arn, authorizer.lambda.arn))
+    ])
+    error_message = "authorizers[*].lambda.arn must be the ARN of a function, of one of its versions or of one of its aliases, such as \"arn:aws:lambda:us-east-1:123456789012:function:authorizer\". Not with \":$LATEST\", which AWS refuses in a permission: the ARN of the function already runs it."
+  }
+
+  # As in integrations: the statement_id of the permission of the function takes 100 characters.
+  validation {
+    condition = alltrue([
+      for key, authorizer in var.authorizers : authorizer.lambda == null ? true : length("${var.name}${key}") <= 76
+    ])
+    error_message = "authorizers keys of a function must have at most 76 characters minus the ones of name, so that the statement_id of its permission fits in 100."
+  }
+
+  validation {
+    condition = alltrue([
+      for authorizer in var.authorizers : authorizer.lambda == null ? true : contains(["request", "token"], authorizer.lambda.type)
+    ])
+    error_message = "authorizers[*].lambda.type must be \"request\", whose function receives the request, or \"token\", whose function receives only the token."
+  }
+
+  validation {
+    condition = alltrue([
+      for authorizer in var.authorizers : authorizer.lambda == null ? true : (
+        authorizer.lambda.cache_ttl_in_seconds >= 0 && authorizer.lambda.cache_ttl_in_seconds <= 3600 && floor(authorizer.lambda.cache_ttl_in_seconds) == authorizer.lambda.cache_ttl_in_seconds
+      )
+    ])
+    error_message = "authorizers[*].lambda.cache_ttl_in_seconds must be a whole number from 0, which keeps no answer, to 3600."
+  }
+
+  validation {
+    condition = alltrue(flatten([
+      for authorizer in var.authorizers : [
+        for lambda in authorizer.lambda[*] : [for source in lambda.identity_sources : can(regex("^\\$(request\\.(header|querystring)|context|stageVariables)\\.[^\\s'{}$,]+$", source))]
+      ]
+    ]))
+    error_message = "authorizers[*].lambda.identity_sources must each be \"$request.header.<name>\", \"$request.querystring.<name>\", \"$context.<name>\" or \"$stageVariables.<name>\"."
+  }
+
+  # The module adds the method and the path to these: without one of the caller, the answer to one would be the answer to all.
+  validation {
+    condition = alltrue([
+      for authorizer in var.authorizers : authorizer.lambda == null ? true : authorizer.lambda.cache_ttl_in_seconds <= 0 ? true : length(setsubtract(authorizer.lambda.identity_sources, ["$context.httpMethod", "$context.path", "$context.resourcePath"])) > 0
+    ])
+    error_message = "authorizers[*].lambda.identity_sources must name what identifies the caller, such as \"$request.header.Authorization\", with cache_ttl_in_seconds above 0."
+  }
+
+  validation {
+    condition = alltrue([
+      for authorizer in var.authorizers : authorizer.lambda == null ? true : authorizer.lambda.type != "token" ? true : (
+        length(authorizer.lambda.identity_sources) == 1 && can(regex("^\\$request\\.header\\.", authorizer.lambda.identity_sources[0]))
+      )
+    ])
+    error_message = "authorizers[*].lambda.identity_sources of a token authorizer must be one header, such as [\"$request.header.Authorization\"]: its function receives that value and nothing else."
+  }
+
+  validation {
+    condition = alltrue([
+      for authorizer in var.authorizers : authorizer.lambda == null ? true : coalesce(authorizer.lambda.payload_format_version, "1.0") == "1.0"
+    ])
+    error_message = "authorizers[*].lambda.payload_format_version must be \"1.0\" or left out: a REST API sends an authorizer only the event of format 1.0. Write the function for it, or use the api-gateway module."
+  }
+
+  validation {
+    condition     = alltrue([for authorizer in var.authorizers : authorizer.lambda == null ? true : authorizer.lambda.simple_responses != true])
+    error_message = "authorizers[*].lambda.simple_responses must be false or left out: the authorizer of a REST API answers with an IAM policy. Have the function return one, or use the api-gateway module."
+  }
+
+  validation {
+    condition = alltrue([
+      for authorizer in var.authorizers : authorizer.cognito == null ? true : try(length(authorizer.cognito.user_pool_arns) > 0 && alltrue([for arn in authorizer.cognito.user_pool_arns : can(regex("^arn:aws[a-z-]*:cognito-idp:[a-z0-9-]+:[0-9]{12}:userpool/.+$", arn))]), false)
+    ])
+    error_message = "authorizers[*].cognito.user_pool_arns must have at least one ARN of a user pool, such as \"arn:aws:cognito-idp:us-east-1:123456789012:userpool/us-east-1_Abc123\"."
+  }
 }
 
 variable "cors" {
