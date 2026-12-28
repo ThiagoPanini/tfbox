@@ -670,11 +670,18 @@ def authorizations():
     return [(IAM_ACTIONS.get(operation, operation), resource, None) for resource in named or ["*"]]
 
 
+def like(value, pattern):
+    """fnmatchcase, after what rules out most patterns: the text before the first wildcard. Each call of this CLI
+    is a new process, which would compile some hundreds of patterns of the role, and that is most of its time."""
+    literal = re.split(r"[*?[]", pattern, maxsplit=1)[0]
+    return value.startswith(literal) and fnmatch.fnmatchcase(value, pattern)
+
+
 def check_permission():
     def covers(statement, element, value):
         # To IAM, ${*} is an asterisk and not a wildcard.
         patterns = [item.replace("${*}", "[*]") for item in as_list(statement.get(element) or statement[f"Not{element}"])]
-        return any(fnmatch.fnmatchcase(value, pattern) for pattern in patterns) == (element in statement)
+        return any(like(value, pattern) for pattern in patterns) == (element in statement)
 
     statements = role_statements()
     for action, resource, part_of in authorizations():
