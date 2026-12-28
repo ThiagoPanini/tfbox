@@ -287,6 +287,32 @@ TF
 defect region-of-a-one-line-provider standard 'tests/unit.tftest.hcl: must not set the region'
 printf '\nprovider "aws" { region = "ca-central-1" }\n' >>"$copy/tests/unit.tftest.hcl"
 
+# The same as defect, with a web ACL of its own in an example, of a region and a scope.
+web_acl_defect() {
+  defect "$1" standard "$2"
+  cat >>"$copy/examples/complete/main.tf" <<TF
+
+resource "aws_wafv2_web_acl" "main" {
+  region = "$3"
+  name   = "\${var.name_prefix}complete"
+  scope  = "$4"
+
+  default_action {
+    allow {}
+  }
+}
+TF
+}
+
+# AWS only has a web ACL of CloudFront in us-east-1: its region does not say where the example runs.
+web_acl_defect region-of-a-cloudfront-web-acl '] passed' us-east-1 CLOUDFRONT
+web_acl_defect region-of-a-regional-web-acl 'examples/complete/main.tf: must not set the region' us-east-1 REGIONAL
+web_acl_defect another-region-of-a-web-acl 'examples/complete/main.tf: must not set the region' ca-central-1 CLOUDFRONT
+
+# The provider would take the whole example to that region.
+defect global-region-of-a-provider standard 'examples/basic/main.tf: must not set the region'
+printf '\nprovider "aws" {\n  region = "us-east-1"\n}\n' >>"$copy/examples/basic/main.tf"
+
 defect fixed-zone standard 'examples/basic/main.tf: must not fix an availability zone'
 printf '\nlocals {\n  zones = ["ca-central-1a", "ca-central-1b"]\n}\n' >>"$copy/examples/basic/main.tf"
 
