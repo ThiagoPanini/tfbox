@@ -19,7 +19,7 @@ Terraform modules for AWS, secure by default and versioned one by one. Every ver
 | [`iam-role`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95iam%E2%80%92role) | IAM role, with its policies written as template files |
 | [`lambda-function`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95lambda%E2%80%92function) | Lambda function from a directory of code, with its log group and, optionally, a schedule and access to a VPC |
 | [`lambda-layer`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95lambda%E2%80%92layer) | Lambda layer from a list of Python requirements |
-| [`load-balancer`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95load%E2%80%92balancer) | Application or Network Load Balancer for several services to share, with HTTPS, the redirect from HTTP and, optionally, a security group, logs and fixed addresses |
+| [`load-balancer`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95load%E2%80%92balancer) | Application or Network Load Balancer for several services to share, with HTTPS, the redirect from HTTP and, optionally, a security group, logs, fixed addresses and a WAF web ACL |
 | [`rds-instance`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95rds%E2%80%92instance) | Private and encrypted RDS database of any engine but Aurora, with a generated password and the connection strings of each application in Secrets Manager and, optionally, read replicas, a second zone, a restore from a backup and a copy of the backups in another region |
 | [`route53-zone`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95route53%E2%80%92zone) | Public Route 53 zone of a domain or of a subdomain, with its records and, optionally, the log of its DNS queries |
 | [`s3-bucket`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95s3%E2%80%92bucket) | Private S3 bucket that keeps deleted objects for 35 days, with lifecycle rules, policies of several owners and, optionally, a KMS key, logs of AWS services, CORS, notifications, an object lock and replication |
@@ -27,6 +27,7 @@ Terraform modules for AWS, secure by default and versioned one by one. Every ver
 | [`sns-topic`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95sns%E2%80%92topic) | SNS topic, standard or FIFO, with its subscriptions |
 | [`sqs-queue`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95sqs%E2%80%92queue) | SQS queue, standard or FIFO, with an optional dead-letter queue |
 | [`vpc`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95vpc) | VPC with public, private and isolated subnets in each Availability Zone, free access to S3 and DynamoDB and, optionally, NAT gateways, endpoints of other services and a flow log |
+| [`waf-web-acl`](https://github.com/ThiagoPanini/tfbox/wiki/aws%E2%88%95waf%E2%80%92web%E2%80%92acl) | AWS WAF web ACL that blocks common attacks, addresses of bad reputation and floods from one address, for CloudFront, a load balancer or a REST API, with exceptions by path, rules of your own, a rehearsal mode and masked logs |
 
 Each link goes to the page of the module on the Wiki, with its design decisions, inputs, outputs and changelog.
 
