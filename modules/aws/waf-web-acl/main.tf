@@ -58,10 +58,11 @@ locals {
         name        = rule.name
         blocks      = try(length(rule.action[0].block), 0) > 0
         only_counts = try(length(rule.action[0].count), 0) > 0
-        # The label of a rule is its name, but for the case and one rule.
+        # The label of a rule is its name, but for the case and one rule. It comes after the group, as in
+        # awswaf:managed:aws:core-rule-set:SizeRestrictions_Body: AWS sends no namespace for its own groups.
         label = try(one([
-          for label in group.available_labels : "${group.label_namespace}${trimprefix(label.name, group.label_namespace)}"
-          if lower(trimprefix(label.name, group.label_namespace)) == lower(rule.name == "UserAgent_BadBots_HEADER" ? "BadBots_Header" : rule.name)
+          for label in group.available_labels : label.name
+          if lower(try(regex("^awswaf:managed:[^:]+:[^:]+:(.+)$", label.name)[0], "")) == lower(rule.name == "UserAgent_BadBots_HEADER" ? "BadBots_Header" : rule.name)
         ]), null)
       }
     }
@@ -379,7 +380,7 @@ resource "aws_wafv2_web_acl" "this" {
     }
     precondition {
       condition     = length(local.unfit_exceptions) == 0
-      error_message = "exceptions name a rule that is also in rule_actions, that does not block or that adds no label of its own: ${join(", ", local.unfit_exceptions)}. To let such a rule pass, use unless in its group, or rule_actions. DIAGNOSTIC found=${jsonencode({ for rule in local.unfit_exceptions : rule => local.excepted[rule].found })} common=${jsonencode(try({ namespace = data.aws_wafv2_managed_rule_group.this["common"].label_namespace, labels = data.aws_wafv2_managed_rule_group.this["common"].available_labels, rules = data.aws_wafv2_managed_rule_group.this["common"].rules }, null))}"
+      error_message = "exceptions name a rule that is also in rule_actions, that does not block or that adds no label of its own: ${join(", ", local.unfit_exceptions)}. To let such a rule pass, use unless in its group, or rule_actions."
     }
     precondition {
       condition     = length(local.unknown_rule_actions) == 0

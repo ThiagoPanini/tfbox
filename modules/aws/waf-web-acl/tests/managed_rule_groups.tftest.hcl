@@ -16,7 +16,7 @@ override_data {
   target = data.aws_wafv2_managed_rule_group.this["common"]
   values = {
     region          = "ca-central-1"
-    label_namespace = "awswaf:managed:aws:core-rule-set:"
+    label_namespace = null
     available_labels = [
       { name = "awswaf:managed:aws:core-rule-set:SizeRestrictions_Body" },
       { name = "awswaf:managed:aws:core-rule-set:CrossSiteScripting_Body" },
@@ -126,7 +126,7 @@ run "adds_a_group_by_its_name_with_what_the_caller_says" {
   override_data {
     target = data.aws_wafv2_managed_rule_group.this["sql"]
     values = {
-      label_namespace  = "awswaf:managed:aws:sql-database:"
+      label_namespace  = null
       available_labels = [{ name = "awswaf:managed:aws:sql-database:SQLi_Body" }]
       rules            = [{ name = "SQLi_BODY", action = [{ allow = [], block = [{ custom_response = [] }], captcha = [], challenge = [], count = [] }] }]
     }

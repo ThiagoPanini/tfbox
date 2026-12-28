@@ -16,7 +16,7 @@ override_data {
   target = data.aws_wafv2_managed_rule_group.this["common"]
   values = {
     region          = "ca-central-1"
-    label_namespace = "awswaf:managed:aws:core-rule-set:"
+    label_namespace = null
     available_labels = [
       { name = "awswaf:managed:aws:core-rule-set:SizeRestrictions_Body" },
       { name = "awswaf:managed:aws:core-rule-set:CrossSiteScripting_Body" },
@@ -127,7 +127,7 @@ run "refuses_an_exception_of_a_rule_that_two_groups_have" {
   override_data {
     target = data.aws_wafv2_managed_rule_group.this["vendor"]
     values = {
-      label_namespace  = "awswaf:managed:vendor:some:"
+      label_namespace  = null
       available_labels = [{ name = "awswaf:managed:vendor:some:CrossSiteScripting_Body" }]
       rules            = [{ name = "CrossSiteScripting_BODY", action = [{ allow = [], block = [{ custom_response = [] }], captcha = [], challenge = [], count = [] }] }]
     }

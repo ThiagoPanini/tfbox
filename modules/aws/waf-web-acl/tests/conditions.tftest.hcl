@@ -23,7 +23,7 @@ override_data {
   target = data.aws_wafv2_managed_rule_group.this["common"]
   values = {
     region          = "ca-central-1"
-    label_namespace = "awswaf:managed:aws:core-rule-set:"
+    label_namespace = null
     available_labels = [
       { name = "awswaf:managed:aws:core-rule-set:SizeRestrictions_Body" },
       { name = "awswaf:managed:aws:core-rule-set:CrossSiteScripting_Body" },

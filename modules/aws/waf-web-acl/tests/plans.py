@@ -38,7 +38,6 @@ def answer(operation, request, _):
         prefix = f"awswaf:managed:aws:{namespace}:"
         return {
             "Capacity": 1,
-            "LabelNamespace": prefix,
             "AvailableLabels": [{"Name": prefix + label} for _, label in rules.values()],
             "Rules": [{"Name": name, "Action": {action: {}}} for name, (action, _) in rules.items()],
         }
