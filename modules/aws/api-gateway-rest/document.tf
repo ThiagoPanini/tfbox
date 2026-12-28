@@ -1,6 +1,4 @@
 locals {
-  account_id = try(split(":", aws_api_gateway_rest_api.this.execution_arn)[4], null)
-
   # What each integration becomes. A function of this account is named by a stage variable, so that the document
   # stays known when the function is new. One of another account goes by its ARN, which AWS takes in no variable.
   function_uris = { for key, integration in var.integrations : key => format(

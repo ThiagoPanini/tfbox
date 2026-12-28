@@ -1,7 +1,8 @@
 locals {
   # From the API and not from data sources, which wait for the apply when the call has depends_on.
-  partition = try(split(":", aws_api_gateway_rest_api.this.execution_arn)[1], null)
-  region    = aws_api_gateway_rest_api.this.region
+  partition  = try(split(":", aws_api_gateway_rest_api.this.execution_arn)[1], null)
+  region     = aws_api_gateway_rest_api.this.region
+  account_id = try(split(":", aws_api_gateway_rest_api.this.execution_arn)[4], null)
 
   # TLS 1.2 and 1.3, forward secrecy and post-quantum keys: the pair of the policy of the load-balancer module.
   security_policy = "SecurityPolicy_TLS13_1_2_PFS_PQ_2025_09"

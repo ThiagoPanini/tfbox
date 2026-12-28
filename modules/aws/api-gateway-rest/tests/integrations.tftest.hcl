@@ -605,3 +605,283 @@ run "takes_every_form_of_a_value_of_the_request" {
     error_message = "Each value must be written as the REST API takes it."
   }
 }
+
+run "rejects_a_key_with_other_characters" {
+  command = plan
+
+  variables {
+    integrations = { "my site" = { mock = {} } }
+    routes       = { "GET /a" = { integration = "my site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_two_destinations_in_one_integration" {
+  command = plan
+
+  variables {
+    integrations = { site = { mock = {}, http = { url = "https://example.com" } } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+# AWS takes no permission for $LATEST: the ARN of the function already runs it.
+run "rejects_the_latest_version_of_a_function_by_name" {
+  command = plan
+
+  variables {
+    integrations = { site = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders:$LATEST" } } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_a_listener_that_is_not_the_arn_of_one" {
+  command = plan
+
+  variables {
+    integrations = { site = { load_balancer = { listener_arn = null } } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_a_security_group_without_its_id" {
+  command = plan
+
+  variables {
+    integrations = { site = { load_balancer = { listener_arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/app/shop/50dc6c495c0c9188/f2f7dc8efc522ab2", security_group = { id = null } } } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_the_same_rule_twice" {
+  command = plan
+
+  variables {
+    integrations = {
+      site  = { load_balancer = { listener_arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/app/shop/50dc6c495c0c9188/f2f7dc8efc522ab2", security_group = { id = "sg-0balancer" } } }
+      other = { load_balancer = { listener_arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/app/shop/50dc6c495c0c9188/f2f7dc8efc522ab2", security_group = { id = "sg-0balancer" } } }
+    }
+    routes = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_a_load_balancer_without_a_link" {
+  command = plan
+
+  variables {
+    integrations = { site = { load_balancer = { listener_arn = "arn:aws:elasticloadbalancing:ca-central-1:123456789012:listener/app/shop/50dc6c495c0c9188/f2f7dc8efc522ab2" } } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+    vpc_link     = null
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_a_url_without_encryption" {
+  command = plan
+
+  variables {
+    integrations = { site = { http = { url = "http://example.com" } } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_a_wait_of_less_than_50_milliseconds" {
+  command = plan
+
+  variables {
+    integrations = { site = { mock = {}, timeout_in_seconds = 0.01 } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_a_wait_of_more_than_300_seconds" {
+  command = plan
+
+  variables {
+    integrations = { site = { http = { url = "https://example.com" }, timeout_in_seconds = 301 } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_a_stream_of_more_than_900_seconds" {
+  command = plan
+
+  variables {
+    integrations = { site = { http = { url = "https://example.com" }, timeout_in_seconds = 901, response_streaming = true } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_a_fraction_of_a_millisecond" {
+  command = plan
+
+  variables {
+    integrations = { site = { mock = {}, timeout_in_seconds = 1.0005 } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_a_stream_of_a_fixed_answer" {
+  command = plan
+
+  variables {
+    integrations = { site = { mock = {}, response_streaming = true } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_a_status_code_below_200" {
+  command = plan
+
+  variables {
+    integrations = { site = { mock = { status_code = 199 } } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_a_status_code_above_599" {
+  command = plan
+
+  variables {
+    integrations = { site = { mock = { status_code = 600 } } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_a_status_code_that_is_not_whole" {
+  command = plan
+
+  variables {
+    integrations = { site = { mock = { status_code = 200.5 } } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "rejects_a_key_that_overflows_the_statement_id" {
+  command = plan
+
+  variables {
+    integrations = { "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk" = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders" } } }
+    routes       = { "GET /a" = { integration = "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk", authorization = "public" } }
+  }
+
+  expect_failures = [var.integrations]
+}
+
+run "takes_a_key_that_fills_the_statement_id" {
+  command = plan
+
+  variables {
+    integrations = { "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk" = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders" } } }
+    routes       = { "GET /a" = { integration = "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk", authorization = "public" } }
+  }
+
+  assert {
+    condition     = length(aws_lambda_permission.integration["kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"].statement_id) == 100
+    error_message = "The longest key must fill the statement_id."
+  }
+}
+
+# The longer waits take a higher quota of AWS, so they are left out of the apply of the examples.
+run "waits_up_to_300_seconds_and_900_for_a_stream" {
+  command = plan
+
+  variables {
+    integrations = {
+      url    = { http = { url = "https://example.com" }, timeout_in_seconds = 300 }
+      stream = { http = { url = "https://example.com" }, timeout_in_seconds = 900, response_streaming = true }
+    }
+    routes = {
+      "GET /url"    = { integration = "url", authorization = "public" }
+      "GET /stream" = { integration = "stream", authorization = "public" }
+    }
+  }
+
+  assert {
+    condition     = [for path in ["/url", "/stream"] : jsondecode(aws_api_gateway_rest_api_put.this.body).paths[path].get["x-amazon-apigateway-integration"].timeoutInMillis] == [300000, 900000]
+    error_message = "The API must wait as long as asked."
+  }
+}
+
+run "warns_when_the_function_may_run_longer_than_the_api_waits" {
+  command = plan
+
+  variables {
+    integrations = { site = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders", timeout = 11 }, timeout_in_seconds = 10 } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [check.function_timeout]
+}
+
+run "does_not_warn_when_the_api_waits_for_the_whole_function" {
+  command = plan
+
+  variables {
+    integrations = { site = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders", timeout = 10 }, timeout_in_seconds = 10 } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+}
+
+# The API is the one of another account here, so that the example ARNs keep the account of the documentation of AWS.
+run "rejects_the_permission_of_a_function_of_another_account" {
+  command = plan
+
+  override_resource {
+    target          = aws_api_gateway_rest_api.this
+    override_during = plan
+    values = {
+      id            = "a1b2c3d4e5"
+      region        = "ca-central-1"
+      execution_arn = "arn:aws:execute-api:ca-central-1:another-account:a1b2c3d4e5"
+    }
+  }
+
+  variables {
+    integrations = { site = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:orders" } } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [aws_lambda_permission.integration]
+}
+
+run "rejects_the_permission_of_a_function_of_another_region" {
+  command = plan
+
+  variables {
+    integrations = { site = { lambda = { arn = "arn:aws:lambda:us-east-1:123456789012:function:orders" } } }
+    routes       = { "GET /a" = { integration = "site", authorization = "public" } }
+  }
+
+  expect_failures = [aws_lambda_permission.integration]
+}

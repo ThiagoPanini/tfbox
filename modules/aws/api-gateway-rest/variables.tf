@@ -1,4 +1,8 @@
 locals {
+  # The ARN of a function, of a version or of an alias. The character class leaves out $LATEST, which
+  # AWS refuses as the qualifier of a permission.
+  function_arn = "^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[0-9A-Za-z_-]+(:[0-9A-Za-z_-]+)?$"
+
   # What of the request a value may read, without its $. A name has neither spaces, quotes nor braces.
   request_value = "request\\.(body(\\.[^\\s'{}$]+)?|(header|querystring|path)\\.\\$?[^\\s'{}$]+)"
 }
@@ -88,10 +92,96 @@ variable "integrations" {
   nullable = false
 
   validation {
+    condition     = alltrue([for key in keys(var.integrations) : can(regex("^[0-9A-Za-z_-]+$", key))])
+    error_message = "integrations must have only keys with letters, digits, hyphens and underscores."
+  }
+
+  validation {
     condition = alltrue([
-      for integration in var.integrations : integration.lambda == null ? true : can(regex("^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[0-9A-Za-z_-]+(:[0-9A-Za-z_-]+)?$", integration.lambda.arn))
+      for integration in var.integrations : length([
+        for destination in [integration.lambda, integration.load_balancer, integration.service_discovery, integration.http, integration.service, integration.mock] : true if destination != null
+      ]) == 1
     ])
-    error_message = "integrations[*].lambda.arn must be the ARN of a function, of one of its versions or of one of its aliases, such as \"arn:aws:lambda:us-east-1:123456789012:function:orders\"."
+    error_message = "integrations[*] must have exactly one destination: lambda, load_balancer, http, service or mock."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.lambda == null ? true : can(regex(local.function_arn, integration.lambda.arn))
+    ])
+    error_message = "integrations[*].lambda.arn must be the ARN of a function, of one of its versions or of one of its aliases, such as \"arn:aws:lambda:us-east-1:123456789012:function:orders\". Not with \":$LATEST\", which AWS refuses in a permission: the ARN of the function already runs it."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.load_balancer == null ? true : can(regex("^arn:aws[a-z-]*:elasticloadbalancing:[a-z0-9-]+:[0-9]{12}:listener/(app|net)/.+$", integration.load_balancer.listener_arn))
+    ])
+    error_message = "integrations[*].load_balancer.listener_arn must be the ARN of a listener of an Application or Network Load Balancer, such as \"arn:aws:elasticloadbalancing:us-east-1:123456789012:listener/app/main/50dc6c495c0c9188/f2f7dc8efc522ab2\". A null usually comes from a load balancer that does not have the listener, such as the output https_listener_arn of a load-balancer module without https."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.load_balancer == null ? true : integration.load_balancer.security_group == null ? true : integration.load_balancer.security_group.id != null
+    ])
+    error_message = "integrations[*].load_balancer.security_group.id must be the ID of the security group of the load balancer. To have no rule written, leave out the whole security_group."
+  }
+
+  # Checked once the IDs are known, which they are when the load balancer already exists.
+  validation {
+    condition = var.vpc_link == null ? true : length(distinct([
+      for integration in var.integrations : jsonencode([integration.load_balancer.security_group.id, integration.load_balancer.port])
+      if integration.load_balancer == null ? false : integration.load_balancer.security_group != null
+      ])) == length([
+      for integration in var.integrations : true
+      if integration.load_balancer == null ? false : integration.load_balancer.security_group != null
+    ])
+    error_message = "integrations[*].load_balancer.security_group must be declared in only one of the integrations on the same load balancer and port: the module writes one rule in each group, and AWS refuses a second one."
+  }
+
+  validation {
+    condition = var.vpc_link != null || var.vpc_link_id != null ? true : alltrue([
+      for integration in var.integrations : integration.load_balancer == null
+    ])
+    error_message = "integrations[*].load_balancer is in the private network: set vpc_link, to create a link to it, or vpc_link_id, to use one that exists."
+  }
+
+  # Over HTTP, the requests would cross the internet in clear.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.http == null ? true : can(regex("^https://\\S+$", integration.http.url))
+    ])
+    error_message = "integrations[*].http.url must be a URL that starts with \"https://\"."
+  }
+
+  # A wait above 29 seconds takes a higher quota of AWS, which the module cannot know of.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations :
+      integration.timeout_in_seconds >= 0.05 && integration.timeout_in_seconds <= (integration.response_streaming ? 900 : 300) && tonumber(format("%.3f", integration.timeout_in_seconds)) == integration.timeout_in_seconds
+    ])
+    error_message = "integrations[*].timeout_in_seconds must be from 0.05 to 300, or to 900 with response_streaming, with at most 3 decimal places."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : !integration.response_streaming || integration.lambda != null || integration.load_balancer != null || integration.http != null
+    ])
+    error_message = "integrations[*].response_streaming is only of lambda, load_balancer and http: a service and a fixed answer come whole."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.mock == null ? true : integration.mock.status_code >= 200 && integration.mock.status_code <= 599 && floor(integration.mock.status_code) == integration.mock.status_code
+    ])
+    error_message = "integrations[*].mock.status_code must be a status code from 200 to 599."
+  }
+
+  # The statement_id of the permission takes 100 characters, and the module adds 24 of its own.
+  validation {
+    condition = alltrue([
+      for key, integration in var.integrations : integration.lambda == null ? true : length("${var.name}${key}") <= 76
+    ])
+    error_message = "integrations keys of a function must have at most 76 characters minus the ones of name, so that the statement_id of its permission fits in 100."
   }
 
   validation {
