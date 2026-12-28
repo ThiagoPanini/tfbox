@@ -281,6 +281,7 @@ CASES = {
     # A source that is not encrypted gives an open cluster without a key, which only shows after AWS creates it.
     "restored-open": case(call(restore='{ snapshot = "open" }'), state(snapshot_identifier="open", storage_encrypted=False, kms_key_id=""), refused=OPEN_REFUSED),
     "cloned-open": case(call(restore='{ clone_of = "old" }'), state(restore_to_point_in_time=CLONE, storage_encrypted=False, kms_key_id=""), refused=OPEN_REFUSED),
+    "replica-open": case(call(replica_of=REPLICA_OF), replica(storage_encrypted=False, kms_key_id=""), refused="write encryption.kms_key_arn and keep replica_of"),
     "restored-with-its-own-key": case(
         call(restore='{ snapshot = "open" }', encryption=f'{{ kms_key_arn = "arn:aws:kms:ca-central-1:{ACCOUNT}:key/9" }}'),
         state(snapshot_identifier="open", kms_key_id=f"arn:aws:kms:ca-central-1:{ACCOUNT}:key/9"),

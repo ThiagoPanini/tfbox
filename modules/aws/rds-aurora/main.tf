@@ -355,11 +355,11 @@ resource "aws_rds_cluster" "this" {
     }
 
     # Nothing tells before AWS creates the cluster that its source is not encrypted, so the message of an open one
-    # says how to drop it, which has no instance yet. Only a snapshot takes a key then: AWS refuses it in a clone
-    # or a point in time of such a source.
+    # says how to drop it, which has no instance yet. A replica and a snapshot take a key then: AWS refuses it in
+    # a clone or a point in time of such a source.
     postcondition {
       condition     = self.storage_encrypted && (var.encryption.kms_key_arn == null ? true : self.kms_key_id == var.encryption.kms_key_arn)
-      error_message = self.storage_encrypted ? "encryption cannot change, and this cluster is encrypted with the key ${coalesce(self.kms_key_id, "that AWS manages")}. Write that key in encryption.kms_key_arn or take it out, or copy a snapshot with the new key and restore the copy into another cluster." : "encryption cannot change, and this cluster is not encrypted, as its source. To have it encrypted, restore a snapshot of the source with a key: write restore.snapshot and encryption.kms_key_arn, in the place of clone_of, point_in_time or replica_of, because AWS refuses a key in a clone or a point in time of a source that is not encrypted. First delete this cluster, which has no instance yet: aws rds modify-db-cluster --db-cluster-identifier ${var.name} --no-deletion-protection, then aws rds delete-db-cluster --db-cluster-identifier ${var.name} --skip-final-snapshot."
+      error_message = self.storage_encrypted ? "encryption cannot change, and this cluster is encrypted with the key ${coalesce(self.kms_key_id, "that AWS manages")}. Write that key in encryption.kms_key_arn or take it out, or copy a snapshot with the new key and restore the copy into another cluster." : var.replica_of != null ? "encryption cannot change, and this cluster is not encrypted, as its source. To have it encrypted, write encryption.kms_key_arn and keep replica_of. First delete this cluster, which has no instance yet: aws rds modify-db-cluster --db-cluster-identifier ${var.name} --no-deletion-protection, then aws rds delete-db-cluster --db-cluster-identifier ${var.name} --skip-final-snapshot." : "encryption cannot change, and this cluster is not encrypted, as its source. To have it encrypted, restore a snapshot of the source with a key: write restore.snapshot and encryption.kms_key_arn, in the place of clone_of or point_in_time, because AWS refuses a key in a clone or a point in time of a source that is not encrypted. First delete this cluster, which has no instance yet: aws rds modify-db-cluster --db-cluster-identifier ${var.name} --no-deletion-protection, then aws rds delete-db-cluster --db-cluster-identifier ${var.name} --skip-final-snapshot."
     }
 
     # AWS never takes the serverless range back, and the provider would propose it in every plan

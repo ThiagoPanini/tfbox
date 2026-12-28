@@ -295,7 +295,7 @@ variable "encryption" {
   description = <<-EOT
     Encryption at rest of the disk and the backups, which is always on. It cannot change after the cluster is created.
 
-    - `kms_key_arn`: ARN of a KMS key of yours. By default, the key that AWS manages for RDS, or with `restore` or `replica_of` the key of the source. In a restore of a snapshot or of a point in time, it can be another key. A source that is not encrypted only gives an encrypted cluster by a snapshot of it, restored with a key here: AWS refuses the key in a point in time and in a clone of such a source.
+    - `kms_key_arn`: ARN of a KMS key of yours. By default, the key that AWS manages for RDS, or with `restore` or `replica_of` the key of the source. In a restore of a snapshot or of a point in time, it can be another key. A source that is not encrypted takes a key here in `replica_of` and in a restore of a snapshot of it. AWS refuses one in a point in time and in a clone of such a source: take a snapshot of it first.
   EOT
   type = object({
     kms_key_arn = optional(string)
