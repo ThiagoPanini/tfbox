@@ -1,10 +1,47 @@
 locals {
+  # What each subtype of service requires, by the names AWS gives the parameters, what else it takes, and what is not
+  # text. document.tf has these tables too, from which it writes the templates: tests/services.tftest.hcl keeps the two
+  # equal.
+  service_parameters = {
+    "AppConfig-GetConfiguration"       = ["Application", "ClientId", "Configuration", "Environment"]
+    "EventBridge-PutEvents"            = ["Detail", "DetailType", "Source"]
+    "Kinesis-PutRecord"                = ["Data", "PartitionKey", "StreamName"]
+    "SQS-DeleteMessage"                = ["QueueUrl", "ReceiptHandle"]
+    "SQS-PurgeQueue"                   = ["QueueUrl"]
+    "SQS-ReceiveMessage"               = ["QueueUrl"]
+    "SQS-SendMessage"                  = ["MessageBody", "QueueUrl"]
+    "StepFunctions-StartExecution"     = ["StateMachineArn"]
+    "StepFunctions-StartSyncExecution" = ["StateMachineArn"]
+    "StepFunctions-StopExecution"      = ["ExecutionArn"]
+  }
+  optional_parameters = {
+    "AppConfig-GetConfiguration"       = ["ClientConfigurationVersion"]
+    "EventBridge-PutEvents"            = ["EventBusName", "Resources", "Time", "TraceHeader"]
+    "Kinesis-PutRecord"                = ["ExplicitHashKey", "SequenceNumberForOrdering"]
+    "SQS-ReceiveMessage"               = ["AttributeNames", "MaxNumberOfMessages", "MessageAttributeNames", "ReceiveRequestAttemptId", "VisibilityTimeout", "WaitTimeSeconds"]
+    "SQS-SendMessage"                  = ["DelaySeconds", "MessageAttributes", "MessageDeduplicationId", "MessageGroupId", "MessageSystemAttributes"]
+    "StepFunctions-StartExecution"     = ["Input", "Name", "TraceHeader"]
+    "StepFunctions-StartSyncExecution" = ["Input", "Name", "TraceHeader"]
+    "StepFunctions-StopExecution"      = ["Cause", "Error"]
+  }
+  number_parameters = ["DelaySeconds", "MaxNumberOfMessages", "Time", "VisibilityTimeout", "WaitTimeSeconds"]
+  json_parameters   = ["AttributeNames", "MessageAttributeNames", "MessageAttributes", "MessageSystemAttributes", "Resources"]
+
   # The ARN of a function, of a version or of an alias. The character class leaves out $LATEST, which
   # AWS refuses as the qualifier of a permission.
   function_arn = "^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[0-9A-Za-z_-]+(:[0-9A-Za-z_-]+)?$"
 
   # What of the request a value may read, without its $. A name has neither spaces, quotes nor braces.
   request_value = "request\\.(body(\\.[^\\s'{}$]+)?|(header|querystring|path)\\.\\$?[^\\s'{}$]+)"
+  # A claim of the token may have any name, such as cognito:username. A mapping template ends any other name of $context
+  # at a character that is not of these.
+  claim_value    = "context\\.authorizer\\.claims\\.[^\\s'{}$]+"
+  template_value = "${local.request_value}|${local.claim_value}|context(\\.[0-9A-Za-z_-]+)+|stageVariables\\.[0-9A-Za-z_]+"
+  # What a parameter of JSON takes as it comes: the body, one of its fields or a claim, which a jwt authorizer gives as JSON.
+  body_value = "request\\.body(\\.[^\\s'{}$]+)?"
+  json_value = "^(\\$(${local.body_value}|${local.claim_value})|\\$\\{(${local.body_value}|${local.claim_value})\\})$"
+  # A text that is one value of the request, and nothing else.
+  one_template_value = "^(\\$(${local.template_value})|\\$\\{(${local.template_value})\\})$"
 }
 
 variable "name" {
@@ -185,6 +222,159 @@ variable "integrations" {
   }
 
   validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : (integration.service.subtype == null) != (integration.service.action == null)
+    ])
+    error_message = "integrations[*].service must have exactly one of subtype, for an action of the api-gateway module, with parameters, and action, for any other, with a template."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : integration.service.subtype == null ? true : integration.service.template == null && integration.service.method == "POST"
+    ])
+    error_message = "integrations[*].service.template and integrations[*].service.method are only of action: a subtype writes its own request."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : integration.service.subtype == null ? true : can(local.service_parameters[integration.service.subtype])
+    ])
+    error_message = "integrations[*].service.subtype must be one of: ${join(", ", keys(local.service_parameters))}."
+  }
+
+  # A subtype that is not one of them is left to the validation above.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : alltrue([
+        for name in keys(integration.service.parameters) : contains(
+          integration.service.subtype == null ? ["Region"] : try(concat(local.service_parameters[integration.service.subtype], lookup(local.optional_parameters, integration.service.subtype, []), ["Region"]), [name]),
+          name,
+        )
+      ])
+    ])
+    error_message = "integrations[*].service.parameters must have only the parameters that the subtype takes, besides Region, which is the only one with action. Unknown: ${join("; ", flatten([
+      for key, integration in var.integrations : [
+        for name in keys(integration.service.parameters) : "${name} of ${key}${try(", which takes ${join(", ", concat(local.service_parameters[integration.service.subtype], lookup(local.optional_parameters, integration.service.subtype, []), ["Region"]))}", "")}"
+        if !contains(try(concat(local.service_parameters[integration.service.subtype], lookup(local.optional_parameters, integration.service.subtype, []), ["Region"]), ["Region"]), name)
+      ] if integration.service != null
+    ]))}."
+  }
+
+  # Only the names are read, so that a value known at the apply does not defer the check.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : alltrue([
+        for name in try(local.service_parameters[integration.service.subtype], []) : contains(keys(integration.service.parameters), name)
+      ])
+    ])
+    error_message = "integrations[*].service.parameters must have every parameter that its subtype requires. Missing: ${join(", ", flatten([
+      for key, integration in var.integrations : [
+        for name in try(local.service_parameters[integration.service.subtype], []) : "${name} of ${key}"
+        if !contains(keys(integration.service.parameters), name)
+      ] if integration.service != null
+    ]))}."
+  }
+
+  # A null comes from an output with no value, and would reach AWS as a parameter that is not there.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : alltrue([
+        for name, value in integration.service.parameters : value != null
+        if contains(try(local.service_parameters[integration.service.subtype], []), name)
+      ])
+    ])
+    error_message = "integrations[*].service.parameters must give a value, not null, to every parameter that its subtype requires."
+  }
+
+  # A value written wrong would be sent as text, or read as nothing.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : alltrue([
+        for value in values(integration.service.parameters) : value == null ? true : can(regex("^\\$(${local.template_value})$", value)) || (
+          !can(regex("^\\$!?[A-Za-z_]", value)) && !can(regex("\\$(request|context|stageVariables)\\.|\\$\\{", replace(value, "/\\$\\{(${local.template_value})\\}/", "")))
+        )
+      ])
+    ])
+    error_message = "integrations[*].service.parameters must write a value of the request as \"$request.body\", \"$request.body.<field>\", \"$request.header.<name>\", \"$request.querystring.<name>\", \"$request.path.<name>\", \"$context.<name>\" or \"$stageVariables.<name>\", and, in the middle of a text, between braces, such as \"order-$${request.path.id}\". A name of $context has only letters, digits, _ and -, but the one of a claim, such as \"$context.authorizer.claims.cognito:username\"."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : alltrue([
+        for name, value in integration.service.parameters :
+        value == null ? true : name == "QueueUrl" ? can(regex("^https://[^/$]+/[^/$]+/[^/$]+$", value)) : name != "Region" ? true : can(regex("^[a-z0-9-]+$", value))
+      ])
+    ])
+    error_message = "integrations[*].service.parameters.QueueUrl must be the URL of the queue, such as the output url of the sqs-queue module, and integrations[*].service.parameters.Region a region, such as \"us-east-1\": both are constants, because they make the address of the request."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : alltrue([
+        for name, value in integration.service.parameters : value == null ? true : !contains(local.number_parameters, name) ? true : (
+          can(regex("^-?(0|[1-9][0-9]*)(\\.[0-9]+)?$", value)) || can(regex(local.one_template_value, value))
+        )
+      ])
+    ])
+    error_message = "integrations[*].service.parameters of a number, ${join(", ", local.number_parameters)}, must be one number, such as \"10\", or one value of the request, such as \"$request.querystring.delay\"."
+  }
+
+  # The template writes as JSON only the body and a claim. Any other value goes as text, which the service refuses.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : alltrue([
+        for name, value in integration.service.parameters : value == null ? true : !contains(local.json_parameters, name) ? true : (
+          can(regex(local.json_value, value)) ||
+          can(jsondecode(replace(value, "/\\$\\{[^}]*\\}/", "x")))
+        )
+      ])
+    ])
+    error_message = "integrations[*].service.parameters of JSON, ${join(", ", local.json_parameters)}, must be JSON, as jsonencode() writes it, with $${...} only inside its texts, or \"$request.body\", \"$request.body.<field>\" or, on routes of a jwt authorizer, a claim, such as \"$context.authorizer.claims.roles\". Any other value of the request would reach the service as text."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : alltrue([
+        for name, value in integration.service.parameters : value == null ? true : name != "Data" ? true : (
+          value != "" && (can(regex(local.one_template_value, value)) || !strcontains(value, "$${")) && !can(regex("context\\.authorizer\\.claims\\.", value))
+        )
+      ])
+    ])
+    error_message = "integrations[*].service.parameters.Data must be one value, not empty, a constant or one of the request, such as \"$request.body\", and not a claim of the token, which a jwt authorizer gives between quotes."
+  }
+
+  # The parameters of AppConfig go in the address, where nothing is joined.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : integration.service.subtype != "AppConfig-GetConfiguration" ? true : alltrue([
+        for value in values(integration.service.parameters) : value == null ? true : !strcontains(value, "$${") && !strcontains(value, "'")
+      ])
+    ])
+    error_message = "integrations[*].service.parameters of AppConfig-GetConfiguration must each be a constant without a single quote, or one value of the request, such as \"$request.header.x-client\", without braces."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : can(regex("^arn:aws[a-z-]*:iam::[0-9]{12}:role/.+$", integration.service.role_arn))
+    ])
+    error_message = "integrations[*].service.role_arn must be the ARN of an IAM role, such as \"arn:aws:iam::123456789012:role/api\"."
+  }
+
+  # A binary body reaches a template in base64. An action without a template, and AppConfig, have none.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.service == null ? true : (
+        integration.service.template == null && (integration.service.subtype == null || integration.service.subtype == "AppConfig-GetConfiguration")
+        ) ? true : !anytrue(flatten([
+          for type in integration.service.content_types : [
+            for binary in var.binary_media_types : contains([lower(type), "${split("/", lower(type))[0]}/*", "*/*"], lower(binary))
+          ]
+      ]))
+    ])
+    error_message = "integrations[*].service with a template takes none of the types of binary_media_types, whose bodies would reach it in base64: take the type out of binary_media_types or of service.content_types. \"*/*\" covers every type, so name the binary ones, such as \"image/png\"."
+  }
+
+  validation {
     condition     = alltrue([for integration in var.integrations : integration.service_discovery == null])
     error_message = "integrations[*].service_discovery is not taken by a REST API: put a load balancer in front, or use the api-gateway module."
   }
@@ -314,6 +504,17 @@ variable "routes" {
   validation {
     condition     = alltrue([for route in var.routes : route.cache == null ? true : route.authorization != "iam" || route.cache.shared])
     error_message = "routes[*].cache of a route with authorization \"iam\" needs shared = true: the same answer goes to everyone who may call it."
+  }
+
+  # A claim goes into the request as it comes, and only a jwt authorizer gives it as JSON.
+  validation {
+    condition = alltrue([
+      for route in var.routes : try(var.authorizers[route.authorization].jwt != null, false) ? true : !anytrue([
+        for name, value in try(var.integrations[route.integration].service.parameters, {}) :
+        contains(local.json_parameters, name) && can(regex("^\\$\\{?${local.claim_value}\\}?$", value))
+      ])
+    ])
+    error_message = "routes[*].authorization must be a jwt authorizer on a route of a service that reads a parameter of JSON from a claim, such as Resources = \"$context.authorizer.claims.roles\": only jwt gives a claim as JSON. Or write the JSON around it, as in jsonencode([\"$${context.authorizer.claims.roles}\"])."
   }
 }
 
