@@ -6,6 +6,7 @@ const key = crypto.createPrivateKey(process.env.KEY);
 const reply = (body) => ({ statusCode: 200, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 
 export async function handler(event) {
+  if (event.wait) return ready(event.wait);
   if (!event.requestContext) return prove(event);
 
   const issuer = `https://${event.requestContext.domainName}/${event.requestContext.stage}`;
@@ -26,6 +27,17 @@ export const stream = globalThis.awslambda?.streamifyResponse(async (event, outp
   }
   body.end();
 });
+
+// Three answers in a row, as not every node of AWS has a new stage at the same time.
+async function ready(issuer) {
+  for (let left = 90, answers = 0; left > 0; left--) {
+    const status = await fetch(`${issuer}/.well-known/openid-configuration`).then((got) => got.status, () => 0);
+    answers = status === 200 ? answers + 1 : 0;
+    if (answers === 3) return { issuer };
+    await new Promise((done) => setTimeout(done, 2000));
+  }
+  throw new Error(`no discovery document at ${issuer}`);
+}
 
 function token(issuer, claims) {
   const now = Math.floor(Date.now() / 1000);

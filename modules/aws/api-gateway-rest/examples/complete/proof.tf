@@ -12,6 +12,15 @@ module "issuer" {
   tags = { Name = "${var.name_prefix}issuer" }
 }
 
+# AWS reads the discovery document of an issuer as it takes the API that trusts it, and a new stage takes some seconds
+# to answer. The function returns once it does.
+resource "aws_lambda_invocation" "issuer" {
+  function_name = aws_lambda_function.proof["handler"].function_name
+  input         = jsonencode({ wait = "https://${module.issuer.host}/${module.issuer.stage_name}" })
+
+  depends_on = [module.issuer]
+}
+
 module "proof" {
   source = "../../"
 
@@ -64,8 +73,7 @@ module "proof" {
     }
   }
 
-  # The output of the stage, so that the documents of the issuer answer before this API asks them.
-  authorizers = { login = { jwt = { issuer = "https://${module.issuer.host}/${module.issuer.stage_name}", audience = ["proof"] } } }
+  authorizers = { login = { jwt = { issuer = jsondecode(aws_lambda_invocation.issuer.result).issuer, audience = ["proof"] } } }
 
   routes = {
     "GET /page"             = { integration = "page", authorization = "public" }
