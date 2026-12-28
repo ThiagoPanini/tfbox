@@ -175,14 +175,13 @@ O módulo relê a senha que guarda com a permissão dos [segredos de teste](#sec
 | Criar, mudar e apagar log groups `/aws/rds/instance/tfbox-test-*` | Pelo nome |
 | Criar e marcar o segredo de uma senha gerida pelo RDS, `rds!db-*` | Só quando o pedido vem de um serviço da AWS (`aws:ViaAWSService`). O nome não diz de que banco é, mas o papel só alcança bancos de teste |
 | Listar bancos, snapshots, grupos e assinaturas | A região inteira, porque a AWS não aceita condição |
-| Passar a role das métricas ao RDS (`rds.amazonaws.com`) | Pelo nome, `tfbox-test-*-monitoring` |
 
 | Nega | Por quê |
 | --- | --- |
 | Criar ou restaurar um banco com endereço público | `rds:PubliclyAccessible` |
 | Uma classe fora de `db.t3.micro`, `db.t4g.micro` e `db.t4g.small` | Custo. A chave `rds:DatabaseClass` não vem nos pedidos dos grupos, daí o `Null` |
 | Baixar logs, e exportar e compartilhar snapshot | Leem dados ou os levam para fora |
-| Dar uma role a um banco: passar ao RDS outra role, `rds:AddRoleToDBInstance` e `rds:RestoreDBInstanceFromS3` | A AWS usa o mesmo principal para a role das métricas e para a que o banco usa em outros serviços |
+| Passar uma role ao RDS | As métricas do sistema operacional e as roles de um banco ficam fora do apply real. Ligar as métricas pediria também um boundary que escrevesse no `RDSOSMetrics`, que a limpeza não apaga |
 
 ## Limpar sobras
 
@@ -216,7 +215,6 @@ O IAM não fecha estes pontos. Quem controla o código que roda numa branch `fea
 - O S3 pode chamar uma função de teste, e o IAM não exige `source_arn` em `lambda:AddPermission`: um exemplo que o omitisse abriria a função aos avisos de qualquer bucket, inclusive de outra conta.
 - **Um banco de teste que já exista pode virar público:** `rds:PubliclyAccessible` não vale em `ModifyDBInstance`. Os security groups de teste e a falta de dados limitam o estrago. Também não está provado que a negação veja um pedido de criação que não diz se o banco é público: sem grupo de subnets, ou no grupo `default`, o RDS o faria público.
 - **Um banco de teste que já exista pode crescer:** a AWS liga `rds:DatabaseClass` ao banco, e não está provado que numa mudança a chave traga a classe pedida, e não a atual.
-- O RDS só recebe roles `tfbox-test-*-monitoring`, mas o IAM não diz para quê: um grupo de opções de teste poderia citar uma delas. O boundary das roles de teste limita o que ela faz.
 - Num banco, o custo só é confinado pela classe. A política não olha o tamanho nem o desempenho do disco, a segunda zona nem quantos bancos há.
 - O IAM também não olha o modo de trava que um bucket dá por padrão aos objetos. Só o `check:standard` barra o `COMPLIANCE`. Como o papel não grava objeto, o estrago possível é um serviço da AWS entregar um log num bucket travado.
 - O IAM é global: o papel lista todas as roles da conta, com a política de confiança de cada uma, todas as políticas e todos os certificados de servidor, sem a chave. A listagem do S3 também mostra o nome dos buckets de todas as regiões.
