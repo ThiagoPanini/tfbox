@@ -24,7 +24,7 @@ cocogitto = "7.0.0"
 # Only the CI calls AWS with it.
 aws-cli = "2.44.7"
 # cfn-lint is a Python package: uv installs it from a locked dependency graph.
-python = "3.14.11"
+python = "3.15.3"
 uv = "0.14.0"
 "pypi:cfn-lint" = "1.64.0"
 # Only test:ci runs it, on the JavaScript that a module generates.

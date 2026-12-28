@@ -60,13 +60,13 @@ specifiers = ["1.64.0"]
 uv = { path = ".mise/locks/pypi-cfn-lint/1.64.0", digest = "sha256:53b787c120338574225d022cb2e3b58b5e08b7c1cd7582d622c61c6c2c4613b7" }
 
 [[tools.python]]
-version = "3.14.11"
+version = "3.15.3"
 backend = "core:python"
-specifiers = ["3.14.11"]
+specifiers = ["3.15.3"]
 
 [tools.python."platforms.linux-x64"]
-checksum = "sha256:af8720bd1e0d71d84f3da6cbf0d8ac93fc1bc381e868f173c880a3f134bd0b19"
-url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.14.11+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
+checksum = "sha256:8b24d2ebd7326059c68fabc9101526523421fc54b3a56e89e77b113111677da5"
+url = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.15.3+20261215-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz"
 provenance = "github-attestations"
 
 [[tools.shellcheck]]

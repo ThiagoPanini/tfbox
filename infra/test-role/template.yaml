@@ -255,7 +255,6 @@ Resources:
               - logs:Unmask
               - logs:CreateExportTask
               - logs:PutSubscriptionFilter
-              - lambda:Invoke*
               - lambda:CreateFunctionUrlConfig
               - lambda:UpdateFunctionUrlConfig
               - ecs:RunTask
@@ -351,7 +350,7 @@ Resources:
                   - apigateway.amazonaws.com
                   - s3.amazonaws.com
                   - vpc-flow-logs.amazonaws.com
-                  - monitoring.rds.amazonaws.com
+                  - rds.amazonaws.com
           # The second line is every policy of the role, and its boundary.
           - Sid: DenyTouchingOwnIdentity
             Effect: Deny
@@ -1159,6 +1158,12 @@ Resources:
             Effect: Deny
             Action: secretsmanager:GetSecretValue
             NotResource: !Sub arn:${AWS::Partition}:secretsmanager:ca-central-1:${AWS::AccountId}:secret:tfbox-test-*
+          # Secrets Manager only turns a rotation on if whoever asks may invoke the function,
+          # so this denial spares the rotation functions of the tests of secrets, and no other.
+          - Sid: DenyInvokeOfOtherFunctions
+            Effect: Deny
+            Action: lambda:Invoke*
+            NotResource: !Sub arn:${AWS::Partition}:lambda:ca-central-1:${AWS::AccountId}:function:tfbox-test-*-ss-*
 
   # Databases of RDS, with their logs and the secret that RDS keeps for them. The
   # denials of the first policy also apply to it.
@@ -1214,6 +1219,22 @@ Resources:
               - rds:DescribeDBParameterGroups
               - rds:DescribeOptionGroups
               - rds:DescribeEventSubscriptions
+            Resource: "*"
+          # AWS passes the role of the metrics, and a role that a database uses on
+          # other services, to the same principal. Only the first goes through: its
+          # name ends in -monitoring, and nothing attaches a role to a database.
+          - Sid: DenyPassingOtherRolesToDatabases
+            Effect: Deny
+            Action: iam:PassRole
+            NotResource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/tfbox-test-*-monitoring
+            Condition:
+              StringEquals:
+                iam:PassedToService: rds.amazonaws.com
+          - Sid: DenyGivingRolesToDatabases
+            Effect: Deny
+            Action:
+              - rds:AddRoleToDBInstance
+              - rds:RestoreDBInstanceFromS3
             Resource: "*"
           # They read the data of a database, or take it elsewhere.
           - Sid: DenyDataAccessAndSharing
