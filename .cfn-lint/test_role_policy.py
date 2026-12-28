@@ -2,6 +2,7 @@
 
 import json
 import re
+import subprocess
 from itertools import product
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from cfnlint.rules import CloudFormationLintRule, RuleMatch
 MAX_SIZE = 6144
 # Of a template that cloudformation deploy sends without a bucket, in bytes.
 MAX_SENT = 51200
+# What writes the template as apply.sh sends it, which runs it too.
+SHRINK = Path(__file__).resolve().parents[1] / "infra/test-role/shrink.awk"
 ACCOUNT = "123456789012"
 # The logical name of the permissions boundary of the roles of the tests.
 BOUNDARY = "TestRoleBoundary"
@@ -308,8 +311,8 @@ class TestRoleTemplateSent(CloudFormationLintRule):
 
     def match(self, cfn):
         written = Path(cfn.filename).read_text()
-        # What the sed of apply.sh leaves: all but the lines that only hold a comment.
-        sent = re.sub(r"(?m)^[^\S\n]*#.*\n?", "", written)
+        command = ["awk", "-f", str(SHRINK), cfn.filename]
+        sent = subprocess.run(command, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout
         size = len(sent.encode())
         print(f"sent by apply.sh: {size} bytes, of {MAX_SENT}")
         messages = []
@@ -321,6 +324,6 @@ class TestRoleTemplateSent(CloudFormationLintRule):
         except yaml.YAMLError:
             same = False
         if not same:
-            cause = "a line of a value starts with #"
-            messages.append(f"without its comment lines the template is not read the same: {cause}")
+            cause = "a value has an empty line, a line that starts with # or an indentation of its own"
+            messages.append(f"as apply.sh sends it, the template is not read the same: {cause}")
         return [RuleMatch(["Resources"], message) for message in messages]

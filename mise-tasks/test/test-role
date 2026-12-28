@@ -56,18 +56,28 @@ expect fails "feature/harness lacks commits of main" "$apply"
 
 # --- what the role reads of the account ---
 
-# The AWS CLI and the download of the template, for a whole application of the role. The
-# account has no stack and no OIDC provider, and its default VPC and the subnets of it
-# are $FAKE_VPC and $FAKE_SUBNETS, as the CLI prints them as text. Every call of the CLI
-# goes to $CALLS. The download gives $FAKE_TEMPLATE, and the template that a deploy sends
-# is left in $SENT.
+# The AWS CLI and the downloads, for a whole application of the role. The account has no
+# stack and no OIDC provider, and its default VPC and the subnets of it are $FAKE_VPC and
+# $FAKE_SUBNETS, as the CLI prints them as text. Every call of the CLI and every download
+# goes to $CALLS. A download gives $FAKE_TEMPLATE, or the program that writes what is sent
+# of it, and the template that a deploy sends is left in $SENT.
 mkdir "$work/account"
 cat >"$work/account/curl" <<'SH'
 #!/bin/sh
 for argument; do
-  [ "$previous" != -o ] || cp "$FAKE_TEMPLATE" "$argument"
+  case $argument in https://*) url=$argument ;; esac
+  [ "$previous" != -o ] || output=$argument
   previous=$argument
 done
+echo "curl $url" >>"$CALLS"
+case $url in
+*/infra/test-role/template.yaml) cp "$FAKE_TEMPLATE" "$output" ;;
+*/infra/test-role/shrink.awk) cp "$FAKE_PROGRAM" "$output" ;;
+*)
+  echo "the fake does not know: $url" >&2
+  exit 22
+  ;;
+esac
 SH
 cat >"$work/account/aws" <<'SH'
 #!/bin/sh
@@ -99,7 +109,8 @@ esac
 SH
 chmod +x "$work/account/curl" "$work/account/aws"
 export CALLS=$work/calls FAKE_VPC FAKE_SUBNETS
-export FAKE_TEMPLATE=$root/infra/test-role/template.yaml SENT=$work/sent.yaml
+template=$root/infra/test-role/template.yaml
+export FAKE_TEMPLATE=$template FAKE_PROGRAM=$root/infra/test-role/shrink.awk SENT=$work/sent.yaml
 # The region of the tests, as the CI knows it.
 region=$(sed -n 's/^  AWS_REGION: //p' .github/workflows/apply.yml)
 
@@ -130,14 +141,81 @@ expect_call "ec2 describe-subnets --region $region --filters Name=vpc-id,Values=
 # The asterisk makes each one match the ID and also the ARN.
 expect_call "DefaultVpcId=vpc-0dd DefaultSubnets=*subnet-0d1,*subnet-0d2"
 
-# A deploy takes no more than 51,200 bytes, which the comments of the template go past.
-name="template sent without its comment lines"
-if sed '/^[[:space:]]*#/d' "$FAKE_TEMPLATE" | cmp -s - "$SENT"; then
+# A deploy takes no more than 51,200 bytes, which the comments and the indentation of the
+# template go past. apply.sh sends it without the lines that are only a comment and with
+# one space for each level. Both files are written by hand, with every way that a list and
+# a value are laid out in YAML.
+cat >"$work/layout.yaml" <<'YAML'
+AWSTemplateFormatVersion: "2010-09-09"
+
+# A comment line.
+Description: >-
+    A folded value, with more than one
+    line: the indentation is not part of it.
+
+Metadata:
+    Listed:
+    - at the column of its key
+    - Key: the first of a mapping
+      Other:
+          - nested
+    - - a list
+      - in a list
+        # A comment line in the middle.
+    Literal: |
+        one line
+        another
+    Plain: a value that
+        goes on
+
+Resources:
+    Queue:
+        Type: AWS::SQS::Queue
+        Properties:
+            QueueName: !Sub tfbox-test-${AWS::Region}
+YAML
+cat >"$work/layout.sent.yaml" <<'YAML'
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+ A folded value, with more than one
+ line: the indentation is not part of it.
+Metadata:
+ Listed:
+ - at the column of its key
+ - Key: the first of a mapping
+   Other:
+    - nested
+ - - a list
+   - in a list
+ Literal: |
+  one line
+  another
+ Plain: a value that
+  goes on
+Resources:
+ Queue:
+  Type: AWS::SQS::Queue
+  Properties:
+   QueueName: !Sub tfbox-test-${AWS::Region}
+YAML
+
+# As "curl ... | bash" runs it, with no file of the repository beside it: the program that
+# writes what is sent is downloaded from the same commit as the template.
+new_account "the script alone, from the standard input" vpc-0dd $'subnet-0d1\tsubnet-0d2'
+if output=$(cd "$repo" && PATH=$work/account:$PATH FAKE_TEMPLATE=$work/layout.yaml bash <"$root/infra/test-role/apply.sh" 2>&1) &&
+  diff "$work/layout.sent.yaml" "$SENT" >&2; then
   echo "ok   sent: $name"
 else
-  echo "FAIL sent: $name: the deploy sends another template" >&2
+  echo "FAIL sent: $name: expected that the deploy sends the compact template" >&2
+  echo "$output" >&2
   status=1
 fi
+from=https://raw.githubusercontent.com/ThiagoPanini/tfbox/$main/infra/test-role
+expect_call "curl $from/template.yaml"
+expect_call "curl $from/shrink.awk"
+
+new_account "real template" vpc-0dd $'subnet-0d1\tsubnet-0d2'
+PATH=$work/account:$PATH expect passes "Test role: arn:aws:iam::123456789012:role/tfbox-ci-test-role" "$apply"
 
 name="lint that measures what apply.sh sends"
 measured="sent by apply.sh: $(wc -c <"$SENT") bytes"
@@ -400,12 +478,30 @@ expect_refused "secret of RDS read through a service" SecretsThatRdsKeeps \
 
 # --- what apply.sh sends ---
 
+fixture=$work/layout.yaml
+expect_lint passes "every way of laying out a list and a value, read the same" "sent by apply.sh:" ""
+
+# Neither counts: a template past the limit only by its indentation is sent.
+fixture=$work/deep.yaml
+{
+  printf 'AWSTemplateFormatVersion: "2010-09-09"\nMetadata:\n  Values:\n'
+  for ((line = 0; line < 2000; line++)); do
+    printf '%40s- x\n' ""
+  done
+  printf 'Resources:\n  Queue:\n    Type: AWS::SQS::Queue\n'
+} >"$fixture"
+expect_lint passes "indentation that does not count" "sent by apply.sh:" ""
+
 fixture=tests/test-role/api.yaml
 filler=$(printf 'x%.0s' {1..52000})
 # Only the lines that hold nothing but a comment are left out, and do not count.
 expect_lint passes "comment lines that do not count" "sent by apply.sh:" "\$a# $filler"
 expect_lint fails "template too large to send" "more than the 51200 that cloudformation deploy takes" \
   "\$s/\$/ # $filler/"
+expect_lint fails "value with an empty line" "is not read the same" \
+  's/^Description: .*/Description: |\n  A line, and one\n\n  after an empty one./'
+expect_lint fails "value with an indentation of its own" "is not read the same" \
+  's/^Description: .*/Description: |\n  A line, and one\n      further to the right./'
 expect_lint fails "line of a value that starts as a comment" "is not read the same" \
   's/^Description: .*/Description: |\n  A line, and one\n  # that starts as a comment does./'
 expect_lint fails "value that cannot be read without such a line" "is not read the same" \

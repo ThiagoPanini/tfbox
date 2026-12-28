@@ -134,14 +134,17 @@ ensure_audience() {
 }
 
 main() {
-  local account provider_arn status create_provider vpc subnets role_arn
+  local account provider_arn status create_provider vpc subnets role_arn file
 
   # Global, not local: the EXIT trap runs after main has returned.
   WORKDIR=$(mktemp -d)
   trap 'rm -rf "$WORKDIR"' EXIT
   check_revision
-  curl -fsSL "https://raw.githubusercontent.com/$REPO/$REF/infra/test-role/template.yaml" \
-    -o "$WORKDIR/template.yaml"
+  # Run alone, this script has no file beside it: the template, and the program that writes what
+  # is sent of it, come from the same commit.
+  for file in template.yaml shrink.awk; do
+    curl -fsSL "https://raw.githubusercontent.com/$REPO/$REF/infra/test-role/$file" -o "$WORKDIR/$file"
+  done
 
   account=$(aws sts get-caller-identity --query Account --output text)
   echo "Applying stack $STACK from $REPO@$REF to account $account, region $REGION."
@@ -163,10 +166,7 @@ main() {
 
   vpc=$(default_vpc)
   subnets=$(default_subnets "$vpc")
-  # cloudformation deploy takes at most 51,200 bytes of a template without a bucket, and
-  # the comment lines of this one go past that. The lint of the role refuses a template
-  # that does not fit without them, or that is read otherwise (.cfn-lint).
-  sed '/^[[:space:]]*#/d' "$WORKDIR/template.yaml" >"$WORKDIR/sent.yaml"
+  awk -f "$WORKDIR/shrink.awk" "$WORKDIR/template.yaml" >"$WORKDIR/sent.yaml"
   # shellcheck disable=SC2310 # cfn is a single command: without set -e it still returns its status
   if ! cfn deploy \
     --stack-name "$STACK" \

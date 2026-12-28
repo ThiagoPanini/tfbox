@@ -135,7 +135,7 @@ Para um serviço novo:
 
 `mise run check:test-role` mostra o tamanho de cada política. Ele recusa a que passa do limite do IAM, de 6144 caracteres sem contar espaços, e a que permite algo fora do prefixo, no nome ou na tag `Name`, sem exceção declarada. Listar passa em qualquer recurso, menos as distribuições do CloudFront (`cloudfront:ListDistributions*`). As exceções (`ALLOWED`) e as formas aceitas de confinar por uma condição, na tag `Name`, no nome do registro, na região, na VPC ou em quem faz o pedido (`ALLOWED_BY_CONDITION`), estão em `.cfn-lint/test_role_policy.py`, e acrescentar uma é mudar a fronteira de segurança. A exceção nova leva, em `mise-tasks/test/test-role`, o caso em que a forma mais larga é recusada, e `mise run test:test-role` o roda.
 
-O `apply.sh` envia o template sem as linhas que são só comentário: com elas, ele passa dos 51.200 bytes que o CloudFormation aceita sem um bucket. `mise run check:test-role` mostra o tamanho enviado, recusa o que passa do limite e recusa o template que, sem essas linhas, não é lido igual.
+O CloudFormation aceita 51.200 bytes de um template sem um bucket, e o do papel escrito passa disso. O `apply.sh` envia o que o [`shrink.awk`](../infra/test-role/shrink.awk) escreve: sem as linhas que são só comentário ou vazias, e com um espaço por nível de indentação. Como o `apply.sh` roda sozinho, baixado por `curl`, ele baixa o programa do mesmo commit que o template. `mise run check:test-role` roda o mesmo programa, mostra o tamanho enviado, recusa o que passa do limite e recusa o template que seria lido de outro modo: um valor em várias linhas não pode ter linha vazia, linha que começa com `#` nem indentação própria.
 
 ## O que o papel pode e não pode
 
