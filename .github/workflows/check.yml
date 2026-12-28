@@ -49,7 +49,8 @@ jobs:
   harness:
     if: inputs.harness
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
+    # It grows with each kind of resource that ci:sweep learns: it took 862s of 900 before the REST APIs.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7.0.1
         with:
