@@ -1542,11 +1542,20 @@ variable "web_acl" {
 }
 
 variable "policy" {
-  description = "`{ json = <resource policy of the API> }`, such as to let another account call it, or only some addresses, or null. A private API has one by default, which the given one replaces."
+  description = <<-EOT
+    `{ json = <resource policy of the API> }`, such as to let another account call it, or only some addresses, of up to 8,192 characters, or null. A private API has one by default, which the given one replaces.
+
+    A policy that lets anyone in, as the one of a private API does through its endpoints, also lets in a request that a `lambda` authorizer neither allows nor denies: have the function answer with a Deny to refuse.
+  EOT
   type = object({
     json = string
   })
   default = null
+
+  validation {
+    condition     = var.policy == null ? true : can(jsondecode(var.policy.json).Statement)
+    error_message = "policy.json must be the JSON of a resource policy, with its Statement, such as jsonencode({ Version = \"2012-10-17\", Statement = [...] })."
+  }
 }
 
 variable "private" {

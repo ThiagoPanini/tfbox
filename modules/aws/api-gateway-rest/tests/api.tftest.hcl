@@ -652,3 +652,33 @@ run "rejects_a_type_of_gateway_response_that_aws_does_not_have" {
 
   expect_failures = [var.gateway_responses]
 }
+
+run "rejects_a_policy_that_is_no_json" {
+  command = plan
+
+  variables {
+    policy = { json = "Allow" }
+  }
+
+  expect_failures = [var.policy]
+}
+
+run "rejects_a_policy_without_a_statement" {
+  command = plan
+
+  variables {
+    policy = { json = "{\"Version\":\"2012-10-17\"}" }
+  }
+
+  expect_failures = [var.policy]
+}
+
+run "rejects_a_policy_without_its_document" {
+  command = plan
+
+  variables {
+    policy = { json = null }
+  }
+
+  expect_failures = [var.policy]
+}
