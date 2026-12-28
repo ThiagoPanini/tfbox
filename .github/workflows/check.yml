@@ -31,7 +31,7 @@ defaults:
 
 jobs:
   repository:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
@@ -48,7 +48,7 @@ jobs:
 
   harness:
     if: inputs.harness
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
@@ -63,7 +63,7 @@ jobs:
   modules:
     name: ${{ matrix.module }}
     if: inputs.modules != '[]'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
