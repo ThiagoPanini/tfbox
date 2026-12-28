@@ -20,7 +20,7 @@ output "id" {
 }
 
 output "arn" {
-  description = "ARN of the API, for a policy of IAM and a web ACL."
+  description = "ARN of the API, for a policy of IAM."
   value       = aws_api_gateway_rest_api.this.arn
 }
 
@@ -30,7 +30,7 @@ output "execution_arn" {
 }
 
 output "url" {
-  description = "URL of the API: the one of the domain, with its path, or else the address of AWS, with the stage."
+  description = "URL of the API: the one of the domain, with its path, or else the address of AWS, with the stage, which in a private API goes through the first of `private.vpc_endpoint_ids`. It depends on no route and on no function, so a function may receive it."
   value       = "https://${local.host}${var.domain == null ? "/${var.stage_name}" : var.domain.path == "" ? "" : "/${var.domain.path}"}"
 }
 
@@ -40,7 +40,7 @@ output "host" {
 }
 
 output "stage_name" {
-  description = "Name of the stage."
+  description = "Name of the stage. Whoever takes it waits until the API is live."
   value       = aws_api_gateway_stage.this.stage_name
 }
 
@@ -85,6 +85,6 @@ output "log_group_arn" {
 }
 
 output "client_key_ids" {
-  description = "ID of the key of each client of `usage_plans`, by name. The value of a key is read with `aws apigateway get-api-key --include-value`."
+  description = "ID of the key of each client of `usage_plans`, by name. The value of a key, which the module never has, is read with `aws apigateway get-api-key --api-key <id> --include-value --query value --output text`."
   value       = { for client, own in local.clients : client => own.key == null ? aws_cloudformation_stack.client[client].outputs["KeyId"] : own.key.id }
 }

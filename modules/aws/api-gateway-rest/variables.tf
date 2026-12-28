@@ -950,7 +950,7 @@ variable "web_acl" {
   description = <<-EOT
     `{ arn = <ARN of a regional web ACL of AWS WAF> }`, which checks every request to the stage, or null for none.
 
-    Another one takes the place of the first after a few seconds with none, because the old one comes off before the new one goes on. A new API without `domain` answers at the address of AWS for a few seconds before the web ACL is on, and a `domain` only leads to the API after it is. AWS does not document what the stage answers when it cannot reach AWS WAF, and gives no choice about it: the `wafError` field of the access logs tells when it happens.
+    Another one takes the place of the first after a few seconds with none, because the old one comes off before the new one goes on. A new API without `domain` answers at the address of AWS for a few seconds before the web ACL is on, and a `domain` only leads to the API after it is. A renamed `stage_name` is the exception: the old stage, which the domain still leads to, has none for a few seconds. AWS does not document what the stage answers when it cannot reach AWS WAF, and gives no choice about it: the `wafError` field of the access logs tells when it happens.
   EOT
   type = object({
     arn = string
@@ -1144,7 +1144,7 @@ variable "ip_address_type" {
 }
 
 variable "stage_name" {
-  description = "Name of the only stage of the API, which the address of AWS ends with, of up to 128 letters, digits, hyphens and underscores. Renaming it puts the new stage up before the old one goes, and moves the domain to it, but changes the address of AWS, and recreates the log group of the execution logs, which deletes its logs. Routes with `api_key_required` may get 403 for a few seconds while the plans move to the new stage."
+  description = "Name of the only stage of the API, which the address of AWS ends with, of up to 128 letters, digits, hyphens and underscores. Renaming it puts the new stage up before the old one goes, and moves the domain to it, but changes the address of AWS, and recreates the log group of the execution logs, which deletes its logs. Routes with `api_key_required` may get 403 for a few seconds while the plans move to the new stage. With `web_acl`, the old stage, which the domain leads to until it moves, has none for a few seconds, and in them a route with a `throttling` of its own takes the one of the stage."
   type        = string
   default     = "live"
   nullable    = false

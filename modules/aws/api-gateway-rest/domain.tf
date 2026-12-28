@@ -46,7 +46,8 @@ resource "aws_apigatewayv2_api_mapping" "this" {
   stage           = aws_api_gateway_stage.this.stage_name
   api_mapping_key = var.domain.path
 
-  # The name never leads to a stage without its limits and its web ACL.
+  # A name only leads to a new stage once its limits and its web ACL are on. A renamed stage is the one exception,
+  # for the old one and its web ACL: see the header in main.tf.
   depends_on = [
     aws_api_gateway_method_settings.default,
     aws_api_gateway_method_settings.route,
