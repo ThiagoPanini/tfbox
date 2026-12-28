@@ -22,7 +22,7 @@ jobs:
   # Comments on the PR which versions its merge will publish.
   plan:
     if: github.event.action != 'closed'
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -60,7 +60,7 @@ jobs:
   # Publishes the tag and the release of each changed module, and then the Wiki.
   publish:
     if: github.event.pull_request.merged
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
       contents: write
