@@ -921,6 +921,12 @@ Resources:
                 aws:RequestTag/Name: tfbox-test-*
               ForAnyValue:StringEquals:
                 aws:TagKeys: Name
+          # AWS checks the tags of a new pool apart, on an asterisk in the place of its id. To
+          # IAM, ${!*} is that asterisk and not a wildcard: a pool that exists takes no tag.
+          - Sid: TagUserPoolsOnCreation
+            Effect: Allow
+            Action: cognito-idp:TagResource
+            Resource: !Sub arn:${AWS::Partition}:cognito-idp:ca-central-1:${AWS::AccountId}:userpool/${!*}
           - Sid: ChangeTestUserPools
             Effect: Allow
             Action:

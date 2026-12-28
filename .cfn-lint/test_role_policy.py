@@ -208,6 +208,9 @@ ALLOWED_BY_CONDITION = (
     # against the stage, by apigateway:SetWebACL.
     (r"wafv2:((Associate|Disassociate)WebACL|GetWebACLForResource)", r".+::/restapis/\*/stages/\*", {}),
     (r"cognito-idp:CreateUserPool", r"\*", GIVES_THE_NAME),
+    # AWS checks the tags of a new pool apart, on an asterisk in the place of its id. To IAM,
+    # ${*} is that asterisk and not a wildcard, so this gives no tag to a pool that exists.
+    (r"cognito-idp:TagResource", r".+:userpool/\$\{\*\}", {}),
     (r"cognito-idp:(Delete|Describe|Get)UserPool[A-Za-z]*", r".+:userpool/\*", HAS_THE_NAME),
     # API Gateway gives the name to the log of the executions of a REST API, with its id.
     (r"logs:\*", r".+:log-group:API-Gateway-Execution-Logs_\*", {}),

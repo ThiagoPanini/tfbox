@@ -573,6 +573,9 @@ expect_refused "web ACL associated with any path" AssociateWebAcls 's|::/restapi
   "wafv2:AssociateWebACL on $api/*"
 expect_refused "user pool created without the tag of the tests" CreateTestUserPools "$no_condition" \
   "cognito-idp:CreateUserPool on *"
+# shellcheck disable=SC2016 # the asterisk that CloudFormation writes, not a variable
+expect_refused "tag written on a user pool that exists" TagUserPoolsOnCreation \
+  's|:userpool/\${!\*}$|:userpool/*|' "cognito-idp:TagResource on $pools"
 expect_refused "user pool of someone else deleted" ChangeTestUserPools "$no_condition" \
   "cognito-idp:DeleteUserPool on $pools"
 expect_refused "user pool changed" ChangeTestUserPools 's/cognito-idp:DeleteUserPool$/cognito-idp:UpdateUserPool/' \
