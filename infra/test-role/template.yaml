@@ -351,7 +351,7 @@ Resources:
                   - apigateway.amazonaws.com
                   - s3.amazonaws.com
                   - vpc-flow-logs.amazonaws.com
-                  - monitoring.rds.amazonaws.com
+                  - rds.amazonaws.com
           # The second line is every policy of the role, and its boundary.
           - Sid: DenyTouchingOwnIdentity
             Effect: Deny
@@ -1214,6 +1214,22 @@ Resources:
               - rds:DescribeDBParameterGroups
               - rds:DescribeOptionGroups
               - rds:DescribeEventSubscriptions
+            Resource: "*"
+          # AWS passes the role of the metrics, and a role that a database uses on
+          # other services, to the same principal. Only the first goes through: its
+          # name ends in -monitoring, and nothing attaches a role to a database.
+          - Sid: DenyPassingOtherRolesToDatabases
+            Effect: Deny
+            Action: iam:PassRole
+            NotResource: !Sub arn:${AWS::Partition}:iam::${AWS::AccountId}:role/tfbox-test-*-monitoring
+            Condition:
+              StringEquals:
+                iam:PassedToService: rds.amazonaws.com
+          - Sid: DenyGivingRolesToDatabases
+            Effect: Deny
+            Action:
+              - rds:AddRoleToDBInstance
+              - rds:RestoreDBInstanceFromS3
             Resource: "*"
           # They read the data of a database, or take it elsewhere.
           - Sid: DenyDataAccessAndSharing
