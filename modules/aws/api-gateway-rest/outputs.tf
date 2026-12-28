@@ -2,7 +2,11 @@ locals {
   dns_suffix = local.partition == "aws-cn" ? "amazonaws.com.cn" : "amazonaws.com"
 
   # Reads nothing that carries the ARN of a function: a function may receive the URL.
-  host = "${aws_api_gateway_rest_api.this.id}.execute-api.${local.region}.${local.dns_suffix}"
+  host = (
+    var.domain != null ? local.domain_name :
+    var.private != null ? "${aws_api_gateway_rest_api.this.id}-${try(var.private.vpc_endpoint_ids[0], "")}.execute-api.${local.region}.${local.dns_suffix}" :
+    "${aws_api_gateway_rest_api.this.id}.execute-api.${local.region}.${local.dns_suffix}"
+  )
 }
 
 output "name" {
@@ -27,7 +31,7 @@ output "execution_arn" {
 
 output "url" {
   description = "URL of the API: the one of the domain, with its path, or else the address of AWS, with the stage."
-  value       = "https://${local.host}/${var.stage_name}"
+  value       = "https://${local.host}${var.domain == null ? "/${var.stage_name}" : var.domain.path == "" ? "" : "/${var.domain.path}"}"
 }
 
 output "host" {
@@ -42,22 +46,22 @@ output "stage_name" {
 
 output "domain_name" {
   description = "Custom domain of the API, or null without `domain`."
-  value       = null
+  value       = local.domain_name
 }
 
 output "domain_id" {
-  description = "ID of a private domain, which another private API takes in `domain.id`, or null."
-  value       = null
+  description = "ID of a private domain, the one the module creates or the given `domain.id`, which another private API takes in `domain.id`, or null."
+  value       = var.private == null || var.domain == null ? null : var.domain.certificate == null ? var.domain.id : aws_api_gateway_domain_name.this[0].domain_name_id
 }
 
 output "dns_name" {
-  description = "Name that a DNS record of the domain points to, or null when the module creates no public domain."
-  value       = null
+  description = "Name that a DNS record of the domain points to, or null when the module creates no public domain: the record of a private one points to the endpoint of the network."
+  value       = var.private == null ? one(aws_api_gateway_domain_name.this[*].regional_domain_name) : null
 }
 
 output "zone_id" {
   description = "Route 53 zone of `dns_name`, for an alias record, or null."
-  value       = null
+  value       = var.private == null ? one(aws_api_gateway_domain_name.this[*].regional_zone_id) : null
 }
 
 output "vpc_link_id" {

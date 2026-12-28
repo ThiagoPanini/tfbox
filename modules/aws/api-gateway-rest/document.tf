@@ -405,6 +405,18 @@ locals {
     ) if contains(concat(local.http_methods, ["x-amazon-apigateway-any-method"]), field) },
   ) if startswith(path, "/") }
 
+  # The private API only answers through its endpoints, unless the caller writes another policy.
+  policy = var.policy != null ? jsondecode(var.policy.json) : jsondecode(var.private == null ? "null" : jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect    = "Allow"
+      Principal = "*"
+      Action    = "execute-api:Invoke"
+      Resource  = "execute-api:/*"
+      Condition = { StringEquals = { "aws:SourceVpce" = try(var.private.vpc_endpoint_ids, []) } }
+    }]
+  }))
+
   validators = {
     all        = { validateRequestBody = true, validateRequestParameters = true }
     body       = { validateRequestBody = true, validateRequestParameters = false }
@@ -418,8 +430,11 @@ locals {
       openapi = local.whole ? try(local.document.openapi, "3.0.1") : "3.0.1"
       info    = merge({ title = var.name, version = try(tostring(local.document.info.version), "1.0") }, { for name in ["description"] : name => var.description if var.description != "" })
       servers = [{
-        url                                          = "/"
-        "x-amazon-apigateway-endpoint-configuration" = { disableExecuteApiEndpoint = local.closed_endpoint }
+        url = "/"
+        "x-amazon-apigateway-endpoint-configuration" = merge(
+          { disableExecuteApiEndpoint = local.closed_endpoint },
+          { for name in ["vpcEndpointIds"] : name => var.private.vpc_endpoint_ids if var.private != null },
+        )
       }]
       # A declared OPTIONS takes the place of the preflight.
       paths = { for path, item in merge(
@@ -438,6 +453,7 @@ locals {
       "x-amazon-apigateway-endpoint-access-mode" = "BASIC"
       "x-amazon-apigateway-gateway-responses"    = merge(local.gateway_responses, try(merge(local.document["x-amazon-apigateway-gateway-responses"], {}), {}))
     },
+    { for name in ["x-amazon-apigateway-policy"] : name => local.policy if var.policy != null || var.private != null },
     { for name in ["x-amazon-apigateway-binary-media-types"] : name => var.binary_media_types if length(var.binary_media_types) > 0 },
     { for name in ["x-amazon-apigateway-minimum-compression-size"] : name => var.minimum_compression_size_in_bytes if var.minimum_compression_size_in_bytes != null },
     { for name in ["x-amazon-apigateway-request-validators"] : name => merge(local.validators, try(merge(local.document["x-amazon-apigateway-request-validators"], {}), {})) if try(var.contract.validation, null) != null },
