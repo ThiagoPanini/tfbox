@@ -315,6 +315,16 @@ run "puts_the_errors_of_the_call_over_the_ones_of_the_document" {
   }
 }
 
+run "rejects_a_contract_without_a_document" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = null }
+  }
+
+  expect_failures = [var.contract]
+}
+
 run "keeps_what_an_annotated_operation_says" {
   command = plan
 
@@ -391,7 +401,7 @@ run "rejects_a_validated_document_of_3_1" {
   command = plan
 
   variables {
-    contract = { integration = "orders", validation = "all", openapi = "{\"openapi\":\"3.1.0\",\"paths\":{}}" }
+    contract = { integration = "orders", validation = "all", openapi = jsonencode({ openapi = "3.1.0", paths = { "/a" = { get = { security = [] } } } }) }
   }
 
   expect_failures = [var.contract]
@@ -401,7 +411,7 @@ run "rejects_an_annotated_document_of_3_1" {
   command = plan
 
   variables {
-    contract = { openapi = "{\"openapi\":\"3.1.0\",\"x-amazon-apigateway-minimum-compression-size\":1,\"paths\":{}}" }
+    contract = { integration = "orders", openapi = jsonencode({ openapi = "3.1.0", "x-amazon-apigateway-minimum-compression-size" = 1, paths = { "/a" = { get = { security = [] } } } }) }
   }
 
   expect_failures = [var.contract]
@@ -464,6 +474,107 @@ run "rejects_two_authorizers_on_one_operation" {
   expect_failures = [var.contract]
 }
 
+# An authorizer of the document that reads its token from x-api-key is no key of a client: taken for one, its routes
+# would be open.
+run "keeps_the_authorizer_of_the_document_that_reads_the_header_of_the_key" {
+  command = plan
+
+  variables {
+    contract = {
+      integration = "orders"
+      openapi = jsonencode({
+        openapi = "3.0.1"
+        components = {
+          securitySchemes = {
+            tenant = { type = "apiKey", in = "header", name = "x-api-key", "x-amazon-apigateway-authtype" = "custom", "x-amazon-apigateway-authorizer" = { type = "token", authorizerUri = "arn:aws:apigateway:ca-central-1:lambda:path/2015-03-31/functions/arn:aws:lambda:ca-central-1:123456789012:function:tenant/invocations" } }
+          }
+        }
+        paths = {
+          "/mine" = { get = { security = [{ tenant = [] }] } }
+          "/old"  = { get = { security = [{ tenant = [] }], "x-amazon-apigateway-integration" = { type = "mock" } } }
+        }
+      })
+    }
+  }
+
+  assert {
+    condition = alltrue([
+      for path in ["/mine", "/old"] :
+      jsondecode(aws_api_gateway_rest_api_put.this.body).paths[path].get.security == [{ tenant = [] }] &&
+      !can(jsondecode(aws_api_gateway_rest_api_put.this.body).paths[path].get["x-amazon-apigateway-auth"])
+    ])
+    error_message = "A scheme with an authorizer must ask it, and never only the key of a client."
+  }
+}
+
+run "rejects_a_second_authorizer_that_reads_the_header_of_the_key" {
+  command = plan
+
+  variables {
+    contract = {
+      integration = "orders"
+      openapi = jsonencode({
+        openapi    = "3.0.1"
+        components = { securitySchemes = { tenant = { type = "apiKey", in = "header", name = "x-api-key", "x-amazon-apigateway-authorizer" = { type = "token", authorizerUri = "arn:aws:apigateway:ca-central-1:lambda:path/2015-03-31/functions/arn:aws:lambda:ca-central-1:123456789012:function:tenant/invocations" } } } }
+        paths      = { "/a" = { get = { security = [{ tenant = [], login = [] }] } } }
+      })
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_a_second_authorizer_of_a_type_that_reads_the_header_of_the_key" {
+  command = plan
+
+  variables {
+    contract = {
+      integration = "orders"
+      openapi = jsonencode({
+        openapi    = "3.0.1"
+        components = { securitySchemes = { tenant = { type = "apiKey", in = "header", name = "x-api-key", "x-amazon-apigateway-authtype" = "custom" } } }
+        paths      = { "/a" = { get = { security = [{ tenant = [], login = [] }] } } }
+      })
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_an_authorizer_of_the_document_named_api_key" {
+  command = plan
+
+  variables {
+    contract = {
+      integration = "orders"
+      openapi = jsonencode({
+        openapi    = "3.0.1"
+        components = { securitySchemes = { api_key = { type = "apiKey", in = "header", name = "x-api-key", "x-amazon-apigateway-authorizer" = { type = "token", authorizerUri = "arn:aws:apigateway:ca-central-1:lambda:path/2015-03-31/functions/arn:aws:lambda:ca-central-1:123456789012:function:tenant/invocations" } } } }
+        paths      = { "/a" = { get = { security = [{ api_key = [] }] } } }
+      })
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_a_type_of_authorizer_on_the_scheme_named_api_key" {
+  command = plan
+
+  variables {
+    contract = {
+      integration = "orders"
+      openapi = jsonencode({
+        openapi    = "3.0.1"
+        components = { securitySchemes = { api_key = { type = "apiKey", in = "header", name = "x-api-key", "x-amazon-apigateway-authtype" = "custom" } } }
+        paths      = { "/a" = { get = { security = [{ api_key = [] }] } } }
+      })
+    }
+  }
+
+  expect_failures = [var.contract]
+}
+
 run "rejects_ping_in_a_contract_at_the_root_of_a_domain" {
   command = plan
 
@@ -506,4 +617,230 @@ run "rejects_sping_in_a_contract_at_the_root_of_a_domain" {
   }
 
   expect_failures = [var.contract]
+}
+
+run "takes_the_scopes_of_a_token_of_a_user_pool" {
+  command = plan
+
+  variables {
+    authorizers = { pool = { cognito = { user_pool_arns = ["arn:aws:cognito-idp:ca-central-1:123456789012:userpool/ca-central-1_abc123"] } } }
+    contract = {
+      integration = "orders"
+      openapi     = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { security = [{ pool = ["orders/read"] }] } } } })
+    }
+  }
+
+  assert {
+    condition     = jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/a"].get.security == [{ pool = ["orders/read"] }]
+    error_message = "The route must ask the scopes of the pool."
+  }
+}
+
+run "rejects_a_document_of_openapi_2" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = jsonencode({ swagger = "2.0", paths = { "/a" = { get = { security = [] } } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_a_text_that_is_no_document" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = "not: [a, document" }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_a_validation_that_does_not_exist" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", validation = "headers", openapi = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { security = [] } } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_a_document_without_operations" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = jsonencode({ openapi = "3.0.1", paths = { "/a" = { summary = "nothing" } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_a_method_that_a_rest_api_does_not_have" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { security = [] }, trace = { security = [] } } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_a_path_without_a_slash" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { security = [] } }, "b" = { get = { security = [] } } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_a_path_that_is_no_mapping" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { security = [] } }, "/b" = "see /a" } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_an_operation_that_is_no_mapping" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = jsonencode({ openapi = "3.0.1", security = [], paths = { "/a" = { get = "see /b" } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_a_path_written_elsewhere" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { security = [] } }, "/b" = { "$ref" = "#/components/pathItems/a" } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_an_operation_written_elsewhere" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = jsonencode({ openapi = "3.0.1", security = [], paths = { "/a" = { get = { "$ref" = "#/components/operations/a" } } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_an_empty_mapping_as_security" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { security = {} } } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_an_empty_requirement" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { security = [{}] } } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_security_as_a_text" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { security = "iam" } } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_a_scope_that_is_no_text" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { security = [{ login = [{ orders = "read" }] }] } } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_an_empty_scope" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { security = [{ login = [""] }] } } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_scopes_of_iam" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { security = [{ iam = ["orders/read"] }] } } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_scopes_of_a_function" {
+  command = plan
+
+  variables {
+    authorizers = { own = { lambda = { arn = "arn:aws:lambda:ca-central-1:123456789012:function:authorizer" } } }
+    contract    = { integration = "orders", openapi = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { security = [{ own = ["orders/read"] }] } } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+run "rejects_two_names_for_the_variable_of_a_point_of_the_paths" {
+  command = plan
+
+  variables {
+    contract = { integration = "orders", openapi = jsonencode({ openapi = "3.0.1", paths = { "/a/{id}" = { get = { security = [] } }, "/a/{other}/b" = { get = { security = [] } } } }) }
+  }
+
+  expect_failures = [var.contract]
+}
+
+# The extension of AWS also says who calls an operation, and what is not an operation may be written anywhere.
+run "takes_what_the_document_says_to_aws_alone" {
+  command = plan
+
+  variables {
+    contract = {
+      integration = "orders"
+      openapi = jsonencode({
+        openapi = "3.0.1"
+        paths = {
+          "/a" = {
+            "x-owner" = { "$ref" = "#/x-owners/shop" }
+            get       = { "x-amazon-apigateway-auth" = { type = "AWS_IAM" } }
+          }
+        }
+      })
+    }
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/a"].get["x-amazon-apigateway-auth"] == { type = "AWS_IAM" } &&
+      jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/a"].get.security == []
+    )
+    error_message = "What the document says to AWS about who calls must be kept."
+  }
 }

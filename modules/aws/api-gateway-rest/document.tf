@@ -169,13 +169,6 @@ locals {
   # Otherwise only its routes do, so that any OpenAPI 3 document is taken.
   whole = var.contract == null ? false : var.contract.validation != null || strcontains(var.contract.openapi, "x-amazon-apigateway-")
 
-  # The schemes of the document that ask for the key of a client, and for no authorizer. api_key is the name AWS
-  # exports it with.
-  key_schemes = concat(["api_key"], [
-    for name, scheme in try(merge(local.document.components.securitySchemes, {}), {}) : name
-    if try(scheme.type == "apiKey" && lower(scheme.name) == "x-api-key", false) && !contains(concat(["iam"], keys(var.authorizers)), name)
-  ])
-
   contract_routes = { for key, operation in local.contract_operations : key => {
     integration = operation.settings.integration == null ? var.contract.integration : operation.settings.integration
     # Two authorizers are refused by the variable: a route never ends up open because of them.

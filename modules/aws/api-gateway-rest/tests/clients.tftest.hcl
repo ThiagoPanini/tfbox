@@ -169,6 +169,61 @@ run "takes_the_keys_that_the_operations_of_a_contract_ask_for" {
   }
 }
 
+# Only what asks for the key counts, not the name of it anywhere in the document.
+run "takes_the_keys_of_a_scheme_that_the_document_asks_for_at_its_root" {
+  command = plan
+
+  variables {
+    routes = {}
+    contract = {
+      integration = "orders"
+      openapi = jsonencode({
+        openapi    = "3.0.1"
+        security   = [{ partner = [] }]
+        components = { securitySchemes = { partner = { type = "apiKey", in = "header", name = "X-API-Key" } } }
+        paths      = { "/a" = { get = {} } }
+      })
+    }
+  }
+
+  assert {
+    condition     = jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/a"].get.security == [{ api_key = [] }]
+    error_message = "A scheme of the document that reads x-api-key is the key of a client."
+  }
+}
+
+run "rejects_plans_for_a_document_that_only_writes_the_name_of_the_key" {
+  command = plan
+
+  variables {
+    routes = {}
+    contract = {
+      integration = "orders"
+      openapi     = jsonencode({ openapi = "3.0.1", info = { title = "a", description = "No api_key, no x-api-key." }, paths = { "/a" = { get = { security = [] } } } })
+    }
+  }
+
+  expect_failures = [var.usage_plans]
+}
+
+run "rejects_plans_behind_an_authorizer_that_reads_the_header_of_the_key" {
+  command = plan
+
+  variables {
+    routes = {}
+    contract = {
+      integration = "orders"
+      openapi = jsonencode({
+        openapi    = "3.0.1"
+        components = { securitySchemes = { tenant = { type = "apiKey", in = "header", name = "x-api-key", "x-amazon-apigateway-authtype" = "custom", "x-amazon-apigateway-authorizer" = { type = "request" } } } }
+        paths      = { "/a" = { get = { security = [{ tenant = [] }] } } }
+      })
+    }
+  }
+
+  expect_failures = [var.usage_plans]
+}
+
 run "rejects_a_client_in_two_plans" {
   command = plan
 

@@ -46,6 +46,8 @@ locals {
   # at a character that is not of these.
   claim_value    = "context\\.authorizer\\.claims\\.[^\\s'{}$]+"
   template_value = "${local.request_value}|${local.claim_value}|context(\\.[0-9A-Za-z_-]+)+|stageVariables\\.[0-9A-Za-z_]+"
+  # The field of each operation of a contract, and the method it is.
+  method_names = merge({ for method in local.http_methods : method => upper(method) }, { "x-amazon-apigateway-any-method" = "ANY" })
   # What a parameter of JSON takes as it comes: the body, one of its fields or a claim, which a jwt authorizer gives as JSON.
   body_value = "request\\.body(\\.[^\\s'{}$]+)?"
   json_value = "^(\\$(${local.body_value}|${local.claim_value})|\\$\\{(${local.body_value}|${local.claim_value})\\})$"
@@ -707,37 +709,128 @@ variable "contract" {
   })
   default = null
 
+  # A condition cannot read a local made from its own variable, so each one reads the document again, as
+  # local.document does.
+  validation {
+    condition     = var.contract == null ? true : can(regex("^3(\\.|$)", try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi)).openapi))
+    error_message = "contract.openapi must be an OpenAPI 3 document, in JSON or YAML, such as one that starts with \"openapi: 3.0.1\"."
+  }
+
+  validation {
+    condition     = var.contract == null ? true : var.contract.validation == null ? true : contains(["all", "body", "parameters"], var.contract.validation)
+    error_message = "contract.validation must be \"all\", \"body\" or \"parameters\", or left out to check no request."
+  }
+
+  # A text that cannot be read is left to the validation above.
+  validation {
+    condition = var.contract == null ? true : alltrue([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] :
+      document == null ? true : anytrue(flatten([
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method in try(keys(item), []) : contains(keys(local.method_names), method)
+        ] if startswith(path, "/")
+      ]))
+    ])
+    error_message = "contract.openapi must have at least one operation in paths."
+  }
+
+  # What is neither an operation nor a field of a path would give no route, without a word.
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          can(regex("^/\\S*$", path)),
+          [
+            for field in try(keys(item), []) :
+            contains(concat(local.http_methods, ["$ref", "description", "parameters", "servers", "summary"]), field) || startswith(field, "x-")
+          ],
+        ] if !startswith(path, "x-")
+      ]
+    ]))
+    error_message = "contract.openapi must have in paths only paths that start with \"/\", without spaces, and in each path only the operations delete, get, head, options, patch, post and put, besides summary, description, servers, parameters and x- extensions."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          can(keys(item)),
+          [for method, operation in try(merge(item, {}), {}) : can(keys(operation)) if contains(keys(local.method_names), method)],
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must write each path, and each of its operations, as a mapping, such as get: {}: what is written in another form would be lost, with its security."
+  }
+
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for field, value in try(merge(item, {}), {}) :
+          field != "$ref" && (contains(keys(local.method_names), field) ? !can(value["$ref"]) : true)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must write each path and each operation in the document itself: the module follows no $ref, so what the other one declares, such as its security, would be lost. Bundle the document into one file first."
+  }
+
   # AWS takes no 3.1 document. When only the routes are read, the version does not reach it.
   validation {
     condition = var.contract == null ? true : (
-      var.contract.validation == null && !strcontains(var.contract.openapi, "x-amazon-apigateway-") ? true :
+      var.contract.validation == null && !try(strcontains(var.contract.openapi, "x-amazon-apigateway-"), false) ? true :
       can(regex("^3\\.0(\\.|$)", try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi)).openapi))
     )
-    error_message = "contract.openapi must be OpenAPI 3.0 when it is validated or carries annotations of AWS, which takes no 3.1 document."
+    error_message = "contract.openapi must be OpenAPI 3.0 when it is validated or carries annotations of AWS, which takes no 3.1 document. Many libraries, such as FastAPI, write 3.1 by default: ask them for 3.0."
   }
 
-  # Every operation resolves to public, iam, an authorizer or a scheme that the document itself describes to AWS.
+  # Every operation says who may call it: with nothing, it would be open. The extension of AWS also says it.
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : try(operation["x-amazon-apigateway-auth"].type, null) != null || try(operation.security, document.security, null) != null
+          if contains(keys(local.method_names), method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must declare the security of every operation, on it or at the root of the document: a scheme named iam, as a key of authorizers or described to AWS by the document itself. To leave a route public on purpose, write security: [] on its operation."
+  }
+
   validation {
     condition = var.contract == null ? true : alltrue(flatten([
       for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
         for path, item in try(merge(document.paths, {}), {}) : [
           for method, operation in try(merge(item, {}), {}) : [
-            # The extension also says it, for IAM or for no one.
-            for security in [try(operation["x-amazon-apigateway-auth"].type, null) != null ? [] : try(operation.security, document.security, null)] : security != null && alltrue(flatten([
-              for requirement in try(concat(security, []), []) : [
-                for scheme in keys(requirement) : anytrue([
-                  contains(concat(["iam", "api_key"], keys(var.authorizers)), scheme),
-                  can(document.components.securitySchemes[scheme]["x-amazon-apigateway-authtype"]),
-                  can(document.components.securitySchemes[scheme]["x-amazon-apigateway-authorizer"]),
-                  try(document.components.securitySchemes[scheme].type == "apiKey" && lower(document.components.securitySchemes[scheme].name) == "x-api-key", false),
-                ])
-              ]
-            ]))
-          ] if contains(["delete", "get", "head", "options", "patch", "post", "put", "x-amazon-apigateway-any-method"], method)
+            for security in [try(operation.security, document.security, null)] :
+            security == null ? true : jsonencode(security) == "[]" ? true : try(length(security) > 0 && alltrue([for requirement in security : length(keys(requirement)) > 0]), false)
+          ]
+          if contains(keys(local.method_names), method)
         ] if startswith(path, "/")
       ]
     ]))
-    error_message = "contract.openapi must say who may call every operation, in its security or in the one at the root of the document."
+    error_message = "contract.openapi must have in the security of each operation [] or a list of requirements, each one with its scheme, such as [{ iam: [] }]."
+  }
+
+  # A scheme that nobody describes would let anyone in.
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for requirement in try(concat(operation.security, []), concat(document.security, []), []) : [
+              for scheme in try(keys(requirement), []) : anytrue([
+                contains(concat(["iam", "api_key"], keys(var.authorizers)), scheme),
+                can(document.components.securitySchemes[scheme]["x-amazon-apigateway-authtype"]),
+                can(document.components.securitySchemes[scheme]["x-amazon-apigateway-authorizer"]),
+                try(document.components.securitySchemes[scheme].type == "apiKey" && lower(document.components.securitySchemes[scheme].name) == "x-api-key", false),
+              ])
+            ]
+          ]
+          if contains(keys(local.method_names), method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must name in security only iam, a key of authorizers, api_key or a scheme that the document itself describes to AWS."
   }
 
   # A REST API takes one authorizer on a method.
@@ -747,12 +840,68 @@ variable "contract" {
         for path, item in try(merge(document.paths, {}), {}) : [
           for method, operation in try(merge(item, {}), {}) : length(distinct([
             for scheme in flatten([for requirement in try(concat(operation.security, []), concat(document.security, []), []) : keys(requirement)]) : scheme
-            if scheme != "api_key" && try(lower(document.components.securitySchemes[scheme].name), "") != "x-api-key"
+            # What is left is the key of a client.
+            if contains(concat(["iam"], keys(var.authorizers)), scheme) || can(document.components.securitySchemes[scheme]["x-amazon-apigateway-authorizer"]) || can(document.components.securitySchemes[scheme]["x-amazon-apigateway-authtype"])
           ])) <= 1 if contains(["delete", "get", "head", "options", "patch", "post", "put", "x-amazon-apigateway-any-method"], method)
         ] if startswith(path, "/")
       ]
     ]))
     error_message = "contract.openapi must name one authorizer at most in the security of each operation: a REST API takes one."
+  }
+
+  # The module writes its own scheme under this name, in the place of the one of the document.
+  validation {
+    condition = var.contract == null ? true : alltrue([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] :
+      !can(document.components.securitySchemes.api_key["x-amazon-apigateway-authorizer"]) && !can(document.components.securitySchemes.api_key["x-amazon-apigateway-authtype"])
+    ])
+    error_message = "contract.openapi must not describe an authorizer as api_key, the name AWS exports the key of a client with: the module writes that scheme, and the authorizer would be lost. Give it another name."
+  }
+
+  # What is not read as a text would be dropped, and the route would ask for no scope at all.
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for requirement in flatten([try(operation.security, document.security, null)]) : [
+              for scopes in try(values(requirement), []) : try(alltrue([for scope in concat(scopes, []) : length(tostring(scope)) > 0]), false)
+            ]
+          ]
+          if contains(keys(local.method_names), method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must give each scheme in security its list of scopes, each one a text, such as iam: [] or login: [orders/read]. Mind that [orders: read], with a space, is not a text."
+  }
+
+  # Only a token has scopes.
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            for requirement in flatten([try(operation.security, document.security, null)]) : [
+              for scheme, scopes in try(merge(requirement, {}), {}) :
+              !contains(concat(["iam"], [for key, authorizer in var.authorizers : key if authorizer.jwt == null && authorizer.cognito == null]), scheme)
+              if length(try(compact(flatten([scopes])), [])) > 0
+            ]
+          ]
+          if contains(keys(local.method_names), method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must give scopes only to the scheme of a jwt or cognito authorizer: leave the list of any other one empty, such as iam: []."
+  }
+
+  # Each path cut at its variables: at one point, a single name.
+  validation {
+    condition = var.contract == null ? true : alltrue([
+      for paths in [[for path in try(keys(try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi)).paths), []) : split("/", path)]] :
+      length(distinct(flatten([for path in paths : [for index, segment in path : jsonencode([slice(path, 0, index), segment]) if startswith(segment, "{")]]))) ==
+      length(distinct(flatten([for path in paths : [for index, segment in path : jsonencode(slice(path, 0, index)) if startswith(segment, "{")]])))
+    ])
+    error_message = "contract.openapi must give a single variable to each point of the paths, because a REST API takes one: write /orders/{id} and /orders/{id}/items, and not /orders/{order}/items."
   }
 
   validation {
@@ -1078,7 +1227,7 @@ variable "usage_plans" {
       [for route in var.routes : route.api_key_required],
       var.contract == null ? [] : [for operation in var.contract.operations : operation.api_key_required],
       # A document may ask for the key in the security of an operation.
-      var.contract == null ? [] : [strcontains(var.contract.openapi, "api_key"), strcontains(lower(var.contract.openapi), "x-api-key")],
+      [for operation in local.contract_operations : try(anytrue([for requirement in operation.security : anytrue([for scheme in keys(requirement) : contains(local.key_schemes, scheme)])]), false)],
     ))
     error_message = "usage_plans limits only who sends a key: set api_key_required in at least one route."
   }

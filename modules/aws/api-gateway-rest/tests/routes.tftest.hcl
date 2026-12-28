@@ -303,7 +303,7 @@ run "rejects_routes_besides_a_contract" {
 
   variables {
     routes   = { "GET /orders" = { integration = "orders", authorization = "public" } }
-    contract = { openapi = "{}", integration = "orders" }
+    contract = { openapi = jsonencode({ openapi = "3.0.1", paths = { "/a" = { get = { security = [] } } } }), integration = "orders" }
   }
 
   expect_failures = [var.routes]

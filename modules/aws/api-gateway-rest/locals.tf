@@ -29,6 +29,14 @@ locals {
     } if startswith(path, "/") && can(keys(item))
   ]...)
 
+  # The schemes of the document that ask for the key of a client, and for no authorizer. api_key is the name AWS
+  # exports it with. A scheme with an authorizer is never one, also when its token comes in x-api-key.
+  key_schemes = concat(["api_key"], [
+    for name, scheme in try(merge(local.document.components.securitySchemes, {}), {}) : name
+    if try(scheme.type == "apiKey" && lower(scheme.name) == "x-api-key", false) && !contains(concat(["iam"], keys(var.authorizers)), name) &&
+    !can(scheme["x-amazon-apigateway-authorizer"]) && !can(scheme["x-amazon-apigateway-authtype"])
+  ])
+
   clients = merge([for plan, settings in var.usage_plans : { for client, own in settings.clients : client => merge(own, { plan = plan }) }]...)
 
   domain_name = var.domain == null ? null : var.domain.certificate == null ? var.domain.name : aws_api_gateway_domain_name.this[0].domain_name
