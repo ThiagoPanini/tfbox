@@ -202,10 +202,10 @@ run "reads_more_of_the_body_for_the_regional_resources_that_take_it" {
     condition = (
       length(aws_wafv2_web_acl.this.association_config[0].request_body[0].cloudfront) == 0 &&
       aws_wafv2_web_acl.this.association_config[0].request_body[0].api_gateway[0].default_size_inspection_limit == "KB_32" &&
-      aws_wafv2_web_acl.this.association_config[0].request_body[0].app_runner_service[0].default_size_inspection_limit == "KB_32" &&
+      length(aws_wafv2_web_acl.this.association_config[0].request_body[0].app_runner_service) == 0 &&
       aws_wafv2_web_acl.this.association_config[0].request_body[0].cognito_user_pool[0].default_size_inspection_limit == "KB_32" &&
       aws_wafv2_web_acl.this.association_config[0].request_body[0].verified_access_instance[0].default_size_inspection_limit == "KB_32"
     )
-    error_message = "With REGIONAL, the limit is of every resource that has one."
+    error_message = "With REGIONAL, the limit is of every resource that AWS takes it for, which leaves out App Runner."
   }
 }

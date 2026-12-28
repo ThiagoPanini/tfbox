@@ -133,7 +133,7 @@ variable "client_ip_header" {
 }
 
 variable "body_inspection_kb" {
-  description = "How much of the body of a request AWS WAF reads, in KB: 16, 32, 48 or 64. Without it, 16, or 8 for a load balancer, which the option does not reach."
+  description = "How much of the body of a request AWS WAF reads, in KB: 16, 32, 48 or 64. Without it, 16, or 8 for a load balancer, which the option does not reach. It does not reach an App Runner service either, because AWS WAF refuses the setting for it in a region without App Runner."
   type        = number
   default     = null
 }

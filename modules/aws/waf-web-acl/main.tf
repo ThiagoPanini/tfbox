@@ -304,12 +304,6 @@ resource "aws_wafv2_web_acl" "this" {
             default_size_inspection_limit = association_config.value
           }
         }
-        dynamic "app_runner_service" {
-          for_each = var.scope == "REGIONAL" ? [1] : []
-          content {
-            default_size_inspection_limit = association_config.value
-          }
-        }
         dynamic "cognito_user_pool" {
           for_each = var.scope == "REGIONAL" ? [1] : []
           content {
