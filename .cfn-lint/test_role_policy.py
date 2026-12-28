@@ -2,6 +2,7 @@
 
 import json
 import re
+import subprocess
 from itertools import product
 from pathlib import Path
 
@@ -13,6 +14,8 @@ from cfnlint.rules import CloudFormationLintRule, RuleMatch
 MAX_SIZE = 6144
 # Of a template that cloudformation deploy sends without a bucket, in bytes.
 MAX_SENT = 51200
+# What writes the template as apply.sh sends it, which runs it too.
+SHRINK = Path(__file__).resolve().parents[1] / "infra/test-role/shrink.awk"
 ACCOUNT = "123456789012"
 # The logical name of the permissions boundary of the roles of the tests.
 BOUNDARY = "TestRoleBoundary"
@@ -88,12 +91,15 @@ ALLOWED = (
         r"wafv2:(Create|Update)WebACL",
         rf"arn:aws:wafv2:(ca-central-1:{ACCOUNT}:regional|us-east-1:{ACCOUNT}:global)/managedruleset/\*",
     ),
+    # To say which web ACL a resource has, AWS also checks this pair of asterisks. It only reads.
+    (r"wafv2:GetWebACLForResource", rf"arn:aws:wafv2:ca-central-1:{ACCOUNT}:regional/webacl/\*/\*"),
     # AWS WAF only writes to a log group whose name starts with aws-waf-logs-.
     (r"logs:\*", rf"arn:aws:logs:ca-central-1:{ACCOUNT}:log-group:aws-waf-logs-tfbox-test-\*"),
 )
 # Some resources have no name in their ARN: a security group, a scalable target, an
 # API, a VPC link, a certificate, a namespace or a service of Cloud Map, a
-# distribution, a VPC origin, a KeyValueStore and a log delivery. They are confined
+# distribution, a VPC origin, a KeyValueStore, a log delivery, a usage plan, a key
+# of a client and a user pool. They are confined
 # by the Name tag, as AWS documents it: asked for in the creation, looked at
 # in every later action, and never written again. Where AWS cannot tell a creation
 # from a later tag, the role can tag what is not of the tests, and the known limits
@@ -181,6 +187,30 @@ ALLOWED_BY_CONDITION = (
     (r"apigateway:TagResource", r".+::/(apis/\*/stages|vpclinks|domainnames)", {}),
     (r"apigateway:(GET|POST|PUT|PATCH|DELETE)", r".+::/(apis|vpclinks)/\*", HAS_THE_NAME),
     (r"apigateway:GET", r".+::/(apis|vpclinks|domainnames|tags/\*)", {}),
+    # A REST API, and the plans and the keys of its clients, are confined in the same way.
+    (r"apigateway:POST", r".+::/(restapis|usageplans|apikeys)", GIVES_THE_NAME),
+    (r"apigateway:POST", rf".+:{ACCOUNT}:/domainnameaccessassociations", GIVES_THE_NAME),
+    (r"apigateway:TagResource", r".+::/(restapis(/\*/stages)?|usageplans|apikeys)", {}),
+    (r"apigateway:TagResource", rf".+:{ACCOUNT}:/domainnameaccessassociations", {}),
+    # Permissions and not requests, without a condition key: AWS asks for them when what is
+    # created has a policy of its own.
+    (r"apigateway:Update(DomainName|RestApi)Policy", r".+::/(domainnames|restapis)", {}),
+    (
+        r"apigateway:(GET|POST|PUT|PATCH|DELETE|SetWebACL|UpdateRestApiPolicy)",
+        r".+::/(restapis|usageplans|apikeys)/\*",
+        HAS_THE_NAME,
+    ),
+    (r"apigateway:GET", rf".+:({ACCOUNT})?:/(restapis|usageplans|apikeys|domainnameaccessassociations)", {}),
+    # Cloud Control takes no resource and no condition, and acts with the permissions of the
+    # role. The policy that allows it cuts what it reaches: see ONLY_API_GATEWAY.
+    (r"cloudformation:((Create|Get|Delete)Resource|GetResourceRequestStatus)", r"\*", {}),
+    # The other half of an association is checked against the web ACL, by its name, and
+    # against the stage, by apigateway:SetWebACL.
+    (r"wafv2:((Associate|Disassociate)WebACL|GetWebACLForResource)", r".+::/restapis/\*/stages/\*", {}),
+    (r"cognito-idp:CreateUserPool", r"\*", GIVES_THE_NAME),
+    (r"cognito-idp:(Delete|Describe|Get)UserPool[A-Za-z]*", r".+:userpool/\*", HAS_THE_NAME),
+    # API Gateway gives the name to the log of the executions of a REST API, with its id.
+    (r"logs:\*", r".+:log-group:API-Gateway-Execution-Logs_\*", {}),
     # A certificate has only a random id in its ARN.
     (r"acm:ImportCertificate", r".+:certificate/\*", GIVES_THE_NAME),
     # AWS checks the tags of an import apart, on an asterisk in the place of the id. To
@@ -234,6 +264,22 @@ ALLOWED_IN_THE_BOUNDARY = (
 )
 
 
+# A stack and Cloud Control act with the permissions of the role, through forward access
+# sessions, which pass a denial of only what the role asks for itself (aws:ViaAWSService).
+# A policy that allows them to do something also denies, that way, all but API Gateway, of
+# which the stacks and the resources of the tests are made. AWS names CloudFormation as that
+# way, and does not say whether Cloud Control goes by its own name.
+THROUGH_CLOUDFORMATION = re.compile(r"(?i)cloudformation:(?!(List|Describe|Get)[A-Za-z]*$).+")
+ONLY_API_GATEWAY = {
+    "Effect": "Deny",
+    "NotAction": "apigateway:*",
+    "Resource": "*",
+    "Condition": {
+        "ForAnyValue:StringEquals": {"aws:CalledVia": ["cloudformation.amazonaws.com", "cloudcontrolapi.amazonaws.com"]}
+    },
+}
+
+
 def as_list(value):
     return value if isinstance(value, list) else [value]
 
@@ -252,6 +298,13 @@ def is_confined(action, arn, condition, allowed_by_condition):
         re.fullmatch(a, action) and re.fullmatch(r, arn) and requires(condition, required)
         for a, r, required in allowed_by_condition
     )
+
+
+def reaches_through_cloudformation(statements):
+    """Whether what a stack or Cloud Control of the policy makes is not kept to API Gateway."""
+    allowed = [action for one in statements if one["Effect"] == "Allow" for action in as_list(one.get("Action", []))]
+    kept = any({key: value for key, value in one.items() if key != "Sid"} == ONLY_API_GATEWAY for one in statements)
+    return not kept and any(map(THROUGH_CLOUDFORMATION.fullmatch, allowed))
 
 
 class TestRolePolicies(CloudFormationLintRule):
@@ -279,6 +332,9 @@ class TestRolePolicies(CloudFormationLintRule):
                     if not is_confined(action, arn, statement.get("Condition", {}), allowed):
                         message = f"{statement['Sid']} allows {action} on {arn}, which is not only of the tests"
                         matches.append(RuleMatch([*path, "Statement", index], message))
+            if reaches_through_cloudformation(policy["Statement"]):
+                message = f"{name} allows stacks or Cloud Control, and does not deny all but API Gateway through them"
+                matches.append(RuleMatch([*path, "Statement"], message))
         return matches
 
     def resolve(self, node, cfn):
@@ -308,8 +364,8 @@ class TestRoleTemplateSent(CloudFormationLintRule):
 
     def match(self, cfn):
         written = Path(cfn.filename).read_text()
-        # What the sed of apply.sh leaves: all but the lines that only hold a comment.
-        sent = re.sub(r"(?m)^[^\S\n]*#.*\n?", "", written)
+        command = ["awk", "-f", str(SHRINK), cfn.filename]
+        sent = subprocess.run(command, check=True, stdout=subprocess.PIPE, encoding="utf-8").stdout
         size = len(sent.encode())
         print(f"sent by apply.sh: {size} bytes, of {MAX_SENT}")
         messages = []
@@ -321,6 +377,6 @@ class TestRoleTemplateSent(CloudFormationLintRule):
         except yaml.YAMLError:
             same = False
         if not same:
-            cause = "a line of a value starts with #"
-            messages.append(f"without its comment lines the template is not read the same: {cause}")
+            cause = "a value has an empty line, a line that starts with # or an indentation of its own"
+            messages.append(f"as apply.sh sends it, the template is not read the same: {cause}")
         return [RuleMatch(["Resources"], message) for message in messages]

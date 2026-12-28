@@ -534,6 +534,58 @@ def problems(planned):
     raise AssertionError("called after a plan that failed")
 PY
 
+# The queue that depends on the dead-letter one is replaced, and this one leaves. $1 has the steps
+# that the case expects in order, and $2, more of the state of the queue that leaves. Only the
+# dependencies that the check records in the state make an apply order the two deletions.
+leaves_in_order() {
+  sed -i '0,/= var.region$/s//&\n  depends_on              = [aws_sqs_queue.dead_letter]/' "$copy/main.tf"
+  cat >>"$copy/tests/plans.py" <<PY
+
+LEAVES = "aws_sqs_queue.dead_letter[0]"
+LEFT_URL = "https://sqs.ca-central-1.amazonaws.com/123456789012/CASE-dlq"
+BOTH = {
+    QUEUE: CREATED,
+    LEAVES: CREATED | {"id": LEFT_URL, "url": LEFT_URL, "name": "CASE-dlq", "message_retention_seconds": 1209600, ${2:-}},
+}
+CASES["left"] = case('name = "other"', BOTH, {QUEUE: "replace", LEAVES: "delete"}, order=$1)
+PY
+}
+
+defect plan-in-the-expected-order plans '] passed'
+leaves_in_order '[(QUEUE + " (destroy)", LEAVES + " (destroy)"), (LEAVES + " (destroy)", QUEUE)]'
+
+defect plan-in-another-order plans 'left: aws_sqs_queue.dead_letter[0] (destroy) must come before aws_sqs_queue.this (destroy), and the apply has them the other way round'
+leaves_in_order '[(LEAVES + " (destroy)", QUEUE + " (destroy)")]'
+
+defect plan-without-the-step plans 'left: the apply has no aws_sqs_queue.lock'
+leaves_in_order '[("aws_sqs_queue.lock", QUEUE)]'
+
+# Of one that the state says is replaced new-first, the old object goes last.
+defect plan-over-a-new-first-state plans 'left: aws_sqs_queue.dead_letter[0] (destroy) must come before aws_sqs_queue.this, and the apply has them the other way round'
+leaves_in_order '[(LEAVES + " (destroy)", QUEUE)]' '"create_before_destroy": True'
+
+# The graph of an apply also has what the apply leaves alone, a resource with no instance
+# included: only the plan says which steps there are.
+after_the_dead_letter() {
+  sed -i '0,/= var.region$/s//&\n  depends_on              = [aws_sqs_queue.dead_letter]/' "$copy/main.tf"
+  cat >>"$copy/tests/plans.py"
+}
+
+defect plan-with-a-step-of-no-instance plans 'renamed: the apply has no aws_sqs_queue.dead_letter'
+after_the_dead_letter <<'PY'
+
+CASES["renamed"] = case('name = "other"', {QUEUE: CREATED}, {QUEUE: "replace"}, order=[("aws_sqs_queue.dead_letter", QUEUE)])
+PY
+
+defect plan-with-a-step-that-changes-nothing plans 'unchanged: the apply has no aws_sqs_queue.dead_letter'
+after_the_dead_letter <<'PY'
+
+KEPT_URL = "https://sqs.ca-central-1.amazonaws.com/123456789012/CASE-dlq"
+KEPT = CREATED | {"id": KEPT_URL, "url": KEPT_URL, "name": "CASE-dlq", "message_retention_seconds": 1209600}
+BOTH = {QUEUE: CREATED, "aws_sqs_queue.dead_letter[0]": KEPT}
+CASES["unchanged"] = case('name = "CASE"\n  dead_letter_queue = {}', BOTH, order=[("aws_sqs_queue.dead_letter", QUEUE)])
+PY
+
 # --- validations ---
 
 defect untested-validation validations 'variables.tf:18: no run breaks this validation of dead_letter_queue alone'
