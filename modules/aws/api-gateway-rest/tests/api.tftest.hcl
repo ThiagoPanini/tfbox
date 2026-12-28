@@ -613,27 +613,27 @@ run "takes_every_type_of_gateway_response" {
 
   variables {
     gateway_responses = {
-      ACCESS_DENIED = {},
-      API_CONFIGURATION_ERROR = {},
+      ACCESS_DENIED                  = {},
+      API_CONFIGURATION_ERROR        = {},
       AUTHORIZER_CONFIGURATION_ERROR = {},
-      AUTHORIZER_FAILURE = {},
-      BAD_REQUEST_BODY = {},
-      BAD_REQUEST_PARAMETERS = {},
-      DEFAULT_4XX = {},
-      DEFAULT_5XX = {},
-      EXPIRED_TOKEN = {},
-      INTEGRATION_FAILURE = {},
-      INTEGRATION_TIMEOUT = {},
-      INVALID_API_KEY = {},
-      INVALID_SIGNATURE = {},
-      MISSING_AUTHENTICATION_TOKEN = {},
-      QUOTA_EXCEEDED = {},
-      REQUEST_TOO_LARGE = {},
-      RESOURCE_NOT_FOUND = {},
-      THROTTLED = {},
-      UNAUTHORIZED = {},
-      UNSUPPORTED_MEDIA_TYPE = {},
-      WAF_FILTERED = {}
+      AUTHORIZER_FAILURE             = {},
+      BAD_REQUEST_BODY               = {},
+      BAD_REQUEST_PARAMETERS         = {},
+      DEFAULT_4XX                    = {},
+      DEFAULT_5XX                    = {},
+      EXPIRED_TOKEN                  = {},
+      INTEGRATION_FAILURE            = {},
+      INTEGRATION_TIMEOUT            = {},
+      INVALID_API_KEY                = {},
+      INVALID_SIGNATURE              = {},
+      MISSING_AUTHENTICATION_TOKEN   = {},
+      QUOTA_EXCEEDED                 = {},
+      REQUEST_TOO_LARGE              = {},
+      RESOURCE_NOT_FOUND             = {},
+      THROTTLED                      = {},
+      UNAUTHORIZED                   = {},
+      UNSUPPORTED_MEDIA_TYPE         = {},
+      WAF_FILTERED                   = {}
     }
   }
 

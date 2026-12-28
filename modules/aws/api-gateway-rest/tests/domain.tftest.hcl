@@ -463,7 +463,7 @@ run "rejects_mutual_tls_with_another_security_policy" {
   variables {
     domain = {
       name            = "api.example.com"
-      certificate = { arn = "arn:aws:acm:ca-central-1:123456789012:certificate/1" }
+      certificate     = { arn = "arn:aws:acm:ca-central-1:123456789012:certificate/1" }
       security_policy = "SecurityPolicy_TLS13_1_3_2025_09"
       mutual_tls      = { truststore_uri = "s3://trust/roots.pem" }
     }
@@ -479,7 +479,7 @@ run "rejects_two_levels_of_path_with_another_security_policy" {
     domain = {
       name            = "api.example.com"
       path            = "shop/v1"
-      certificate = { arn = "arn:aws:acm:ca-central-1:123456789012:certificate/1" }
+      certificate     = { arn = "arn:aws:acm:ca-central-1:123456789012:certificate/1" }
       security_policy = "SecurityPolicy_TLS13_1_3_2025_09"
     }
   }
