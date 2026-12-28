@@ -71,11 +71,12 @@ O que `modules/aws/sqs-queue` resolve e nenhum check cobra:
 - **A mensagem de validação diz o caminho do atributo e os valores aceitos.**
 - **Política que cita o recurso fica num recurso separado** (`aws_sqs_queue_policy`), e não no argumento do recurso principal. Assim quem chama pode usar o ARN que o módulo devolve sem criar um ciclo, e desligar a política a remove de fato.
 
-Três casos que ele não tem. O `s3-bucket` resolve os dois primeiros, e o `rds-instance`, o último:
+Quatro casos que ele não tem. O `s3-bucket` resolve os dois primeiros, o `rds-instance`, o terceiro, e o `rds-aurora`, o último:
 
 - **Quem precisa esperar o recurso ficar pronto usa um output próprio, `ready`.** O ARN e o nome que a política de um vizinho cita, quando o recurso também espera por essa política, não levam `depends_on`: a espera fecharia um ciclo.
 - **Políticas de vários donos se somam em HCL** (`jsondecode` e `jsonencode`), e não com `source_policy_documents` do `aws_iam_policy_document`, que apaga em silêncio uma condição numérica. Uma negação que só tinha essa condição passa a negar tudo.
 - **Um recurso que guarda dados não é recriado por uma mudança na chamada.** Ignore a diferença (`ignore_changes`) e recuse-a numa `postcondition`, com caso em `tests/plans.py`.
+- **Quando a AWS protege só parte do que o módulo cria, uma trava cobre o resto**: um recurso protegido contra exclusão que depende de todos os outros, e que o Terraform por isso apaga primeiro. O `tests/plans.py` o aponta em `DELETED_FIRST`, e o `check:plans` reprova o recurso que ficar fora da trava.
 
 ## Testes
 

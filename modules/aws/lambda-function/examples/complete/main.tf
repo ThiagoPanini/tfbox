@@ -37,6 +37,38 @@ module "function" {
   }
 }
 
+# The same code from a zip that is ready, with what the other function takes from the layer inside it.
+module "function_from_package" {
+  source = "../../"
+
+  name         = "${var.name_prefix}complete-package"
+  package_file = data.archive_file.package.output_path
+  runtime      = "python3.14"
+  handler      = "main.handler"
+  role_arn     = aws_iam_role.function.arn
+
+  environment_variables = {
+    GREETED = "world"
+  }
+}
+
+# It stands for the package that another repository builds, and that you download before the plan.
+data "archive_file" "package" {
+  type             = "zip"
+  output_path      = "${path.module}/.terraform/package.zip"
+  output_file_mode = "0644"
+
+  source {
+    filename = "main.py"
+    content  = file("${path.module}/src/main.py")
+  }
+
+  source {
+    filename = "greeting.py"
+    content  = file("${path.module}/layer/python/greeting.py")
+  }
+}
+
 data "archive_file" "layer" {
   type             = "zip"
   source_dir       = "${path.module}/layer"

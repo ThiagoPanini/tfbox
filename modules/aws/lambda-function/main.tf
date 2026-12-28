@@ -1,9 +1,16 @@
 /**
- * Creates a Lambda function from a local directory of code, with its log group
- * and, optionally, a schedule that invokes it and access to a VPC.
+ * Creates a Lambda function from a local directory of code or from a zip that is
+ * ready, with its log group and, optionally, a schedule that invokes it and access
+ * to a VPC.
  *
- * Terraform packages the directory by itself, with no shell and no tool on the
- * machine. The package has what the directory has, so put the dependencies in it
+ * With `source_dir`, Terraform packages the directory by itself, with no shell and
+ * no tool on the machine:
+ *
+ * ```hcl
+ * source_dir = "${path.module}/src"
+ * ```
+ *
+ * The package has what the directory has, so put the dependencies in it
  * beforehand, or deliver them in a layer. The function is only deployed again
  * when the content of the package differs from the code that is deployed. Every
  * file goes into the package readable and executable (mode 0755), whatever its
@@ -11,6 +18,25 @@
  *
  * The package is built during the plan, inside the `.terraform` directory. To
  * apply a saved plan on another machine, take `.terraform` along with the plan.
+ *
+ * With `package_file`, the module sends a zip as it is. It is for code that lives
+ * in another repository, which builds and publishes its own package. Download the
+ * version you want before the plan, such as from a release on GitHub:
+ *
+ * ```shell
+ * gh release download v1.4.0 --repo example/orders --pattern orders.zip --dir packages --clobber
+ * ```
+ *
+ * ```hcl
+ * package_file = "${path.module}/packages/orders.zip"
+ * ```
+ *
+ * Whoever builds the zip puts the code at its root, with the dependencies, and
+ * lets everyone read its files. The module leaves nothing out of it, not even a
+ * `.env` file. The function is deployed again when the hash of the zip differs from
+ * the one of the code that is deployed, so another zip shows in the plan. So does
+ * the same zip under another path, which only sends the same code again. To apply a
+ * saved plan on another machine, take the zip along with the plan.
  *
  * The log group is `/aws/lambda/<name>`. If the function has already run without
  * this module, Lambda has created that log group: import it. The role needs
@@ -41,12 +67,30 @@
 locals {
   # What the module creates the security group of the function from, or null when it creates none.
   own_security_group = var.vpc == null ? null : var.vpc.security_group
+
+  default_exclude_patterns = [
+    "**/.env*",
+    "**/.git/**",
+    "**/.gitignore",
+    "**/.DS_Store",
+    "**/Thumbs.db",
+    "**/.idea/**",
+    "**/.vscode/**",
+    "**/__pycache__/**",
+    "**/*.pyc",
+    "**/*.pyo",
+    "**/.pytest_cache/**",
+  ]
 }
 
 data "archive_file" "package" {
+  # It reads package_file because source_dir may only be known at the apply, when something else writes
+  # the directory.
+  count = var.package_file == null ? 1 : 0
+
   type             = "zip"
   source_dir       = var.source_dir
-  excludes         = var.exclude_patterns
+  excludes         = var.exclude_patterns == null ? local.default_exclude_patterns : var.exclude_patterns
   output_file_mode = "0755"
 
   # Any project already ignores .terraform, even one with a local copy of this module.
@@ -67,8 +111,8 @@ resource "aws_lambda_function" "this" {
   description   = var.description
   role          = var.role_arn
 
-  filename    = data.archive_file.package.output_path
-  code_sha256 = data.archive_file.package.output_base64sha256
+  filename    = var.package_file == null ? data.archive_file.package[0].output_path : var.package_file
+  code_sha256 = var.package_file == null ? data.archive_file.package[0].output_base64sha256 : filebase64sha256(var.package_file)
 
   runtime       = var.runtime
   handler       = var.handler
