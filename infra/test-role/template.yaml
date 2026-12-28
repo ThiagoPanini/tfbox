@@ -21,6 +21,13 @@ AWSTemplateFormatVersion: "2010-09-09"
 # A distribution has only an id in its ARN too, and is confined by its Name tag. The
 # role does not list them. An origin access control and a response headers policy take
 # no condition, so it reads and deletes every one of the account.
+# A REST API, a usage plan, a key of a client and a user pool have only an id in their
+# ARN too, and are confined by their Name tag. The role reads the value of every key of
+# a client in the region. A stack and Cloud Control, which make a key and link it to a
+# plan, act with the permissions of the role, and reach only API Gateway with them: what
+# only denies the requests of the role itself would not stop them. What lets API Gateway
+# write its logs is the other role of this stack, which apply.sh gives to the setting of
+# the region.
 # ca-central-1 is reserved for tests: listings and the default event bus expose
 # whatever else lives in it.
 # How to apply and reapply: docs/aws-test-role.md.
@@ -103,6 +110,14 @@ Resources:
             Condition:
               StringEquals:
                 aws:RequestedRegion: ca-central-1
+          # The proof of api-gateway-rest writes to a queue of the tests through an API, and reads it back.
+          - Sid: UseTestQueues
+            Effect: Allow
+            Action:
+              - sqs:DeleteMessage
+              - sqs:ReceiveMessage
+              - sqs:SendMessage
+            Resource: !Sub arn:${AWS::Partition}:sqs:ca-central-1:${AWS::AccountId}:tfbox-test-*
 
   TestRolePolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -790,6 +805,162 @@ Resources:
             Action: servicediscovery:ListInstances
             Resource: !Sub arn:${AWS::Partition}:servicediscovery:ca-central-1:${AWS::AccountId}:service/*
 
+  # API Gateway again, for a REST API and what only it has: the policy above has no room
+  # for them. The denials of the first also apply to it.
+  TestRoleRestApiPolicy:
+    Type: AWS::IAM::ManagedPolicy
+    # cfn-lint does not know apigateway:TagResource either.
+    Metadata:
+      cfn-lint:
+        config:
+          ignore_checks:
+            - W3037
+    Properties:
+      ManagedPolicyName: tfbox-ci-test-rest-api-policy
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          # An API, a plan and a key of a client have only an id in their ARN, and are confined
+          # by their Name tag, as in the policy above.
+          - Sid: CreateTestRestApis
+            Effect: Allow
+            Action: apigateway:POST
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/restapis
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/usageplans
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/apikeys
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1:${AWS::AccountId}:/domainnameaccessassociations
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          - Sid: TagRestApisOnCreation
+            Effect: Allow
+            Action: apigateway:TagResource
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/restapis
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/restapis/*/stages
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/usageplans
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/apikeys
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1:${AWS::AccountId}:/domainnameaccessassociations
+          # Permissions and not requests, without a condition key.
+          - Sid: SetPoliciesOnCreation
+            Effect: Allow
+            Action:
+              - apigateway:UpdateDomainNamePolicy
+              - apigateway:UpdateRestApiPolicy
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnames
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/restapis
+          - Sid: ChangeTestRestApis
+            Effect: Allow
+            Action:
+              - apigateway:DELETE
+              - apigateway:GET
+              - apigateway:PATCH
+              - apigateway:POST
+              - apigateway:PUT
+              - apigateway:SetWebACL
+              - apigateway:UpdateRestApiPolicy
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/restapis/*
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/usageplans/*
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/apikeys/*
+            Condition:
+              StringLike:
+                aws:ResourceTag/Name: tfbox-test-*
+          # Only these two have the account in their ARN.
+          - Sid: TestPrivateDomainNames
+            Effect: Allow
+            Action: apigateway:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1:${AWS::AccountId}:/domainnames/tfbox-test-*
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1:${AWS::AccountId}:/domainnameaccessassociations/domainname/tfbox-test-*
+          # It shows the value of every key of a client in the region.
+          - Sid: ReadRestApiCollections
+            Effect: Allow
+            Action: apigateway:GET
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/restapis
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/usageplans
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/apikeys
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1:${AWS::AccountId}:/domainnameaccessassociations
+          # A stack creates its resources with the permissions of the role.
+          - Sid: TestStacks
+            Effect: Allow
+            Action: cloudformation:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:cloudformation:ca-central-1:${AWS::AccountId}:stack/tfbox-test-*
+          # Cloud Control takes no resource. It also acts with the permissions of the role.
+          - Sid: LinkClientsToPlans
+            Effect: Allow
+            Action:
+              - cloudformation:CreateResource
+              - cloudformation:DeleteResource
+              - cloudformation:GetResource
+              - cloudformation:GetResourceRequestStatus
+              - cloudformation:ListStacks
+            Resource: "*"
+          # Also checked against the stage, by apigateway:SetWebACL.
+          - Sid: AssociateWebAcls
+            Effect: Allow
+            Action:
+              - wafv2:AssociateWebACL
+              - wafv2:DisassociateWebACL
+              - wafv2:GetWebACLForResource
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/restapis/*/stages/*
+          # A user pool, for the authorizer that asks one, has only an id in its ARN.
+          - Sid: CreateTestUserPools
+            Effect: Allow
+            Action: cognito-idp:CreateUserPool
+            Resource: "*"
+            Condition:
+              StringLike:
+                aws:RequestTag/Name: tfbox-test-*
+              ForAnyValue:StringEquals:
+                aws:TagKeys: Name
+          - Sid: ChangeTestUserPools
+            Effect: Allow
+            Action:
+              - cognito-idp:DeleteUserPool
+              - cognito-idp:DescribeUserPool
+              - cognito-idp:GetUserPoolMfaConfig
+            Resource:
+              - !Sub arn:${AWS::Partition}:cognito-idp:ca-central-1:${AWS::AccountId}:userpool/*
+            Condition:
+              StringLike:
+                aws:ResourceTag/Name: tfbox-test-*
+          - Sid: ListUserPools
+            Effect: Allow
+            Action: cognito-idp:ListUserPools
+            Resource: "*"
+          # AWS gives the name, with the id of the API.
+          - Sid: TestExecutionLogs
+            Effect: Allow
+            Action: logs:*
+            Resource:
+              - !Sub arn:${AWS::Partition}:logs:ca-central-1:${AWS::AccountId}:log-group:API-Gateway-Execution-Logs_*
+          # The console tests a route this way, which would invoke what is behind it.
+          - Sid: DenyTestInvocations
+            Effect: Deny
+            Action: apigateway:POST
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/restapis/*/resources/*/methods/*
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/restapis/*/authorizers/*
+          # A stack and Cloud Control act for the role, and pass a denial of only what the role
+          # asks for itself, such as that of a private zone. The tests make API Gateway with them.
+          - Sid: DenyAllButApiGatewayThroughCloudFormation
+            Effect: Deny
+            NotAction: apigateway:*
+            Resource: "*"
+            Condition:
+              ForAnyValue:StringEquals:
+                aws:CalledVia:
+                  - cloudformation.amazonaws.com
+                  - cloudcontrolapi.amazonaws.com
+
   # The networks of the tests, and what keeps every test container without a way out.
   TestRoleNetworkPolicy:
     Type: AWS::IAM::ManagedPolicy
@@ -1210,11 +1381,15 @@ Resources:
             Action: secretsmanager:GetSecretValue
             NotResource: !Sub arn:${AWS::Partition}:secretsmanager:ca-central-1:${AWS::AccountId}:secret:tfbox-test-*
           # Secrets Manager only turns a rotation on if whoever asks may invoke the function,
-          # so this denial spares the rotation functions of the tests of secrets, and no other.
+          # so this denial spares the rotation functions of the tests of secrets. It also
+          # spares the function of the one-time proof of api-gateway-rest, which calls its
+          # APIs, and no other.
           - Sid: DenyInvokeOfOtherFunctions
             Effect: Deny
             Action: lambda:Invoke*
-            NotResource: !Sub arn:${AWS::Partition}:lambda:ca-central-1:${AWS::AccountId}:function:tfbox-test-*-ss-*
+            NotResource:
+              - !Sub arn:${AWS::Partition}:lambda:ca-central-1:${AWS::AccountId}:function:tfbox-test-*-ss-*
+              - !Sub arn:${AWS::Partition}:lambda:ca-central-1:${AWS::AccountId}:function:tfbox-test-*-agr-*
 
   # Databases of RDS, with their logs and the secret that RDS keeps for them. The
   # denials of the first policy also apply to it.
@@ -1358,6 +1533,7 @@ Resources:
         - !Ref TestRolePolicy
         - !Ref TestRoleOptionalPolicy
         - !Ref TestRoleApiPolicy
+        - !Ref TestRoleRestApiPolicy
         - !Ref TestRoleNetworkPolicy
         - !Ref TestRoleCloudFrontPolicy
         - !Ref TestRoleSecretsPolicy
@@ -1380,6 +1556,23 @@ Resources:
                 # A repository recreated under the same name does not match.
                 token.actions.githubusercontent.com:sub: repo:ThiagoPanini@38161178/tfbox@934511232:environment:aws-test
 
+  # What lets API Gateway write its logs, in the setting of the region, which apply.sh gives it.
+  ApiGatewayLogsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: tfbox-ci-api-gateway-logs
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: apigateway.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - !Sub arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonAPIGatewayPushToCloudWatchLogs
+
 Outputs:
+  ApiGatewayLogsRoleArn:
+    Value: !GetAtt ApiGatewayLogsRole.Arn
   RoleArn:
     Value: !GetAtt TestRole.Arn

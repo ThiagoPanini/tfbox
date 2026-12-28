@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Creates or updates the tfbox CI test role from template.yaml.
+# Creates or updates the tfbox CI test role from template.yaml, and gives API Gateway the
+# role of its logs in the region of the tests.
 # Run by the agent, with a session the maintainer opened, or by the maintainer in
 # AWS CloudShell, pinned to a commit that was read first (docs/aws-test-role.md):
 #
@@ -133,8 +134,36 @@ ensure_audience() {
   fi
 }
 
+stack_output() {
+  cfn describe-stacks --stack-name "$STACK" --output text \
+    --query "Stacks[0].Outputs[?OutputKey=='$1'].OutputValue"
+}
+
+# API Gateway writes the logs of a REST API with the role that the setting of the region
+# names. The stack lives in another region, so the script gives that region the role that the
+# stack created. AWS refuses a role that IAM has not yet propagated, and takes one request of
+# this kind every 20 seconds.
+set_logs_role() {
+  local role_arn="$1" errors="$WORKDIR/account.err" attempt
+  local try_again="does not have required permissions|could not successfully write to CloudWatch Logs|TooManyRequestsException"
+
+  # The answer is left out: it has the ARN, with the account ID.
+  for ((attempt = 1; ; attempt++)); do
+    if aws apigateway update-account --region "$TEST_REGION" \
+      --patch-operations "op=replace,path=/cloudwatchRoleArn,value=$role_arn" >/dev/null 2>"$errors"; then
+      return
+    fi
+    if ((attempt == 12)) || ! grep -qE "$try_again" "$errors"; then
+      cat "$errors" >&2
+      echo "The stack is applied, but there is no role for the logs of API Gateway in $TEST_REGION. Run this again." >&2
+      return 1
+    fi
+    sleep 20
+  done
+}
+
 main() {
-  local account provider_arn status create_provider vpc subnets role_arn file
+  local account provider_arn status create_provider vpc subnets role_arn logs_role_arn file
 
   # Global, not local: the EXIT trap runs after main has returned.
   WORKDIR=$(mktemp -d)
@@ -180,8 +209,10 @@ main() {
     exit 1
   fi
 
-  role_arn=$(cfn describe-stacks --stack-name "$STACK" --output text \
-    --query "Stacks[0].Outputs[?OutputKey=='RoleArn'].OutputValue")
+  logs_role_arn=$(stack_output ApiGatewayLogsRoleArn)
+  set_logs_role "$logs_role_arn"
+
+  role_arn=$(stack_output RoleArn)
 
   cat <<EOF
 

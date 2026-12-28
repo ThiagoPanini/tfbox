@@ -283,7 +283,13 @@ TAGS_ALONE = {"security_groups", "scalable_targets"}
 # The operations that AWS only authorizes for all the resources, although they name one.
 UNSCOPED = {"list-services", "deregister-task-definition", "create-hosted-zone"}
 # The keys that may have many values in a request, and need an operator for them.
-MANY_VALUES = {"aws:TagKeys", "route53:ChangeResourceRecordSetsNormalizedRecordNames", "ecs:subnet", "lambda:VpcIds"}
+MANY_VALUES = {
+    "aws:CalledVia",
+    "aws:TagKeys",
+    "route53:ChangeResourceRecordSetsNormalizedRecordNames",
+    "ecs:subnet",
+    "lambda:VpcIds",
+}
 # How each operator compares, whether any value of the request or all of them have to
 # match, and whether it asks for that or for the opposite. With ForAnyValue, one value
 # is enough, also to differ.
@@ -502,6 +508,9 @@ def values_of(key, action, resource, part_of):
     if name == "aws:ViaAWSService":
         # What a service asks of another one for the role, as Cloud Map does for its zones.
         return ["false" if asked_of == iam_name else "true"]
+    if name == "aws:CalledVia":
+        # The service that asks for the role, if one does.
+        return [] if asked_of == iam_name else [f"{iam_name}.amazonaws.com"]
     if name == "acm:CertificateKeyPairOrigin":
         certificate = account.get("certificates", {}).get(identifier) if tagged == "certificates" else None
         return [] if certificate is None else [certificate.get("origin", "CUSTOMER_PROVIDED")]
