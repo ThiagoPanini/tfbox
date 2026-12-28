@@ -21,7 +21,8 @@ locals {
     "'${value}'"
     if name != "overwrite:path"
   } }
-  # "/v1/$request.path.id" becomes "/v1/{id}".
+  # "/v1/$request.path.id" becomes "/v1/{id}". A $request.path with no name is the whole path of the caller, which only
+  # each route knows.
   own_paths = { for key, integration in var.integrations : key => replace(replace(
     integration.request_parameters["overwrite:path"], "/\\$\\{request\\.path\\.([^}]+)\\}/", "{$1}"),
   "/\\$request\\.path\\.([0-9A-Za-z._-]+)/", "{$1}") if contains(keys(integration.request_parameters), "overwrite:path") }
@@ -216,11 +217,21 @@ locals {
 
   path_parameters = { for key, route in local.all_routes : key => [for match in regexall("\\{([^}+]+)\\+?\\}", route.path) : match[0]] }
 
+  # The path of each route as an address writes it, with no + in the braces.
+  caller_paths = { for key, route in local.all_routes : key => replace(route.path, "+}", "}") }
+
+  # The path that a load balancer is asked: the one of the caller, or the one of overwrite:path, which starts with one
+  # slash.
+  balancer_paths = { for key, route in local.all_routes : key => replace(replace(
+    lookup(local.own_paths, route.integration, local.caller_paths[key]),
+    "/\\$\\{request\\.path\\}|\\$request\\.path\\b/", local.caller_paths[key],
+  ), "/^/*/", "/") if var.integrations[route.integration].load_balancer != null }
+
   request_mappings = { for key, route in local.all_routes : key => merge(
     try(local.destinations[route.integration].requestParameters, {}),
     # The path of the caller is the path at the load balancer, and fills the braces of a public URL.
     { for name in local.path_parameters[key] : "integration.request.path.${name}" => "method.request.path.${name}"
-    if strcontains(try(local.own_paths[route.integration], var.integrations[route.integration].http.url, var.integrations[route.integration].load_balancer == null ? "" : replace(route.path, "+}", "}")), "{${name}}") },
+    if strcontains(try(local.balancer_paths[key], var.integrations[route.integration].http.url, ""), "{${name}}") },
     local.request_parameters[route.integration],
   ) }
 
@@ -268,7 +279,7 @@ locals {
     "x-amazon-apigateway-integration" = merge(
       { httpMethod = route.method, passthroughBehavior = "when_no_match", timeoutInMillis = floor(var.integrations[route.integration].timeout_in_seconds * 1000 + 0.5) },
       local.destinations[route.integration],
-      { for name in ["uri"] : name => "${local.destinations[route.integration].uri}${lookup(local.own_paths, route.integration, replace(route.path, "+}", "}"))}" if var.integrations[route.integration].load_balancer != null },
+      { for name in ["uri"] : name => "${local.destinations[route.integration].uri}${local.balancer_paths[key]}" if var.integrations[route.integration].load_balancer != null },
       # A claim of a token of jwt comes as JSON, and every other value as plain text.
       { for name in ["requestTemplates"] : name => {
         for type in var.integrations[route.integration].service.content_types : type => local.service_templates[route.integration][try(var.authorizers[route.authorization].jwt, null) == null ? "other" : "jwt"]

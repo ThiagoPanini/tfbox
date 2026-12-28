@@ -1,3 +1,8 @@
+locals {
+  # What of the request a value may read, without its $. A name has neither spaces, quotes nor braces.
+  request_value = "request\\.(body(\\.[^\\s'{}$]+)?|(header|querystring|path)\\.\\$?[^\\s'{}$]+)"
+}
+
 variable "name" {
   description = "Name of the API, with up to 64 letters, digits, hyphens and underscores. Every name the module derives starts with it. When the module creates the key of a client, only letters, digits and hyphens, starting with a letter, because it also names a CloudFormation stack."
   type        = string
@@ -104,6 +109,70 @@ variable "integrations" {
   validation {
     condition     = alltrue([for integration in var.integrations : length(integration.response_parameters) == 0])
     error_message = "integrations[*].response_parameters is not taken by a REST API, which does not rewrite the answer of a proxy: have the function or the server answer as wanted, or use the api-gateway module."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : alltrue([
+        for name in keys(integration.request_parameters) :
+        can(regex("^overwrite:(header|querystring)\\.\\S+$", name)) || (name == "overwrite:path" && integration.load_balancer != null)
+      ])
+    ])
+    error_message = "integrations[*].request_parameters must have only keys \"overwrite:header.<name>\", \"overwrite:querystring.<name>\" and, with load_balancer, \"overwrite:path\". A REST API neither appends to a value nor removes one: overwrite it, or have the destination do it."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : length(integration.request_parameters) == 0 ? true : (
+        integration.lambda == null && integration.mock == null && try(integration.service.subtype == null, true)
+      )
+    ])
+    error_message = "integrations[*].request_parameters is only of load_balancer, http and service.action: a function and a fixed answer take the request as it comes, and what a subtype receives is written in service.parameters."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : alltrue([
+        for name, value in integration.request_parameters : name == "overwrite:path" ? true : value != null && (
+          can(regex("^\\$(${local.request_value}|context\\.[^\\s'{}$]+|stageVariables\\.[0-9A-Za-z_]+)$", value)) ||
+          !can(regex("^\\$!?[A-Za-z_]|\\$(request|context|stageVariables)\\.|\\$\\{", value))
+        )
+      ])
+    ])
+    error_message = "integrations[*].request_parameters must give each name one value: a constant, or a value of the request or of the authorizer, such as \"$request.header.x-id\", \"$context.authorizer.claims.sub\" or \"$stageVariables.colour\". Only overwrite:path joins a text and a value."
+  }
+
+  # The API writes a constant between single quotes.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : alltrue([
+        for name, value in integration.request_parameters : name == "overwrite:path" || value == null ? true : !strcontains(value, "'")
+      ])
+    ])
+    error_message = "integrations[*].request_parameters must have no single quote in a constant, which a REST API writes between them."
+  }
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : alltrue([
+        for name, value in integration.request_parameters : name != "overwrite:path" ? true : value != null && !can(regex(
+          "^\\$!?[A-Za-z_]|\\$(request|context|stageVariables)\\.|\\$\\{",
+          replace(value, "/\\$\\{request\\.path(\\.[0-9A-Za-z._-]+)?\\}|\\$request\\.path(\\.[0-9A-Za-z._-]+|\\b)/", ""),
+        ))
+      ])
+    ])
+    error_message = "integrations[*].request_parameters[\"overwrite:path\"] takes only text, $request.path and $request.path.<name>, such as \"/v1/$request.path.proxy\"."
+  }
+
+  # The name is the host of the address, and one would silently take the place of the other. Header names are not case
+  # sensitive.
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.load_balancer == null ? true : integration.load_balancer.server_name == null ? true : !anytrue([
+        for name in keys(integration.request_parameters) : lower(name) == "overwrite:header.host"
+      ])
+    ])
+    error_message = "integrations[*].request_parameters must not write the Host header with load_balancer.server_name, which writes it: drop \"overwrite:header.Host\" and the like."
   }
 
   # The two would be the same stage variable, which names the function of each integration.
