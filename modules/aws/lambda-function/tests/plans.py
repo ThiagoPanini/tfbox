@@ -1,9 +1,14 @@
-"""What the network option does to a function that already exists, planned with the real provider by check:plans.
+"""What a change does to a function that already exists, planned with the real provider by check:plans.
 
-The code in the state is not the one of the call, so every plan updates the function. What the cases
-prove is that joining, leaving or changing a network never recreates it.
+In the cases of the network, the code in the state is not the one of the call, so every plan updates
+the function. What they prove is that joining, leaving or changing a network never recreates it.
+
+The cases of the package prove what makes a zip that is ready update the function: another content or
+another path, and nothing else.
 """
 
+import base64
+import hashlib
 import json
 from pathlib import Path
 
@@ -14,12 +19,20 @@ GROUP = "aws_security_group.this[0]"
 RULE = 'aws_vpc_security_group_egress_rule.this["database"]'
 SUBNETS = ["subnet-a", "subnet-b"]
 
-OUTSIDE = f"""
-  name       = "CASE"
+PACKAGE = Path(__file__).parent / "package.zip"
+PACKAGE_SHA256 = base64.b64encode(hashlib.sha256(PACKAGE.read_bytes()).digest()).decode()
+
+SETTINGS = f"""
+  name     = "CASE"
+  runtime  = "python3.14"
+  handler  = "handler.handle"
+  role_arn = "{ROLE}"
+"""
+OUTSIDE = f"""{SETTINGS}
   source_dir = {json.dumps(str(Path(__file__).parent / "source"))}
-  runtime    = "python3.14"
-  handler    = "handler.handle"
-  role_arn   = "{ROLE}"
+"""
+READY = f"""{SETTINGS}
+  package_file = {json.dumps(str(PACKAGE))}
 """
 
 
@@ -35,7 +48,7 @@ def inside(vpc_id):
 """
 
 
-def function(vpc_config=()):
+def function(vpc_config=(), filename=None, code_sha256="the code that is deployed"):
     return {
         "aws_cloudwatch_log_group.this": {
             "id": "/aws/lambda/CASE",
@@ -54,17 +67,21 @@ def function(vpc_config=()):
         FUNCTION: {
             "id": "CASE",
             "function_name": "CASE",
+            "description": "",
             "arn": f"arn:aws:lambda:ca-central-1:{ACCOUNT}:function:CASE",
             "role": ROLE,
             "runtime": "python3.14",
             "handler": "handler.handle",
             "package_type": "Zip",
-            "code_sha256": "the code that is deployed",
+            "filename": filename,
+            "code_sha256": code_sha256,
             "architectures": ["x86_64"],
             "layers": [],
             "timeout": 60,
             "memory_size": 128,
             "publish": False,
+            "reserved_concurrent_executions": -1,
+            "skip_destroy": False,
             "vpc_config": list(vpc_config),
             "region": "ca-central-1",
             "tags": {},
@@ -125,5 +142,13 @@ CASES = {
     ),
     "moves-to-another-network": case(  # noqa: F821
         inside("vpc-other"), in_the_network(), {FUNCTION: "update", GROUP: "replace", RULE: "replace"}
+    ),
+    "keeps-the-package": case(READY, function(filename=str(PACKAGE), code_sha256=PACKAGE_SHA256)),  # noqa: F821
+    "gets-another-package": case(READY, function(filename=str(PACKAGE)), {FUNCTION: "update"}),  # noqa: F821
+    "renames-the-package": case(  # noqa: F821
+        READY, function(filename="packages/another-name.zip", code_sha256=PACKAGE_SHA256), {FUNCTION: "update"}
+    ),
+    "leaves-the-directory-for-a-package": case(  # noqa: F821
+        READY, function(filename="../../.terraform/package/CASE.zip"), {FUNCTION: "update"}
     ),
 }
