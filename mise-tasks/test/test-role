@@ -358,6 +358,14 @@ expect_refused "database in any option group" UseDefaultOptionGroups 's|:og:defa
 expect_refused "default option groups changed" UseDefaultOptionGroups 's/rds:ModifyDBInstance$/rds:ModifyOptionGroup/' \
   "rds:ModifyOptionGroup on $options:default:*"
 
+# The instance of an Aurora cluster goes to a group of parameters of AWS, which nobody
+# changes either. It reaches no group of another engine or of someone else.
+parameters=arn:aws:rds:ca-central-1:123456789012:pg
+expect_refused "database in any parameter group" UseDefaultAuroraParameterGroups \
+  's|:pg:default[.]aurora-\*$|:pg:*|' "rds:CreateDBInstance on $parameters:*"
+expect_refused "default parameter groups changed" UseDefaultAuroraParameterGroups \
+  's/rds:ModifyDBInstance$/rds:ModifyDBParameterGroup/' "rds:ModifyDBParameterGroup on $parameters:default.aurora-*"
+
 # The name of a secret that RDS keeps tells nothing of its database. Only RDS makes it,
 # for whoever creates the database, and the role reads none of them.
 kept='arn:aws:secretsmanager:ca-central-1:123456789012:secret:rds!db-*'
@@ -367,6 +375,10 @@ expect_refused "secret of RDS made by requests of the role" SecretsThatRdsKeeps 
   "secretsmanager:CreateSecret on $kept"
 expect_refused "any secret made through a service" SecretsThatRdsKeeps 's|:secret:rds!db-\*$|:secret:*|' \
   "secretsmanager:CreateSecret on arn:aws:secretsmanager:ca-central-1:123456789012:secret:*"
+# One asterisk after the common start of the two names would take a secret that anyone
+# else in the account names as RDS does.
+expect_refused "any secret with a name of RDS" SecretsThatRdsKeeps 's|:secret:rds!cluster-\*$|:secret:rds!*|' \
+  "secretsmanager:CreateSecret on arn:aws:secretsmanager:ca-central-1:123456789012:secret:rds!*"
 expect_refused "secret of RDS read through a service" SecretsThatRdsKeeps \
   's/secretsmanager:TagResource$/secretsmanager:GetSecretValue/' "secretsmanager:GetSecretValue on $kept"
 

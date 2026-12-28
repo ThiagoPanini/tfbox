@@ -12,7 +12,7 @@ resource, the permissions boundary, which every role of the account has, the nam
 of the records that a change writes, the VPC of a new zone, the origin of the key of
 a certificate of ACM, the VPC of a resource of EC2, the subnets and the public IP of
 a service, the VPC of a function, the class and the public address of a database,
-and whether a request is one that an AWS service makes for the role, as Cloud Map
+whether a cluster is in a VPC, and whether a request is one that an AWS service makes for the role, as Cloud Map
 does with the zone of a namespace and RDS with the secret of a password that it
 manages. One that it does not know never opens anything: an Allow with it is left
 out, and a Deny with it applies.
@@ -66,6 +66,7 @@ SOA that every zone has, a query logging config with its zone, and:
   security groups, and its status, "creating" or "deleting", if it is not available. AWS
   changes nothing in one with a status, which is listed once with it: the next listing
   finds it available, or gone after a deletion. Until it is gone it holds what it uses;
+- database_clusters: the ones of Aurora, each by its name;
 - database_snapshots, the manual ones, with the group of options that each one uses, and
   database_subnet_groups, database_parameter_groups, database_option_groups and
   event_subscriptions: each by its name;
@@ -138,8 +139,10 @@ TARGETS = {
     "domain-name": "", "api-id": "", "vpc-link-id": "", "certificate-arn": "",
     # Of CloudFront, whose ARNs are built apart too.
     "resource": "",
-    # Of RDS and of Secrets Manager. The database comes first: its creation names its groups too.
-    "db-instance-identifier": "db:", "db-subnet-group-name": "subgrp:", "db-parameter-group-name": "pg:",
+    # Of RDS and of Secrets Manager. The database and the cluster come first: the creation of
+    # one names its groups too, and that of an instance, its cluster.
+    "db-instance-identifier": "db:", "db-cluster-identifier": "cluster:",
+    "db-subnet-group-name": "subgrp:", "db-parameter-group-name": "pg:",
     "option-group-name": "og:", "db-snapshot-identifier": "snapshot:", "subscription-name": "es:",
     "secret-id": "secret:",
 }
@@ -487,9 +490,15 @@ def values_of(key, action, resource, part_of):
         # A creation tells it, and a change has no such key.
         asked = {"publicly-accessible": "true", "no-publicly-accessible": "false"}
         return [value for option, value in asked.items() if option in options] if command.startswith("create-") else []
+    if name == "rds:VpcNetworkingEnabled":
+        # A creation tells it, and a change has no such key.
+        asked = {"enable-vpc-networking": "true", "no-enable-vpc-networking": "false"}
+        return [value for option, value in asked.items() if option in options] if command.startswith("create-") else []
     if name == "rds:DatabaseClass":
-        # Only the check against the database has it, and not the ones against its groups.
-        return options.get("db-instance-class", []) if kind == "db" else []
+        # Only the check against the database, or against the cluster, has it, and not the
+        # ones against their groups. A cluster only has one if it has instances of its own.
+        option = {"db": "db-instance-class", "cluster": "db-cluster-instance-class"}.get(kind)
+        return options.get(option, [])
     network = " ".join(options.get("network-configuration", []))
     if name == "ecs:subnet":
         found = re.search(r"subnets=\[([^\]]*)\]", network)
@@ -567,15 +576,25 @@ def authorizations():
     if zone:
         hosted_zone = f"arn:aws:route53:::hostedzone/{zone}"
         return [(operation, arn_of(target), None), ("route53:DeleteHostedZone", hosted_zone, None)]
-    if command == "create-db-instance":
-        # AWS checks the database against each group that it goes to. Without options, it
-        # goes to the one that AWS makes for its engine.
-        named = [("subgrp", "db-subnet-group-name"), ("pg", "db-parameter-group-name")]
+    if command in ("create-db-instance", "create-db-cluster"):
+        # AWS checks the database, or the cluster, against each group that it goes to.
+        # Without options, it goes to the one that AWS makes for its engine.
+        named = [
+            ("subgrp", "db-subnet-group-name"), ("pg", "db-parameter-group-name"),
+            ("cluster-pg", "db-cluster-parameter-group-name"),
+        ]
         groups = [(kind, options[option][0]) for kind, option in named if option in options]
         groups.append(("og", options.get("option-group-name", [f"default:{options['engine'][0]}"])[0]))
+        if command == "create-db-instance" and "db-cluster-identifier" in options:
+            # An instance of Aurora is checked against its cluster too and, without a group
+            # of parameters of its own, against the one that AWS makes for its version.
+            groups.append(("cluster", options["db-cluster-identifier"][0]))
+            if "db-parameter-group-name" not in options:
+                groups.append(("pg", f"default.{options['engine'][0]}"))
         checked = [arn_of(target), *(ARN.format(service, f"{kind}:{name}") for kind, name in groups)]
         # RDS makes the secret of a password that it manages for who creates the database.
-        kept = ARN.format("secretsmanager", "secret:rds!db-new")
+        made = "cluster" if command == "create-db-cluster" else "db"
+        kept = ARN.format("secretsmanager", f"secret:rds!{made}-new")
         asked = ["CreateSecret", "TagResource"] if "manage-master-user-password" in options else []
         return [(operation, resource, None) for resource in checked] + [(f"secretsmanager:{one}", kept, None) for one in asked]
     if command == "create-secret":
@@ -1062,11 +1081,20 @@ def delete_security_group():
     account["security_group_rules"] = {rule: value for rule, value in rules.items() if value[0] != target}
 
 
+def keep_password(made):
+    if "manage-master-user-password" in options:
+        # Its name has nothing of the database, or of the cluster.
+        account.setdefault("secrets", {})[f"rds!{made}-{len(names('secrets')) + 1}"] = {}
+
+
 def create_db_instance():
     account.setdefault("databases", {})[target] = {}
-    if "manage-master-user-password" in options:
-        # Its name has nothing of the database.
-        account.setdefault("secrets", {})[f"rds!db-{len(names('secrets')) + 1}"] = {}
+    keep_password("db")
+
+
+def create_db_cluster():
+    account.setdefault("database_clusters", {})[target] = {}
+    keep_password("cluster")
 
 
 def database_of_the_request():
@@ -1861,6 +1889,7 @@ OPERATIONS = {
     "secretsmanager restore-secret": restore_secret,
     "secretsmanager remove-regions-from-replication": remove_regions_from_replication,
     "secretsmanager delete-secret": delete_secret,
+    "rds create-db-cluster": create_db_cluster,
     "rds create-db-instance": create_db_instance,
     "rds modify-db-instance": modify_db_instance,
     "rds describe-db-instances": describe_db_instances,

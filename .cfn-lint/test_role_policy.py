@@ -77,8 +77,11 @@ ALLOWED = (
     (r"cloudfront:(Get|Delete)OriginAccessControl", rf"arn:aws:cloudfront::{ACCOUNT}:origin-access-control/\*"),
     (r"cloudfront:(Get|Delete)ResponseHeadersPolicy", rf"arn:aws:cloudfront::{ACCOUNT}:response-headers-policy/\*"),
     # AWS makes one of these groups for each version of an engine and lets nobody
-    # change them. It checks a database without options against the one of its engine.
-    (r"rds:(Create|Modify)DBInstance", rf"arn:aws:rds:ca-central-1:{ACCOUNT}:og:default:\*"),
+    # change them. It checks a database, and a cluster, without options against the one
+    # of its engine.
+    (r"rds:(Create|Modify)DB(Instance|Cluster)", rf"arn:aws:rds:ca-central-1:{ACCOUNT}:og:default:\*"),
+    # The same for an instance of Aurora without a parameter group of its own.
+    (r"rds:(Create|Modify)DBInstance", rf"arn:aws:rds:ca-central-1:{ACCOUNT}:pg:default\.aurora-\*"),
 )
 # Some resources have no name in their ARN: a security group, a scalable target, an
 # API, a VPC link, a certificate, a namespace or a service of Cloud Map, a
@@ -204,7 +207,7 @@ ALLOWED_BY_CONDITION = (
     # creates databases of the tests.
     (
         r"secretsmanager:(CreateSecret|TagResource)",
-        rf"arn:aws:secretsmanager:ca-central-1:{ACCOUNT}:secret:rds!db-\*",
+        rf"arn:aws:secretsmanager:ca-central-1:{ACCOUNT}:secret:rds!(db|cluster)-\*",
         THROUGH_A_SERVICE,
     ),
 )
