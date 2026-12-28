@@ -34,6 +34,20 @@ locals {
     wafResponseCode         = "$context.wafResponseCode"
     wafError                = "$context.waf.error"
   })
+
+  # The routes with a limit or a cache of their own, by METHOD /path.
+  own_settings = { for key, route in var.routes : key => { throttling = route.throttling, cache = route.cache } if route.throttling != null || route.cache != null }
+
+  # AWS takes no ANY here, so it is opened in every method. A method that the path declares is its own route, and
+  # takes nothing from ANY. The keys come from the call only.
+  methods = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+  method_settings = merge(
+    merge([for key, settings in local.own_settings : {
+      for method in local.methods : "${method} ${trimprefix(key, "ANY ")}" =>
+      contains(keys(var.routes), "${method} ${trimprefix(key, "ANY ")}") ? { throttling = null, cache = null } : settings
+    } if startswith(key, "ANY ")]...),
+    { for key, settings in local.own_settings : key => settings if !startswith(key, "ANY ") },
+  )
 }
 
 resource "aws_api_gateway_stage" "this" {
@@ -87,4 +101,29 @@ resource "aws_api_gateway_method_settings" "default" {
     data_trace_enabled     = var.execution_logs.write_bodies
     caching_enabled        = false
   }
+}
+
+resource "aws_api_gateway_method_settings" "route" {
+  for_each = local.method_settings
+
+  rest_api_id = aws_api_gateway_rest_api.this.id
+  stage_name  = aws_api_gateway_stage.this.stage_name
+  # A slash of the path is written ~1.
+  method_path = "${replace(split(" ", each.key)[1], "/", "~1")}/${split(" ", each.key)[0]}"
+
+  # A method takes nothing from the settings of the stage, so it repeats them.
+  settings {
+    throttling_rate_limit                      = each.value.throttling == null ? var.throttling.rate_limit : each.value.throttling.rate_limit
+    throttling_burst_limit                     = each.value.throttling == null ? var.throttling.burst_limit : each.value.throttling.burst_limit
+    metrics_enabled                            = var.detailed_metrics
+    logging_level                              = var.execution_logs.level
+    data_trace_enabled                         = var.execution_logs.write_bodies
+    caching_enabled                            = each.value.cache != null
+    cache_ttl_in_seconds                       = each.value.cache == null ? null : each.value.cache.ttl_in_seconds
+    cache_data_encrypted                       = each.value.cache != null
+    require_authorization_for_cache_control    = true
+    unauthorized_cache_control_header_strategy = "SUCCEED_WITH_RESPONSE_HEADER"
+  }
+
+  depends_on = [aws_api_gateway_method_settings.default]
 }
