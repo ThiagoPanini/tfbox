@@ -6,7 +6,9 @@ A API é a porta de entrada dos outros módulos. Ela recebe o ARN de uma funçã
 
 ## Decisão
 
-**Há um módulo por tipo de API**: `api-gateway` para a HTTP e `api-gateway-rest`, que ainda não existe, para a REST. No que é comum, os dois são chamados da mesma forma (`integrations`, `routes`, `contract`, `authorizers`, `throttling`, `access_logs`, `domain` e os outputs): para quem não usa nada exclusivo, trocar de tipo é trocar o `source`.
+**Há um módulo por tipo de API**: `api-gateway` para a HTTP e `api-gateway-rest` para a REST. No que é comum, os dois são chamados da mesma forma (`integrations`, `routes`, `contract`, `authorizers`, `throttling`, `access_logs`, `domain` e os outputs): para quem não usa nada exclusivo, trocar de tipo é trocar o `source`.
+
+**A HTTP é o padrão, e a REST é para o que só ela faz**: chave e cota por cliente, WAF, validação do corpo, cache, acesso só pela rede privada e respostas longas. O `api-gateway-rest` recusa no `plan`, com a alternativa escrita, o que a REST não faz, como o Cloud Map de destino, o evento 2.0 numa função, a ação do AppConfig e a reescrita da resposta de um proxy. A forma da REST está no [ADR-0015](0015-rest-api-from-one-imported-document.md), e a chave dos clientes, no [ADR-0016](0016-client-key-from-a-cloudformation-stack.md).
 
 **A API escreve a permissão da função**, a de cada destino Lambda e a de cada função autorizadora. Quando a função é de outra conta, quem chama desliga a permissão e escreve a dele, com o output `execution_arn`.
 
