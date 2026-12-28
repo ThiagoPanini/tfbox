@@ -1,8 +1,7 @@
 locals {
   # From the API and not from data sources, which wait for the apply when the call has depends_on.
-  partition  = try(split(":", aws_api_gateway_rest_api.this.execution_arn)[1], null)
-  account_id = try(split(":", aws_api_gateway_rest_api.this.execution_arn)[4], null)
-  region     = aws_api_gateway_rest_api.this.region
+  partition = try(split(":", aws_api_gateway_rest_api.this.execution_arn)[1], null)
+  region    = aws_api_gateway_rest_api.this.region
 
   # TLS 1.2 and 1.3, forward secrecy and post-quantum keys: the pair of the policy of the load-balancer module.
   security_policy = "SecurityPolicy_TLS13_1_2_PFS_PQ_2025_09"
@@ -11,13 +10,6 @@ locals {
   http_methods = ["delete", "get", "head", "options", "patch", "post", "put"]
 
   document = var.contract == null ? null : try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)
-
-  # The schemes of the document that ask for the key of a client, and for no authorizer. api_key is the name AWS
-  # exports it with.
-  key_schemes = concat(["api_key"], [
-    for name, scheme in try(merge(local.document.components.securitySchemes, {}), {}) : name
-    if try(scheme.type == "apiKey" && lower(scheme.name) == "x-api-key", false) && !contains(concat(["iam"], keys(var.authorizers)), name)
-  ])
 
   # Each operation of the contract, by METHOD /path, with what differs for it, named by operationId or by that key.
   contract_operations = merge([

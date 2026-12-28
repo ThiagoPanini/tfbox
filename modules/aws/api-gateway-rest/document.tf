@@ -1,4 +1,6 @@
 locals {
+  account_id = try(split(":", aws_api_gateway_rest_api.this.execution_arn)[4], null)
+
   # What each integration becomes. A function of this account is named by a stage variable, so that the document
   # stays known when the function is new. One of another account goes by its ARN, which AWS takes in no variable.
   function_uris = { for key, integration in var.integrations : key => format(
@@ -167,6 +169,13 @@ locals {
   # Annotated, or validated against its schemas, the document goes to AWS whole, with what the module adds.
   # Otherwise only its routes do, so that any OpenAPI 3 document is taken.
   whole = var.contract == null ? false : var.contract.validation != null || strcontains(var.contract.openapi, "x-amazon-apigateway-")
+
+  # The schemes of the document that ask for the key of a client, and for no authorizer. api_key is the name AWS
+  # exports it with.
+  key_schemes = concat(["api_key"], [
+    for name, scheme in try(merge(local.document.components.securitySchemes, {}), {}) : name
+    if try(scheme.type == "apiKey" && lower(scheme.name) == "x-api-key", false) && !contains(concat(["iam"], keys(var.authorizers)), name)
+  ])
 
   contract_routes = { for key, operation in local.contract_operations : key => {
     integration = operation.settings.integration == null ? var.contract.integration : operation.settings.integration
