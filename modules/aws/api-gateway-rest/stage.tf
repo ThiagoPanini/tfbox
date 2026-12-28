@@ -58,6 +58,7 @@ resource "aws_api_gateway_stage" "this" {
   variables = merge(
     var.stage_variables,
     { for key, integration in var.integrations : local.stage_variable[key] => join(":", slice(split(":", integration.lambda.arn), 6, length(split(":", integration.lambda.arn)))) if integration.lambda == null ? false : integration.lambda.permission },
+    { for name in ["vpc_link_id"] : name => local.vpc_link_id if var.vpc_link != null || var.vpc_link_id != null },
   )
 
   cache_cluster_enabled = var.cache != null
@@ -79,6 +80,8 @@ resource "aws_api_gateway_stage" "this" {
   depends_on = [
     aws_cloudwatch_log_group.execution,
     aws_lambda_permission.integration,
+    aws_vpc_security_group_egress_rule.vpc_link,
+    aws_vpc_security_group_ingress_rule.load_balancer,
   ]
 
   # Whatever the stage uses only goes after the stage has left it. AWS deletes no stage that a domain is

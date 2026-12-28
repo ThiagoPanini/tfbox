@@ -62,12 +62,12 @@ output "zone_id" {
 
 output "vpc_link_id" {
   description = "ID of the VPC link, the one the module creates or the given `vpc_link_id`, or null."
-  value       = null
+  value       = local.vpc_link_id
 }
 
 output "vpc_link_security_group_id" {
   description = "ID of the security group of the VPC link that the module creates, to write its own rules, or null."
-  value       = null
+  value       = one(aws_security_group.vpc_link[*].id)
 }
 
 output "log_group_name" {

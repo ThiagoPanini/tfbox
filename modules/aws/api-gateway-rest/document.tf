@@ -1,19 +1,58 @@
 locals {
   # What each integration becomes. A function of this account is named by a stage variable, so that the document
-  # stays known when the function is new.
+  # stays known when the function is new. One of another account goes by its ARN, which AWS takes in no variable.
   function_uris = { for key, integration in var.integrations : key => format(
-    "arn:%s:apigateway:%s:lambda:path/2015-03-31/functions/arn:%s:lambda:%s:%s:function:$${stageVariables.%s}/invocations",
+    "arn:%s:apigateway:%s:lambda:path/%s/functions/%s/%s",
     local.partition,
     local.region,
-    local.partition,
-    local.region,
-    local.account_id,
-    local.stage_variable[key],
+    integration.response_streaming ? "2021-11-15" : "2015-03-31",
+    integration.lambda.permission ? "arn:${local.partition}:lambda:${local.region}:${local.account_id}:function:$${stageVariables.${local.stage_variable[key]}}" : integration.lambda.arn,
+    integration.response_streaming ? "response-streaming-invocations" : "invocations",
   ) if integration.lambda != null }
 
+  # The syntax of the values is the one of the api-gateway module, translated. The path of a request to a load
+  # balancer is part of its address.
+  request_parameters = { for key, integration in var.integrations : key => {
+    for name, value in integration.request_parameters : "integration.request.${trimprefix(name, "overwrite:")}" =>
+    startswith(value, "$request.") ? "method.request.${trimprefix(value, "$request.")}" :
+    startswith(value, "$context.") || startswith(value, "$stageVariables.") ? trimprefix(value, "$") :
+    "'${value}'"
+    if name != "overwrite:path"
+  } }
+  # "/v1/$request.path.id" becomes "/v1/{id}".
+  own_paths = { for key, integration in var.integrations : key => replace(replace(
+    integration.request_parameters["overwrite:path"], "/\\$\\{request\\.path\\.([^}]+)\\}/", "{$1}"),
+  "/\\$request\\.path\\.([0-9A-Za-z._-]+)/", "{$1}") if contains(keys(integration.request_parameters), "overwrite:path") }
+
+  # Each one as a text of JSON, because they have different shapes.
   destinations = { for key, integration in var.integrations : key => jsondecode(
-    jsonencode({ type = "aws_proxy", httpMethod = "POST", uri = local.function_uris[key] })
-  ) if integration.lambda != null }
+    integration.lambda != null ? jsonencode({ type = "aws_proxy", httpMethod = "POST", uri = local.function_uris[key] }) :
+    integration.load_balancer != null ? jsonencode({
+      type              = "http_proxy"
+      connectionType    = "VPC_LINK"
+      connectionId      = "$${stageVariables.vpc_link_id}"
+      integrationTarget = replace(join("/", slice(split("/", integration.load_balancer.listener_arn), 0, 4)), ":listener/", ":loadbalancer/")
+      # Without a name on a certificate, the host is only a header for the load balancer.
+      uri = integration.load_balancer.server_name == null ? "http://${var.name}:${integration.load_balancer.port}" : "https://${integration.load_balancer.server_name}:${integration.load_balancer.port}"
+    }) :
+    integration.http != null ? jsonencode({ type = "http_proxy", uri = integration.http.url }) :
+    jsonencode({
+      type = "mock"
+      # In an API that takes every type as binary, AWS reads a text as base64, unless the document says what it is.
+      contentHandling     = "CONVERT_TO_TEXT"
+      passthroughBehavior = "when_no_templates"
+      requestTemplates    = { "application/json" = "{\"statusCode\": ${integration.mock.status_code}}" }
+      responses = { default = {
+        statusCode      = tostring(integration.mock.status_code)
+        contentHandling = "CONVERT_TO_TEXT"
+        responseParameters = merge(
+          { for header, value in local.answer_headers : "method.response.header.${header}" => "'${value}'" },
+          { for header, value in integration.mock.headers : "method.response.header.${header}" => "'${value}'" },
+        )
+        responseTemplates = { (try([for header, value in integration.mock.headers : value if lower(header) == "content-type"][0], "application/json")) = "${local.echo_origin}${integration.mock.body}" }
+      } }
+    })
+  ) }
 
   # What each route becomes. A public one asks for no authorizer.
   named_routes  = { for key, route in var.routes : key => merge(route, { authorization = route.authorization == "public" ? null : route.authorization }) }
@@ -42,6 +81,13 @@ locals {
 
   path_parameters = { for key, route in local.all_routes : key => [for match in regexall("\\{([^}+]+)\\+?\\}", route.path) : match[0]] }
 
+  request_mappings = { for key, route in local.all_routes : key => merge(
+    # The path of the caller is the path at the load balancer, and fills the braces of a public URL.
+    { for name in local.path_parameters[key] : "integration.request.path.${name}" => "method.request.path.${name}"
+    if strcontains(try(local.own_paths[route.integration], var.integrations[route.integration].http.url, var.integrations[route.integration].load_balancer == null ? "" : replace(route.path, "+}", "}")), "{${name}}") },
+    local.request_parameters[route.integration],
+  ) }
+
   # What the answers in the cache are kept by: the path and what the route says.
   cache_keys = { for key, route in local.all_routes : key => route.cache == null ? [] : distinct(concat(
     [for name in local.path_parameters[key] : "method.request.path.${name}"],
@@ -51,11 +97,15 @@ locals {
   # A parameter only reaches a mapping or the key of the cache when the operation declares it.
   cited_parameters = { for key, route in local.all_routes : key => distinct(concat(
     [for name in local.path_parameters[key] : "path.${name}"],
+    [for value in values(local.request_mappings[key]) : trimprefix(value, "method.request.") if can(regex("^method\\.request\\.(header|querystring)\\.", value))],
     [for value in local.cache_keys[key] : trimprefix(value, "method.request.")],
   )) }
 
   operations = { for key, route in local.all_routes : key => { for field, value in {
-    responses = {}
+    responses = { for mock in var.integrations[route.integration].mock[*] : tostring(mock.status_code) => {
+      description = "Fixed answer"
+      headers     = { for name in concat(keys(local.answer_headers), keys(mock.headers)) : name => { schema = { type = "string" } } }
+    } }
     parameters = [for cited in local.cited_parameters[key] : {
       name     = join(".", slice(split(".", cited), 1, length(split(".", cited))))
       in       = split(".", cited)[0] == "querystring" ? "query" : split(".", cited)[0]
@@ -65,8 +115,11 @@ locals {
     security                   = [for scheme in route.authorization[*] : { (scheme) = route.scopes }]
     "x-amazon-apigateway-auth" = { type = "NONE" }
     "x-amazon-apigateway-integration" = merge(
-      { passthroughBehavior = "when_no_match", timeoutInMillis = floor(var.integrations[route.integration].timeout_in_seconds * 1000 + 0.5) },
+      { httpMethod = route.method, passthroughBehavior = "when_no_match", timeoutInMillis = floor(var.integrations[route.integration].timeout_in_seconds * 1000 + 0.5) },
       local.destinations[route.integration],
+      { for name in ["uri"] : name => "${local.destinations[route.integration].uri}${lookup(local.own_paths, route.integration, replace(route.path, "+}", "}"))}" if var.integrations[route.integration].load_balancer != null },
+      { for name in ["requestParameters"] : name => local.request_mappings[key] if length(local.request_mappings[key]) > 0 },
+      { for name in ["responseTransferMode"] : name => "STREAM" if var.integrations[route.integration].response_streaming },
       { for name in ["cacheKeyParameters"] : name => local.cache_keys[key] if route.cache != null },
     )
   } : field => value if field != "x-amazon-apigateway-auth" || route.authorization == null } }

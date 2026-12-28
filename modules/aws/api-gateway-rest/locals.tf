@@ -8,6 +8,8 @@ locals {
   security_policy = "SecurityPolicy_TLS13_1_2_PFS_PQ_2025_09"
   closed_endpoint = !coalesce(var.execute_api_endpoint, var.domain == null)
 
+  vpc_link_id = var.vpc_link == null ? var.vpc_link_id : aws_apigatewayv2_vpc_link.this[0].id
+
   # A function of this account is named by a stage variable, whose name takes no hyphen.
   stage_variable = { for key in keys(var.integrations) : key => replace(key, "-", "_") }
 }
