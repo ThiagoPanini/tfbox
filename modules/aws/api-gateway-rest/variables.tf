@@ -1,0 +1,577 @@
+variable "name" {
+  description = "Name of the API, with up to 64 letters, digits, hyphens and underscores. Every name the module derives starts with it. When the module creates the key of a client, only letters, digits and hyphens, starting with a letter, because it also names a CloudFormation stack."
+  type        = string
+  nullable    = false
+}
+
+variable "description" {
+  description = "Description of the API."
+  type        = string
+  default     = ""
+  nullable    = false
+}
+
+variable "integrations" {
+  description = <<-EOT
+    Destinations of the routes, by name, each one with exactly one of `lambda`, `load_balancer`, `http`, `service` and `mock`. Routes that name the same one share its destination, its timeout and its changes to requests.
+
+    - `lambda`: function that the routes invoke. The whole `lambda-function` module fits in it, as in `lambda = module.orders`: what is not listed below is ignored.
+      - `arn`: ARN of the function or of one of its aliases or versions.
+      - `permission`: whether the module lets the API invoke the function. Set to false for a function of another account or region, whose owner writes the permission, with `<execution_arn>/*/*` as `source_arn`. Defaults to true.
+      - `payload_format_version`: format of the event that the function receives. A REST API only sends `1.0`.
+      - `timeout`: timeout of the function, in seconds, as the `lambda-function` module gives it.
+    - `load_balancer`: listener of an internal Application or Network Load Balancer, which the routes forward the request to, through the VPC link. The path of the caller is the path at the load balancer.
+      - `listener_arn`: ARN of the listener.
+      - `port`: port of the listener, which the address and the rules of `security_group` take. Defaults to 443.
+      - `server_name`: name on the certificate of the listener, which must be from a public authority. With it, the API speaks HTTPS and checks the certificate. Without it, the API speaks plain HTTP, inside the VPC.
+      - `security_group`: `{ id = <ID of the security group of the load balancer> }`. When the module creates the VPC link, it writes the rule that lets the link out to that group on `port`, and the one that lets it in.
+    - `http`: public URL that the routes forward the request to.
+      - `url`: URL of the destination, with `https://`. Path parameters of the route fill the ones in braces.
+    - `service`: action of an AWS service that the routes run directly, with no function in the middle.
+      - `subtype`: one of the ten actions of the `api-gateway` module, such as `SQS-SendMessage`, with `parameters`.
+      - `parameters`: parameters of the `subtype`, by the names AWS gives them, each one a constant or a value of the request, such as `$request.body` or `$request.header.x-id`, or a text with `$${...}` in the middle.
+      - `action`: in place of `subtype`, any action of any service, as API Gateway writes it, such as `dynamodb:action/PutItem`.
+      - `method`: method of the request to the service, with `action`. Defaults to `POST`.
+      - `template`: with `action`, the mapping template (VTL) that writes the request to the service.
+      - `content_types`: content types of the request that the template takes. The others receive 415. Defaults to `["application/json"]`.
+      - `role_arn`: ARN of the role, with the permission for the action, that API Gateway assumes to run it.
+    - `mock`: fixed answer, with nothing behind.
+      - `status_code`: status of the answer. Defaults to 200.
+      - `headers`: headers of the answer, by name. A `Content-Type` among them is the type of the body.
+      - `body`: text of the answer, which API Gateway reads as a mapping template, where `$` and `#` have a meaning. Defaults to `""`.
+    - `service_discovery`: not taken by a REST API, which does not reach Cloud Map. Declared so that `plan` refuses it instead of dropping it.
+    - `timeout_in_seconds`: how long the API waits for the answer. Defaults to 29, the most without a higher quota.
+    - `response_streaming`: sends the answer to the caller as it comes, from a function, a load balancer or a URL. A function must answer in the streaming format of Lambda. Defaults to false.
+    - `request_parameters`: changes to the request before it reaches a `load_balancer`, an `http` or a `service` with `action`, keyed `overwrite:header.<name>`, `overwrite:querystring.<name>` or, with a load balancer, `overwrite:path`. A value is a constant or one of the request or of the authorizer, such as `$context.authorizer.claims.sub`.
+    - `response_parameters`: not taken by a REST API, which does not rewrite the answer of a destination. Declared so that Terraform does not drop it in silence.
+  EOT
+  type = map(object({
+    lambda = optional(object({
+      arn                    = string
+      permission             = optional(bool, true)
+      payload_format_version = optional(string)
+      timeout                = optional(number)
+    }))
+    load_balancer = optional(object({
+      listener_arn   = string
+      port           = optional(number, 443)
+      server_name    = optional(string)
+      security_group = optional(object({ id = string }))
+    }))
+    service_discovery = optional(object({ arn = string }))
+    http              = optional(object({ url = string }))
+    service = optional(object({
+      subtype       = optional(string)
+      parameters    = optional(map(string), {})
+      action        = optional(string)
+      method        = optional(string, "POST")
+      template      = optional(string)
+      content_types = optional(list(string), ["application/json"])
+      role_arn      = string
+    }))
+    mock = optional(object({
+      status_code = optional(number, 200)
+      headers     = optional(map(string), {})
+      body        = optional(string, "")
+    }))
+    timeout_in_seconds  = optional(number, 29)
+    response_streaming  = optional(bool, false)
+    request_parameters  = optional(map(string), {})
+    response_parameters = optional(map(map(string)), {})
+  }))
+  default  = {}
+  nullable = false
+
+  validation {
+    condition = alltrue([
+      for integration in var.integrations : integration.lambda == null ? true : can(regex("^arn:aws[a-z-]*:lambda:[a-z0-9-]+:[0-9]{12}:function:[0-9A-Za-z_-]+(:[0-9A-Za-z_-]+)?$", integration.lambda.arn))
+    ])
+    error_message = "integrations[*].lambda.arn must be the ARN of a function, of one of its versions or of one of its aliases, such as \"arn:aws:lambda:us-east-1:123456789012:function:orders\"."
+  }
+
+  validation {
+    condition     = alltrue([for integration in var.integrations : integration.service_discovery == null])
+    error_message = "integrations[*].service_discovery is not taken by a REST API: put a load balancer in front, or use the api-gateway module."
+  }
+
+  # The two would be the same stage variable, which names the function of each integration.
+  validation {
+    condition     = length(distinct([for key in keys(var.integrations) : replace(key, "-", "_")])) == length(var.integrations)
+    error_message = "integrations must have no two keys that differ only by a hyphen and an underscore."
+  }
+}
+
+variable "routes" {
+  description = <<-EOT
+    Routes of the API, by `METHOD /path`, such as `GET /orders/{id}`, or `$default`, which takes every request that no other route takes, with any method. Declare them here or in `contract`, and in only one of the two. The methods are ANY, DELETE, GET, HEAD, OPTIONS, PATCH, POST and PUT. A path may have parameters, such as `{id}`, and end with a greedy one, such as `{proxy+}`.
+
+    - `integration`: key of the destination in `integrations`.
+    - `authorization`: who may call the route, which every route says: `public`, anyone; `iam`, only signed requests of an AWS identity; or the key of an authorizer in `authorizers`.
+    - `scopes`: scopes of which the token must have at least one, on a route of a `jwt` or `cognito` authorizer.
+    - `api_key_required`: whether the route also asks for the key of a client of `usage_plans`. Defaults to false.
+    - `throttling`: limit of the route, instead of the one of `throttling`, with both numbers: `rate_limit`, requests a second, and `burst_limit`, the burst above it.
+    - `cache`: keeps the answers of the route in the cache of `cache`.
+      - `ttl_in_seconds`: how long an answer is kept. Defaults to 300.
+      - `key_parameters`: what else, besides the path, tells one answer from another, such as `["$request.querystring.page"]`.
+      - `shared`: whether the same answer goes to everyone who may call the route. When false, a route that is not public also keeps the answers by who asks. Defaults to false.
+  EOT
+  type = map(object({
+    integration      = string
+    authorization    = string
+    scopes           = optional(list(string), [])
+    api_key_required = optional(bool, false)
+    throttling = optional(object({
+      rate_limit  = number
+      burst_limit = number
+    }))
+    cache = optional(object({
+      ttl_in_seconds = optional(number, 300)
+      key_parameters = list(string)
+      shared         = optional(bool, false)
+    }))
+  }))
+  default  = {}
+  nullable = false
+
+  # The limit of $default is the one of the whole API, and its answers would be kept for every path.
+  validation {
+    condition     = alltrue([for key, route in var.routes : route.throttling == null && route.cache == null if key == "$default"])
+    error_message = "routes[\"$default\"] takes neither throttling nor cache: use throttling of the module, or declare the route."
+  }
+
+  # The signature changes in every request, so no answer would be found by it.
+  validation {
+    condition     = alltrue([for route in var.routes : route.cache == null ? true : route.authorization != "iam" || route.cache.shared])
+    error_message = "routes[*].cache of a route with authorization \"iam\" needs shared = true: the same answer goes to everyone who may call it."
+  }
+}
+
+variable "contract" {
+  description = <<-EOT
+    OpenAPI document whose operations become routes, in place of `routes`. Without annotations of API Gateway and without `validation`, only the routes of the document are read, from OpenAPI 3.0 or 3.1. With one of the two, the whole document is imported, and it must be 3.0.
+
+    Each operation says who may call it, in its `security` or in the one at the root of the document: `[]` for anyone, or a scheme named `iam`, as a key of `authorizers`, or described to AWS by the document itself.
+
+    - `openapi`: text of the document, in JSON or YAML.
+    - `integration`: key of `integrations` that the operations call. An operation with an `x-amazon-apigateway-integration` of its own keeps it.
+    - `validation`: has the API check each request against the document before it reaches the destination: `all`, `body` or `parameters`.
+    - `fail_on_warnings`: whether a warning of the import stops the `apply`. Defaults to true.
+    - `operations`: what differs for some of the operations, each named by its `operationId` or by `METHOD /path`.
+      - `integration`: key of the destination of the operation, instead of `integration`.
+      - `api_key_required`: whether the operation also asks for the key of a client. Defaults to false.
+      - `throttling`: limit of its route, as `throttling` of `routes`.
+      - `cache`: keeps the answers of its route, as `cache` of `routes`.
+  EOT
+  type = object({
+    openapi          = string
+    integration      = optional(string)
+    validation       = optional(string)
+    fail_on_warnings = optional(bool, true)
+    operations = optional(map(object({
+      integration      = optional(string)
+      api_key_required = optional(bool, false)
+      throttling = optional(object({
+        rate_limit  = number
+        burst_limit = number
+      }))
+      cache = optional(object({
+        ttl_in_seconds = optional(number, 300)
+        key_parameters = list(string)
+        shared         = optional(bool, false)
+      }))
+    })), {})
+  })
+  default = null
+
+  # AWS takes no 3.1 document. When only the routes are read, the version does not reach it.
+  validation {
+    condition = var.contract == null ? true : (
+      var.contract.validation == null && !strcontains(var.contract.openapi, "x-amazon-apigateway-") ? true :
+      can(regex("^3\\.0(\\.|$)", try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi)).openapi))
+    )
+    error_message = "contract.openapi must be OpenAPI 3.0 when it is validated or carries annotations of AWS, which takes no 3.1 document."
+  }
+
+  # Every operation resolves to public, iam, an authorizer or a scheme that the document itself describes to AWS.
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : [
+            # The extension also says it, for IAM or for no one.
+            for security in [try(operation["x-amazon-apigateway-auth"].type, null) != null ? [] : try(operation.security, document.security, null)] : security != null && alltrue(flatten([
+              for requirement in try(concat(security, []), []) : [
+                for scheme in keys(requirement) : anytrue([
+                  contains(concat(["iam"], keys(var.authorizers)), scheme),
+                  can(document.components.securitySchemes[scheme]["x-amazon-apigateway-authtype"]),
+                  can(document.components.securitySchemes[scheme]["x-amazon-apigateway-authorizer"]),
+                  try(document.components.securitySchemes[scheme].type == "apiKey" && lower(document.components.securitySchemes[scheme].name) == "x-api-key", false),
+                ])
+              ]
+            ]))
+          ] if contains(["delete", "get", "head", "options", "patch", "post", "put", "x-amazon-apigateway-any-method"], method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must say who may call every operation, in its security or in the one at the root of the document."
+  }
+}
+
+variable "authorizers" {
+  description = <<-EOT
+    Authorizers of the routes, by name, other than `public`, `iam` and `api_key`. A route asks one by naming it in `authorization`, or in the `security` of its operation in `contract`. Each one has exactly one of `jwt`, `lambda` and `cognito`.
+
+    - `jwt`: checks the token of a login (JWT) from an OpenID Connect or OAuth 2.0 provider, with no function.
+      - `issuer`: URL of who issues the tokens, with `https://`, exactly as the `iss` of the token.
+      - `audience`: values of which the `aud` of the token, or its `client_id`, must be one.
+      - `identity_source`: header where the token is. Defaults to `$request.header.Authorization`.
+      - `algorithms`: signing algorithms taken. Defaults to `["RS256", "RS384", "RS512"]`.
+      - `claims`: claims that the token must have, each with this value.
+      - `other_issuers`: other issuers that the same route takes, each with its `issuer`, `audience` and `claims`.
+    - `lambda`: function of your own that decides, and answers with an IAM policy. The whole `lambda-function` module fits in it.
+      - `arn`: ARN of the function or of one of its aliases or versions.
+      - `permission`: whether the module lets the API invoke the function as an authorizer. Defaults to true.
+      - `type`: `request`, which receives the request, or `token`, which receives only the token. Defaults to `request`.
+      - `identity_sources`: values of the request that the function decides by. Defaults to `["$request.header.Authorization"]`.
+      - `cache_ttl_in_seconds`: how long an answer is kept for the same `identity_sources`, and, in a `request` one, for the same method and path. Defaults to 0, which asks the function about every request.
+      - `payload_format_version`: format of the event that the function receives. A REST API only sends `1.0`.
+      - `simple_responses`: not taken by a REST API, whose authorizer answers with an IAM policy: only `false`.
+      - `timeout`: timeout of the function, in seconds, as the `lambda-function` module gives it.
+    - `cognito`: asks a token of a user pool of Cognito. With `scopes` in the route, the access token; without, the ID token.
+      - `user_pool_arns`: ARNs of the user pools.
+  EOT
+  type = map(object({
+    jwt = optional(object({
+      issuer          = string
+      audience        = list(string)
+      identity_source = optional(string, "$request.header.Authorization")
+      algorithms      = optional(list(string), ["RS256", "RS384", "RS512"])
+      claims          = optional(map(string), {})
+      other_issuers = optional(list(object({
+        issuer   = string
+        audience = list(string)
+        claims   = optional(map(string), {})
+      })), [])
+    }))
+    lambda = optional(object({
+      arn                    = string
+      permission             = optional(bool, true)
+      type                   = optional(string, "request")
+      identity_sources       = optional(list(string), ["$request.header.Authorization"])
+      cache_ttl_in_seconds   = optional(number, 0)
+      payload_format_version = optional(string)
+      simple_responses       = optional(bool)
+      timeout                = optional(number)
+    }))
+    cognito = optional(object({
+      user_pool_arns = list(string)
+    }))
+  }))
+  default  = {}
+  nullable = false
+}
+
+variable "cors" {
+  description = <<-EOT
+    Lets pages of other origins call the API from a browser (CORS), or null to allow none. The API then answers the preflight `OPTIONS` request of each path, and puts the headers in its own errors, in the answers of a service and in the fixed ones. A function or a server behind a proxy writes its own.
+
+    - `allow_origins`: origins of the pages, such as `https://shop.example.com`, or `*` for any.
+    - `allow_methods`: methods the pages may use, or `*`. Defaults to none.
+    - `allow_headers`: headers the pages may send, or `*`. Defaults to none.
+    - `expose_headers`: headers of the answer that the pages may read. Defaults to none.
+    - `max_age_in_seconds`: how long the browser keeps the answer to a preflight.
+    - `allow_credentials`: whether the pages may send cookies and other credentials. Defaults to false.
+  EOT
+  type = object({
+    allow_origins      = list(string)
+    allow_methods      = optional(list(string), [])
+    allow_headers      = optional(list(string), [])
+    expose_headers     = optional(list(string), [])
+    max_age_in_seconds = optional(number)
+    allow_credentials  = optional(bool, false)
+  })
+  default = null
+}
+
+variable "throttling" {
+  description = <<-EOT
+    Limit of requests of the stage, which every route without its own in `routes` or in `contract` takes. AWS applies it as a target, not as a guarantee, and answers 429 above it.
+
+    - `rate_limit`: requests a second. Defaults to 1000.
+    - `burst_limit`: requests of a burst above the rate. Defaults to 500.
+  EOT
+  type = object({
+    rate_limit  = optional(number, 1000)
+    burst_limit = optional(number, 500)
+  })
+  default  = {}
+  nullable = false
+}
+
+variable "usage_plans" {
+  description = <<-EOT
+    Plans that limit each client that sends an API key, by name. The module creates the key of each client in a CloudFormation stack, so that its value never reaches the state, and links it to the plan.
+
+    - `throttling`: limit of each client of the plan, with `rate_limit`, requests a second, and `burst_limit`.
+    - `quota`: requests that each client of the plan may make in a period, with `limit` and `period`: `DAY`, `WEEK` or `MONTH`.
+    - `clients`: clients of the plan, by name. A client is in one plan.
+      - `key`: `{ id = <ID of a key that exists> }`, such as the one of another API, for the client to have one key only. Without it, the module creates one.
+      - `enabled`: false suspends the client without deleting its key, of a key that the module creates. Defaults to true.
+  EOT
+  type = map(object({
+    throttling = optional(object({
+      rate_limit  = number
+      burst_limit = number
+    }))
+    quota = optional(object({
+      limit  = number
+      period = string
+    }))
+    clients = optional(map(object({
+      key     = optional(object({ id = string }))
+      enabled = optional(bool, true)
+    })), {})
+  }))
+  default  = {}
+  nullable = false
+
+  # AWS takes a key in one plan of a stage at a time.
+  validation {
+    condition     = length(distinct(flatten([for plan in var.usage_plans : keys(plan.clients)]))) == length(flatten([for plan in var.usage_plans : keys(plan.clients)]))
+    error_message = "usage_plans[*].clients must have each client in only one plan."
+  }
+
+  validation {
+    condition = length(var.usage_plans) == 0 ? true : anytrue(concat(
+      [for route in var.routes : route.api_key_required],
+      var.contract == null ? [] : [for operation in var.contract.operations : operation.api_key_required],
+      # A document may ask for the key in the security of an operation.
+      var.contract == null ? [] : [strcontains(var.contract.openapi, "api_key"), strcontains(lower(var.contract.openapi), "x-api-key")],
+    ))
+    error_message = "usage_plans limits only who sends a key: set api_key_required in at least one route."
+  }
+
+  validation {
+    condition     = alltrue([for plan in var.usage_plans : alltrue([for client in plan.clients : client.key == null || client.enabled])])
+    error_message = "usage_plans[*].clients[*].enabled is only of a key that the module creates."
+  }
+
+  validation {
+    condition     = alltrue([for plan in var.usage_plans : alltrue([for client in plan.clients : client.key != null])]) || can(regex("^[A-Za-z][0-9A-Za-z-]*$", var.name))
+    error_message = "name must start with a letter and have only letters, digits and hyphens when the module creates the key of a client."
+  }
+}
+
+variable "cache" {
+  description = <<-EOT
+    Cache of the stage, which keeps the answers of the routes that ask for it, or null for none. AWS charges it by the hour, even without requests.
+
+    - `size_in_gb`: size of the cache: 0.5, 1.6, 6.1, 13.5, 28.4, 58.2, 118 or 237. Defaults to 0.5.
+  EOT
+  type = object({
+    size_in_gb = optional(number, 0.5)
+  })
+  default = null
+}
+
+variable "web_acl" {
+  description = "`{ arn = <ARN of a regional web ACL of AWS WAF> }`, which checks every request to the stage, or null for none."
+  type = object({
+    arn = string
+  })
+  default = null
+}
+
+variable "policy" {
+  description = "`{ json = <resource policy of the API> }`, such as to let another account call it, or only some addresses, or null. A private API has one by default, which the given one replaces."
+  type = object({
+    json = string
+  })
+  default = null
+}
+
+variable "private" {
+  description = <<-EOT
+    Makes the API private, answering only through endpoints of `execute-api` in a network, or null for a public one. Unless `policy` is given, the module writes one that lets in every request through these endpoints, so that a route of `iam` takes any signed request: give `policy` to say who.
+
+    - `vpc_endpoint_ids`: IDs of the interface endpoints of `execute-api` that reach the API.
+  EOT
+  type = object({
+    vpc_endpoint_ids = list(string)
+  })
+  default = null
+}
+
+variable "vpc_link" {
+  description = <<-EOT
+    Creates a VPC link to the private network, through which the `load_balancer` integrations go, with a security group of its own, named `<name>-vpc-link`, which lets no traffic in. Leave it out and set `vpc_link_id` to use a link that exists. Changing the subnets creates a new link before the old one goes.
+
+    - `vpc_id`: ID of the VPC.
+    - `subnet_ids`: IDs of the subnets where the link has its addresses, private ones, in two or more zones to outlive the loss of one.
+  EOT
+  type = object({
+    vpc_id     = string
+    subnet_ids = list(string)
+  })
+  default = null
+}
+
+variable "vpc_link_id" {
+  description = "ID of a VPC link that exists, such as the output `vpc_link_id` of another API, in place of `vpc_link`, or null. The module then writes no rule in a security group."
+  type        = string
+  default     = null
+}
+
+variable "domain" {
+  description = <<-EOT
+    Custom domain the API answers at, or null for none. With it, the address that AWS gives the API closes, unless `execute_api_endpoint` is true, and the `url` and `host` outputs are those of the domain. The module writes no DNS record.
+
+    - `name`: the domain, such as `api.example.com`.
+    - `id`: ID of a private domain that exists, only to map a private API to it, as the output `domain_id` of the API that created it.
+    - `path`: path of the domain that leads to the API, such as `shop` or `shop/v1`, with no slash at either end. Defaults to `""`, the whole domain. Each API on a domain takes a path of its own.
+    - `certificate`: `{ arn = <ARN of a certificate of ACM, in the region of the API> }`. With it, the module creates the domain: regional, or private for a private API. Without it, the module only maps the API to a domain that exists.
+    - `security_policy`: versions of TLS that the domain takes, `TLS_1_2` or one of the `SecurityPolicy_...` of API Gateway. Defaults to `TLS_1_2`.
+    - `mutual_tls`: asks every client for a certificate that the truststore trusts (mutual TLS). Only with `certificate`.
+      - `truststore_uri`: `s3://<bucket>/<key>` of the PEM file with the certificate authorities that the domain trusts.
+      - `truststore_version`: version of that object, in a bucket with versioning.
+      - `ownership_verification_certificate_arn`: ARN of a public certificate of ACM for `name`, which proves that the domain is yours, and which AWS requires when `certificate` was imported or issued by a private authority.
+
+    The domain lives and dies with the API that creates it: destroying that API, or taking `certificate` off it, deletes the domain, and the addresses of the other APIs on it go with it.
+  EOT
+  type = object({
+    name            = string
+    id              = optional(string)
+    path            = optional(string, "")
+    certificate     = optional(object({ arn = string }))
+    security_policy = optional(string, "TLS_1_2")
+    mutual_tls = optional(object({
+      truststore_uri                         = string
+      truststore_version                     = optional(string)
+      ownership_verification_certificate_arn = optional(string)
+    }))
+  })
+  default = null
+
+  validation {
+    condition     = var.domain == null ? true : var.private == null ? true : var.domain.mutual_tls == null && !startswith(var.domain.name, "*.") && !strcontains(var.domain.path, "/")
+    error_message = "domain of a private API takes neither mutual_tls, nor a name with \"*\", nor a path with more than one level."
+  }
+
+  # The name alone does not say which one: a private name may exist more than once.
+  validation {
+    condition     = var.domain == null ? true : var.private == null || var.domain.certificate != null ? true : var.domain.id != null
+    error_message = "domain.id must be the ID of the domain when a private API uses one that exists: the output domain_id of the module that creates it."
+  }
+}
+
+variable "execute_api_endpoint" {
+  description = "Whether the API answers at the address that AWS gives it, `https://<id>.execute-api.<region>.amazonaws.com/<stage_name>`. Null, the default, keeps it open without `domain` and closes it with one, so that callers reach the API only through the domain."
+  type        = bool
+  default     = null
+}
+
+variable "ip_address_type" {
+  description = "IP addresses the API takes requests on: `ipv4`, or `dualstack` for IPv4 and IPv6. A domain that the module creates takes the same. A private API is always `dualstack`."
+  type        = string
+  default     = "ipv4"
+  nullable    = false
+}
+
+variable "stage_name" {
+  description = "Name of the only stage of the API, which the address of AWS ends with."
+  type        = string
+  default     = "live"
+  nullable    = false
+}
+
+variable "stage_variables" {
+  description = "Variables of the stage, which the document of `contract` and the mapping templates read as `$${stageVariables.<name>}`. The module adds one for each function and one for the VPC link."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+}
+
+variable "access_logs" {
+  description = <<-EOT
+    Access logs of the API, one line for each request, in the log group `/aws/apigateway/<name>`. By default they are on, kept for 30 days and written in JSON, with the request ID, source IP, time, method, route, status, size, latencies, the errors of the integration, of the authorizer and of the web ACL. Neither the path, the query string nor the claims of the token are written.
+
+    - `enabled`: whether the API writes them. Defaults to true.
+    - `retention_in_days`: days CloudWatch keeps them, and the execution logs too. Defaults to 30.
+    - `kms_key_arn`: ARN of a KMS key that encrypts both log groups. Defaults to the encryption of CloudWatch.
+    - `format`: format of each line, instead of the one of the module, with `$context.requestId`.
+  EOT
+  type = object({
+    enabled           = optional(bool, true)
+    retention_in_days = optional(number, 30)
+    kms_key_arn       = optional(string)
+    format            = optional(string)
+  })
+  default  = {}
+  nullable = false
+}
+
+variable "execution_logs" {
+  description = <<-EOT
+    Execution logs of the API, which tell why a token or a template failed, in the log group `API-Gateway-Execution-Logs_<id>/<stage_name>`, which the module creates for it to have a retention, the one of `access_logs`.
+
+    - `level`: `ERROR`, the default, `INFO` or `OFF`.
+    - `write_bodies`: whether they carry the bodies and headers of the requests and answers, which may have personal data. Defaults to false.
+  EOT
+  type = object({
+    level        = optional(string, "ERROR")
+    write_bodies = optional(bool, false)
+  })
+  default  = {}
+  nullable = false
+}
+
+variable "xray_tracing" {
+  description = "Whether the stage sends traces to AWS X-Ray, which it charges for."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "detailed_metrics" {
+  description = "Whether CloudWatch keeps metrics of each route, besides the ones of the whole API, which it charges for."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "gateway_responses" {
+  description = <<-EOT
+    Changes to the errors that API Gateway answers by itself, by type, such as `THROTTLED` or `DEFAULT_4XX`, of the gateway response types of AWS.
+
+    - `status_code`: status of the answer. Defaults to the one of AWS.
+    - `headers`: headers of the answer, by name.
+    - `body`: body of the answer, as a mapping template. Defaults to `{"message":$context.error.messageString}`.
+  EOT
+  type = map(object({
+    status_code = optional(number)
+    headers     = optional(map(string), {})
+    body        = optional(string)
+  }))
+  default  = {}
+  nullable = false
+}
+
+variable "binary_media_types" {
+  description = "Content types that pass as binary, such as `image/png`, or `*/*` for all. A function then receives their bodies in base64, and may answer an image with one."
+  type        = list(string)
+  default     = []
+  nullable    = false
+}
+
+variable "minimum_compression_size_in_bytes" {
+  description = "Size, in bytes, from which an answer is compressed for a caller that accepts it, or null to compress none."
+  type        = number
+  default     = null
+}
+
+variable "tags" {
+  description = "Tags of everything that takes them: the API, the stage, the log groups, the domain, the VPC link and its security group, the usage plans and the stacks of the clients, with their keys."
+  type        = map(string)
+  default     = {}
+  nullable    = false
+}
