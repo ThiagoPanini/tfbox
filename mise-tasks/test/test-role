@@ -571,6 +571,8 @@ expect_refused "stack created on every resource" LinkClientsToPlans \
   's/cloudformation:GetResource$/cloudformation:CreateStack/' "cloudformation:CreateStack on *"
 expect_refused "web ACL associated with any path" AssociateWebAcls 's|::/restapis/\*/stages/\*$|::/*|' \
   "wafv2:AssociateWebACL on $api/*"
+expect_refused "web ACL set on any path" AssociateWebAcls 's|::/restapis/\*/stages/\*$|::/*|' \
+  "apigateway:SetWebACL on $api/*"
 expect_refused "user pool created without the tag of the tests" CreateTestUserPools "$no_condition" \
   "cognito-idp:CreateUserPool on *"
 # shellcheck disable=SC2016 # the asterisk that CloudFormation writes, not a variable
