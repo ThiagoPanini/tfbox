@@ -743,3 +743,48 @@ run "takes_each_value_where_it_fits" {
     error_message = "A parameter of AppConfig with no value must be left out."
   }
 }
+
+# The two examples of the description of service.template, each value escaped.
+run "takes_the_examples_of_the_description" {
+  command = plan
+
+  variables {
+    integrations = {
+      topic = {
+        service = {
+          action   = "sns:path//"
+          role_arn = "arn:aws:iam::123456789012:role/shop"
+          template = "Action=Publish&TopicArn=$util.urlEncode('arn:aws:sns:ca-central-1:123456789012:orders')&Message=$util.urlEncode($input.body)"
+        }
+        request_parameters = { "overwrite:header.Content-Type" = "application/x-www-form-urlencoded" }
+      }
+      table = {
+        service = {
+          action   = "dynamodb:action/PutItem"
+          role_arn = "arn:aws:iam::123456789012:role/shop"
+          template = <<-VTL
+            {
+              "TableName": "orders",
+              "Item": {
+                "id": { "S": "$context.requestId" },
+                "payload": { "S": "$util.escapeJavaScript($input.body).replaceAll("\\'", "'")" }
+              }
+            }
+          VTL
+        }
+      }
+    }
+    routes = {
+      "POST /messages" = { integration = "topic", authorization = "iam" }
+      "POST /items"    = { integration = "table", authorization = "iam" }
+    }
+  }
+
+  assert {
+    condition = (
+      jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/messages"].post["x-amazon-apigateway-integration"].requestParameters["integration.request.header.Content-Type"] == "'application/x-www-form-urlencoded'" &&
+      strcontains(jsondecode(aws_api_gateway_rest_api_put.this.body).paths["/items"].post["x-amazon-apigateway-integration"].requestTemplates["application/json"], "replaceAll(\"\\\\'\", \"'\")")
+    )
+    error_message = "The templates of the examples must reach the document as they are written."
+  }
+}
