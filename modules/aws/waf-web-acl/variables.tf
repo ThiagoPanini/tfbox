@@ -45,7 +45,7 @@ variable "name" {
 }
 
 variable "scope" {
-  description = "`CLOUDFRONT`, for a distribution, or `REGIONAL`, for a load balancer or a REST API. With `CLOUDFRONT`, everything is created in us-east-1."
+  description = "`CLOUDFRONT`, for a distribution, or `REGIONAL`, for a load balancer or a REST API. With `CLOUDFRONT`, everything is created in us-east-1. AWS takes no web ACL on an HTTP API of API Gateway or on a Network Load Balancer."
   type        = string
   nullable    = false
 
@@ -56,7 +56,7 @@ variable "scope" {
 }
 
 variable "mode" {
-  description = "`block`, or `count` to only observe: nothing is blocked or challenged, and the log tells what would be. A rule that allows still does."
+  description = "`block`, or `count` to only observe: nothing is blocked or challenged, and the log tells what would be. A rule that allows still does. To make each rule of a group count by itself, the module reads the groups in AWS: whoever plans needs `wafv2:DescribeManagedRuleGroup`, and a plan can show a change on the day AWS changes a rule of one of them."
   type        = string
   default     = "block"
   nullable    = false
@@ -86,15 +86,23 @@ variable "default_action" {
 
 variable "managed_rule_groups" {
   description = <<-EOT
-    Groups of rules of AWS and of others, by name. It adds to the three that are on by default: `ip_reputation`, `common` and `bad_inputs`. The other short names are `anti_ddos`, `anonymous_ip`, `sql`, `linux`, `unix`, `windows`, `php`, `wordpress`, `admin` and `bot_control`. A key of your own takes `name`.
+    Groups of rules of AWS and of others, by name. The map adds to the three that are on by default, `ip_reputation`, `common` and `bad_inputs`, and does not replace them. The other short names are `anti_ddos`, `anonymous_ip`, `sql`, `linux`, `unix`, `windows`, `php`, `wordpress`, `admin` and `bot_control`. A key of your own takes `name`.
+
+    Before turning one on:
+
+    - `anonymous_ip` blocks webhooks, CI and everything else that runs on another cloud.
+    - `anti_ddos` only challenges `GET` requests. Its exemptions are matched against the host and the path together, so `^/api/` never matches.
+    - AWS adds rules to its groups, and several of the new ones only count: `rule_actions` makes one block.
+
+    Each group takes:
 
     - `enabled`: set to false to turn off one of the three.
     - `count_only`: set to true for this group alone to count, without blocking.
     - `rule_actions`: action of a rule of the group, by its name: `allow`, `block`, `captcha`, `challenge` or `count`.
     - `when`, `unless`: the group only reads the requests that match, with the keys of `rules`.
-    - `version`: fixed version of the group, such as `Version_2.7`. Without it, the one that AWS takes as default.
+    - `version`: fixed version of the group, such as `Version_2.7`. Without it, AWS changes the version by itself. With it, a version that has expired blocks every other change to the web ACL [until it is changed](https://docs.aws.amazon.com/waf/latest/developerguide/waf-managed-rule-groups-versioning-expiration.html).
     - `name`, `vendor_name`: name and vendor of a group without a short name.
-    - `config`: JSON of an item of `ManagedRuleGroupConfigs`, for a group that asks for one. `anti_ddos` and `bot_control` have one of the module without it.
+    - `config`: JSON of an item of `ManagedRuleGroupConfigs`, for a group that asks for one. `AWSManagedRulesATPRuleSet`, for one, asks for both `LoginPath` and `RequestInspection`. Without it, `bot_control` inspects at the `COMMON` level, and `anti_ddos` challenges, blocks with the `LOW` sensitivity, and leaves out of the challenge `/api` and static files, the exemption that AWS recommends to start with.
   EOT
   type = map(object({
     enabled      = optional(bool, true)
@@ -168,7 +176,9 @@ variable "managed_rule_groups" {
 
 variable "exceptions" {
   description = <<-EOT
-    Rules of the groups of AWS that do not block where a condition matches, by a name of yours.
+    Rules of the groups of AWS that do not block where a condition matches, by a name of yours. The rule still labels the requests, and one rule of the module blocks the labeled ones outside of the conditions.
+
+    Use the narrowest path: where a rule is let through, what goes past the part of the body that AWS WAF reads is seen by no rule. An exception of a group that only counts blocks nothing. A rule that challenges, such as those of `anti_ddos`, takes no exception: use `unless` in its group, or `rule_actions`.
 
     - `rules`: names of the rules, such as `SizeRestrictions_BODY`.
     - `when`: conditions of the requests that the rules let through, with the keys of `rules`.
@@ -215,12 +225,14 @@ variable "rate_limits" {
   description = <<-EOT
     Limits of requests from one IP address, by name. The key `default` is the limit of the whole site, which is already on; the others add to it.
 
+    A limit is approximate, and counts together everyone behind one address, such as an office. It can take minutes to act and to release, and changing the rule starts the count again. An attribute with a typo disappears from an object without a word: `whem` in the place of `when` makes the limit count the whole site.
+
     - `enabled`: set to false to turn the limit off.
-    - `requests`: requests that one address can send in the window before the action applies.
+    - `requests`: requests that one address can send in the window before the action applies, from 10.
     - `window_seconds`: window that the requests are counted in: 60, 120, 300 or 600.
     - `when`, `unless`: only the requests that match are counted and limited, with the keys of `rules`.
     - `action`: `block`, `count`, `captcha` or `challenge`.
-    - `response`: what a `block` answers, in the place of 403, as in `rules`.
+    - `response`: what a `block` answers, in the place of 403, as in `rules`, with the same values that AWS WAF fills in.
   EOT
   type = map(object({
     enabled        = optional(bool, true)
@@ -311,15 +323,24 @@ variable "rate_limits" {
 
 variable "rules" {
   description = <<-EOT
-    Rules of your own, applied in the order of the list, before the groups of AWS.
+    Rules of your own, applied in the order of the list, before the groups of AWS. An `allow` ends the evaluation: what it lets through meets no group and no limit.
 
     - `name`: name of the rule and of its metric.
-    - `action`: `allow`, `block`, `count`, `captcha` or `challenge`.
-    - `when`, `unless`: the conditions of the requests that the rule is for, and of the ones that it leaves out. Every key has to match, each one with any of its values. The keys are `paths`, `methods`, `hosts`, `header:<name>`, `ips`, `ip_set_arns`, `countries`, `asns` and `labels`. A `*` at the start or the end of a value of `paths`, `hosts` or `header:<name>` stands for any text.
-    - `statement`: JSON of a `Statement` of AWS WAF, in the place of `when` and `unless`.
+    - `action`: `allow`, `block`, `count`, `captcha` or `challenge`. A `captcha` and a `challenge` only work in a browser.
+    - `when`, `unless`: the conditions of the requests that the rule is for, and of the ones that it leaves out. Every key has to match, each one with any of its values. Put no secret in them, such as the header that proves where a request comes from: it stays in plain sight in the state and in the web ACL. A `*` at the start or the end of a value of `paths`, `hosts` or `header:<name>` stands for any text. The keys are:
+      - `paths`: the path without the query string, decoded and with the `..` resolved, compared by case.
+      - `methods`: in uppercase, such as `POST`.
+      - `hosts`: the `Host` header, compared without regard to case.
+      - `header:<name>`: another header, compared without regard to case.
+      - `ips`: IPv4 and IPv6 addresses and CIDR blocks, together. The module creates the lists.
+      - `ip_set_arns`: lists of addresses that already exist, of the same scope.
+      - `countries`: two uppercase letters. The United Kingdom is `GB`.
+      - `asns`: numbers of networks.
+      - `labels`: labels that another rule added. One that ends with `:` matches every label that starts with it. The label of a group, which starts with `awswaf:managed:`, only exists after the group: read it with `after_managed_rules`. AWS adds at no cost, before any rule, `awswaf:clientip:network:category:` followed by `proxy`, `residential_proxy`, `datacenter_proxy`, `mobile_proxy`, `vpn` or `darknet`, which is Tor. Many people can share one address, so combine such a label with another condition before you block.
+    - `statement`: JSON of a `Statement` of AWS WAF, in the place of `when` and `unless`. The provider drops an unknown key inside it and says nothing.
     - `after_managed_rules`: set to true to apply the rule after the groups.
-    - `response`: what a `block` answers, in the place of 403: `status_code`, `body` and `content_type`, which is `TEXT_PLAIN`, `TEXT_HTML` or `APPLICATION_JSON`.
-    - `request_headers`: headers that the request takes on its way, which arrive as `x-amzn-waf-<name>`.
+    - `response`: what a `block` answers, in the place of 403: `status_code`, `body` and `content_type`, which is `TEXT_PLAIN`, `TEXT_HTML` or `APPLICATION_JSON`. In `body`, AWS WAF [fills in values of the request](https://docs.aws.amazon.com/waf/latest/developerguide/waf-dynamic-label-interpolation.html), up to ten in a text: `$$${awswaf:request_id:}`, `$$${awswaf:ip:}` or a label, such as `$$${awswaf:managed:aws:bot-control:bot:category:}`, written with two `$` in HCL. A label of your own takes its full name, `awswaf:<account id>:webacl:<name of the web ACL>:`.
+    - `request_headers`: headers that the request takes on its way, which arrive as `x-amzn-waf-<name>`. AWS WAF fills in their values as it does in `response.body`.
     - `adds_labels`: labels that the rule adds, which another rule can read.
   EOT
   type = list(object({
@@ -447,7 +468,11 @@ variable "rules" {
 }
 
 variable "client_ip_header" {
-  description = "Header with the address of whoever sent the request, behind another proxy. The limits, the countries, the networks and the lists of addresses look at it, in the place of the address of the connection."
+  description = <<-EOT
+    Header with the address of whoever sent the request, behind another proxy. The limits, the countries, the networks and the lists of addresses look at it, in the place of the address of the connection.
+
+    Use a header that the proxy overwrites, such as `CF-Connecting-IP`: AWS WAF reads the first address in it, and in `X-Forwarded-For` the client writes its own. A request without the header escapes every limit and every rule that reads the address, so the protected resource must only take requests from the proxy. `ip_reputation` and `anonymous_ip` keep looking at the address of the proxy. `bot_control` and `anti_ddos` recognize CloudFront, Cloudflare, Akamai and Fastly [by themselves](https://docs.aws.amazon.com/waf/latest/developerguide/waf-rule-statement-forwarded-ip-address.html), and use the address of whoever sent the request.
+  EOT
   type        = string
   default     = null
 
@@ -458,7 +483,7 @@ variable "client_ip_header" {
 }
 
 variable "body_inspection_kb" {
-  description = "How much of the body of a request AWS WAF reads, in KB: 16, 32, 48 or 64. Without it, 16, or 8 for a load balancer, which the option does not reach. It does not reach an App Runner service either, because AWS WAF refuses the setting for it in a region without App Runner."
+  description = "How much of the body of a request AWS WAF reads, in KB: 16, 32, 48 or 64. Without it, 16, or 8 for a load balancer. Until 2027-01-31, each 16 KB over the default costs US$ 0.30 per million requests. A load balancer stays at 8 KB, because the provider has no key for it yet ([#51212](https://github.com/hashicorp/terraform-provider-aws/issues/51212)). `SizeRestrictions_BODY` blocks a body over 8 KB whatever this value. It does not reach an App Runner service either, because AWS WAF refuses the setting for it in a region without App Runner."
   type        = number
   default     = null
 
@@ -473,8 +498,8 @@ variable "tokens" {
     Where and for how long a solved challenge is good.
 
     - `domains`: domains that the token of a challenge is good for, besides the one of the protected resource.
-    - `captcha_seconds`: how long a solved `captcha` is good.
-    - `challenge_seconds`: how long a solved `challenge` is good.
+    - `captcha_seconds`: how long a solved `captcha` is good, from 60 to 259200.
+    - `challenge_seconds`: how long a solved `challenge` is good, from 300 to 259200.
   EOT
   type = object({
     domains           = optional(set(string), [])
@@ -502,11 +527,11 @@ variable "tokens" {
 
 variable "logs" {
   description = <<-EOT
-    Log of the requests in CloudWatch Logs, in the log group `aws-waf-logs-<name>`, which the module creates.
+    Log of the requests in CloudWatch Logs, in the log group `aws-waf-logs-<name>`, which the module creates. 500 MB of log per million requests come at no extra cost.
 
     - `enabled`: set to false for no log.
     - `retention_in_days`: how long the log group keeps a record.
-    - `kms_key_arn`: KMS key that encrypts the log group, instead of the one of CloudWatch Logs.
+    - `kms_key_arn`: KMS key that encrypts the log group, instead of the one of CloudWatch Logs. The policy of the key must let CloudWatch Logs use it.
     - `all_requests`: set to true to log every request. Without it, only what was blocked, counted or challenged is logged.
   EOT
   type = object({
@@ -536,7 +561,7 @@ variable "logs" {
 
 variable "data_protection" {
   description = <<-EOT
-    What the log and the sampled requests hide, in the place of the value.
+    What the log and the sampled requests hide, in the place of the value. AWS warns that what is hidden gets in the way of an investigation. A change does not reach what was already written.
 
     - `enabled`: set to false to hide nothing.
     - `headers`: names of the headers to hide.

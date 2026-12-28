@@ -8,14 +8,118 @@
  *
  * `managed_rule_groups` adds groups of AWS by a short name, `exceptions` lets a rule of a group pass
  * where a condition matches, `rate_limits` limits the requests of each address, and `rules` takes
- * rules of your own. With `mode = "count"`, the web ACL only observes.
+ * rules of your own.
  *
- * The module attaches the web ACL to nothing: give its output `arn` to the module of what it
- * protects, such as `web_acl` of `cloudfront-distribution`. A web ACL of CloudFront, with its lists
- * of addresses and its log, is created in us-east-1, without another provider.
+ * The module attaches the web ACL to nothing: the module of what it protects takes its `arn`.
  *
- * Every rule goes to AWS in a single document that the module writes. A change made in the console
- * does not show in a plan, and the next change that Terraform makes writes over it.
+ * ```hcl
+ * module "web_acl" {
+ *   source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/waf-web-acl/vX.Y.Z"
+ *
+ *   name  = "portal"
+ *   scope = "CLOUDFRONT" # "REGIONAL" for a load balancer or a REST API
+ * }
+ *
+ * module "site" {
+ *   source = "git::https://github.com/ThiagoPanini/tfbox.git?ref=aws/cloudfront-distribution/vX.Y.Z"
+ *
+ *   # ...the other arguments of the distribution
+ *   web_acl = { arn = module.web_acl.arn }
+ * }
+ * ```
+ *
+ * The `load-balancer` module takes the same `web_acl = { arn = module.web_acl.arn }`, of a
+ * `REGIONAL` web ACL. A load balancer that cannot reach AWS WAF answers with a 500 error, unless
+ * `fail_open = true`, in that `web_acl`, passes the requests on without filtering them. An HTTP API
+ * of API Gateway takes no web ACL: put a CloudFront distribution in front of it. A web ACL of
+ * CloudFront, with its lists of addresses and its log, is created in us-east-1, without another
+ * provider.
+ *
+ * It blocks from the first apply: until an exception lets it through, a body over 8 KB, such as a
+ * file that is sent, gets a 403. On an application that is already in use, rehearse first:
+ *
+ * 1. Apply with `mode = "count"`. Nothing is blocked or challenged. To rehearse one group while the
+ *    others keep blocking, set `count_only = true` in it instead.
+ * 2. After the application took real requests, run this query in Logs Insights, on the log group of
+ *    the output `log_group_name`. It shows the rule, the method and the path of what was or would be
+ *    stopped. Of a request that matches several rules, it shows the first one.
+ *
+ *    ```text
+ *    parse @message /"(?:terminatingRule|nonTerminatingMatchingRules)":\[?\{"ruleId":"(?<matched>[^"]+)"/
+ *    | fields coalesce(matched, terminatingRuleId) as rule
+ *    | stats count(*) as requests by rule, action, httpRequest.httpMethod, httpRequest.uri
+ *    | sort requests desc
+ *    ```
+ *
+ * 3. Write an exception for what is legitimate, and set `mode` back to `"block"`.
+ *
+ * With `count`, `count_only`, `exceptions` or `rule_actions`, the module reads the groups in AWS, and
+ * whoever plans needs `wafv2:DescribeManagedRuleGroup`.
+ *
+ * These are the rules of `common` that most often stop a legitimate request:
+ *
+ * | What the client does | Rule that blocks it |
+ * | --- | --- |
+ * | Sends more than 8,192 bytes of body, such as a file | `SizeRestrictions_BODY` |
+ * | Sends SVG, HTML or formatted text | `CrossSiteScripting_BODY` |
+ * | Uses more than 2,048 bytes of query string | `SizeRestrictions_QUERYSTRING` |
+ * | Sends more than 10,240 bytes of cookies | `SizeRestrictions_Cookie_HEADER` |
+ * | Asks for a `.log` or an `.ini`, in the path or in a parameter | `RestrictedExtensions_URIPATH`, `RestrictedExtensions_QUERYARGUMENTS` |
+ * | Passes in a parameter a URL with an IP address | `GenericRFI_QUERYARGUMENTS` |
+ * | Sends no `User-Agent` | `NoUserAgent_HEADER` |
+ *
+ * An exception lets one of them pass where it has to, and only there:
+ *
+ * ```hcl
+ * exceptions = {
+ *   uploads = { rules = ["SizeRestrictions_BODY"], when = { paths = ["/api/uploads/*"] } }
+ * }
+ * ```
+ *
+ * So that someone blocked by mistake has something to report, show the number of the request in the
+ * page of the block: AWS WAF puts it in the place of `$${awswaf:request_id:}`. Only `rules` and
+ * `rate_limits` take a `response`. What a group or an exception blocks gets no page of the web ACL.
+ *
+ * ```hcl
+ * rate_limits = {
+ *   default = {
+ *     response = {
+ *       status_code  = 429
+ *       content_type = "TEXT_HTML"
+ *       body         = "<h1>Too many requests</h1><p>If this is a mistake, send us this number: $${awswaf:request_id:}</p>"
+ *     }
+ *   }
+ * }
+ * ```
+ *
+ * What AWS WAF charges, in US$, as of December 2026 ([pricing](https://aws.amazon.com/waf/pricing/)).
+ * A price by the month is charged by the hour.
+ *
+ * | What | Until 2027-01-31 | From 2027-02-01 |
+ * | --- | --- | --- |
+ * | Web ACL | 5 a month | free |
+ * | Each group, limit or rule, and the one of the exceptions | 1 a month | free |
+ * | Each protected resource | free | 7.30 a month |
+ * | Requests | 0.60 per million | 0.60 per million |
+ * | Rules over 1,500 WCU | 0.20 per million requests for each 500 | included up to 2,500 |
+ * | Body over the default | 0.30 per million requests for each 16 KB | included |
+ * | `captcha` | 0.40 per thousand attempts | included |
+ * | `challenge` | 0.40 per million | included |
+ * | `bot_control` | 10 a month, plus 1 per million after the first 10 million | included |
+ * | `anti_ddos` | 20 a month, plus 0.15 per million | included, and what it blocks is not charged |
+ * | Premium groups: ATP, ACFP, API Security, AI Security and Bot Control `TARGETED` | each has its price | 5 per million |
+ *
+ * Until 2027-01-31, the smallest call costs US$ 9 a month, plus the requests. Its rules weigh 927
+ * WCU, under the 1,500 that cost nothing more. From 2027-02-01, web ACLs and rules cost nothing, so
+ * one web ACL for several resources no longer saves. Then `anti_ddos` is worth turning on, but the
+ * Free and Pro flat-rate plans of CloudFront refuse it. The Free plan takes five rules and no log
+ * of AWS WAF: the smallest call fits with `logs = { enabled = false }`, as four rules, and the
+ * exceptions take the fifth.
+ *
+ * A change takes from seconds to a few minutes to reach every point of AWS. Changing `name` or
+ * `scope` creates another web ACL, and deletes the log of the old one. Every rule goes to AWS in a
+ * single document that the module writes: a change made in the console does not show in a plan, and
+ * the next change that Terraform makes writes over it.
  */
 
 locals {
