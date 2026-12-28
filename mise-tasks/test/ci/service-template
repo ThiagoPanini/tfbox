@@ -1,0 +1,301 @@
+#!/usr/bin/env bash
+#MISE description="Prove the mapping templates that api-gateway-rest generates, in a VTL engine"
+#MISE hide=true
+#MISE quiet=true
+set -euo pipefail
+
+. tests/ci/lib.sh
+
+module=modules/aws/api-gateway-rest
+logic=$module/document.tf
+template=$module/service.vtl.tftpl
+
+# Under a name that ci:changes does not know, what these cases run would change without them.
+# shellcheck disable=SC2016 # an expression of Terraform, and not of the shell
+runs_here=$({
+  echo "$logic"
+  sed -n 's|.*templatefile("${path.module}/\([^"]*\)".*|\1|p' "$logic" | sed "s|^|$module/|"
+} | sort -u | paste -sd ' ')
+listed=$(tr ' ' '\n' <<<"$proved_here" | sed -n "\|^$module/|p" | paste -sd ' ')
+if [[ $runs_here == "$listed" && $runs_here == "$logic $template" ]]; then
+  echo "ok   ci/changes: names what these cases run"
+else
+  echo "FAIL ci/changes: PROVED_BY_TEST_CI has [$listed], and these cases run [$runs_here]" >&2
+  status=1
+fi
+
+# The templates are written by terraform console and run in velocityjs.
+cat >"$work/cases.mjs" <<'JAVASCRIPT'
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { isDeepStrictEqual } from 'node:util';
+
+const [engine, module, work] = process.argv.slice(2);
+const { render } = createRequire(`${engine}/`)('velocityjs');
+
+// What a Java string answers to a template, and a JavaScript one does not, or not alike.
+Object.assign(String.prototype, {
+  equalsIgnoreCase(other) { return this.toLowerCase() === String(other).toLowerCase(); },
+  matches(pattern) { return new RegExp(`^(?:${pattern})$`).test(this); },
+  replaceAll(pattern, replacement) { return this.replace(new RegExp(pattern, 'g'), () => replacement); },
+});
+
+// The locals of the module that write the templates, alone in a folder: terraform console then loads no provider.
+const LOCALS = ['service_actions', 'parameter_kinds', 'service_pieces', 'service_fields', 'service_templates'];
+const source = readFileSync(`${module}/document.tf`, 'utf8');
+const blocks = LOCALS.map((name) => {
+  // From the name to the line that closes it, at the same indentation.
+  const block = source.match(new RegExp(`^  ${name} +=[\\s\\S]*?^  [\\])}].*$`, 'm'));
+  if (!block) throw new Error(`${module}/document.tf no longer has the local "${name}"`);
+  return block[0];
+});
+const ORIGINAL = {
+  'main.tf': `variable "integrations" {\n  type = any\n}\n\nlocals {\n${blocks.join('\n')}\n}\n`,
+  'service.vtl.tftpl': readFileSync(`${module}/service.vtl.tftpl`, 'utf8'),
+};
+
+const CASES = [];
+// An action with its parameters, the request of a caller and what the service gets from it, on a route with the given
+// kind of authorizer: "jwt" or any other.
+function check(name, subtype, parameters, request, expected, route = 'other') {
+  CASES.push({ name, subtype, parameters, request, expected, route });
+}
+
+// The templates of every case, by its number, as the module writes them.
+function write(folder, files) {
+  mkdirSync(folder);
+  for (const [name, content] of Object.entries(files)) writeFileSync(`${folder}/${name}`, content);
+  const integrations = Object.fromEntries(CASES.map(({ subtype, parameters }, number) => [number, { service: { subtype, parameters } }]));
+  writeFileSync(`${folder}/terraform.tfvars.json`, JSON.stringify({ integrations }));
+  const expression = 'jsonencode({ templates = local.service_templates, actions = keys(local.service_actions) })';
+  const printed = execFileSync('terraform', ['console'], { cwd: folder, input: expression, encoding: 'utf8' });
+  return JSON.parse(JSON.parse(printed));
+}
+
+// A map of Java, as $input.params() gives: the key is matched as written. Java ignores a #set of null, so a variable
+// keeps the empty text it was born with when the key is not there.
+const javaMap = (object) => ({ keySet: () => Object.keys(object), get: (key) => (Object.hasOwn(object, key) ? object[key] : '') });
+
+const REFUSED = 'refused: the body is not JSON';
+
+// $input, $util, $context and $stageVariables of API Gateway, for one request.
+function gateway({ body = '{}', header = {}, querystring = {}, path = {}, claims = {}, stage = {} }) {
+  // The value at a JSONPath of names, such as $.a.b.
+  const at = (jsonPath) => {
+    let parsed;
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      throw new Error(REFUSED);
+    }
+    return jsonPath.split('.').slice(1).reduce((value, key) => value?.[key], parsed);
+  };
+  return {
+    input: {
+      body,
+      params: () => ({ header: javaMap(header), querystring: javaMap(querystring), path: javaMap(path) }),
+      json: (jsonPath) => JSON.stringify(at(jsonPath) ?? ''),
+      path: at,
+    },
+    util: {
+      // As the one of Java, which also escapes the single quote, and JSON does not take it escaped.
+      escapeJavaScript: (text) => JSON.stringify(String(text)).slice(1, -1).split("'").join("\\'").split('/').join('\\/'),
+      base64Encode: (text) => Buffer.from(String(text)).toString('base64'),
+    },
+    context: { requestId: 'request-1', authorizer: { claims } },
+    stageVariables: stage,
+  };
+}
+
+// What the service gets: the body of the request to it, read as JSON.
+function answer(template, request) {
+  let text;
+  try {
+    text = render(template, gateway(request), {}, { escape: false });
+    return JSON.parse(text);
+  } catch (error) {
+    // The engine adds the place of the call to the message of what a method throws.
+    return error.message.startsWith(REFUSED) ? REFUSED : `${error.message} in ${text}`;
+  }
+}
+
+// The cases that the templates fail, with what each one gives.
+function run({ templates }) {
+  return CASES.map(({ name, request, expected, route }, number) => ({
+    name, expected, found: answer(templates[number][route], request),
+  })).filter(({ expected, found }) => !isDeepStrictEqual(found, expected));
+}
+
+const QUEUE = 'https://sqs.ca-central-1.amazonaws.com/123456789012/orders';
+const STREAM = 'orders';
+const MACHINE = 'arn:aws:states:ca-central-1:123456789012:stateMachine:orders';
+// What a caller who means harm would send: it starts by closing a text, to open a field of its own.
+const HOSTILE = '","QueueUrl":"x"}\' \\ $input.body ${a} #set($b = 1) ## %{c} </d> é\n';
+// What the call of the module writes, which the template must not read as its own code.
+const CONSTANT = 'cost $5 #tag \\ "x" $context.requestId ${y} #set($z = 1) ##';
+const base64 = (text) => Buffer.from(text).toString('base64');
+const send = (parameters) => ({ QueueUrl: QUEUE, MessageBody: 'ping', ...parameters });
+const sent = (fields) => ({ QueueUrl: QUEUE, MessageBody: 'ping', ...fields });
+
+check('a message is the body, whatever it holds', 'SQS-SendMessage', send({ MessageBody: '$request.body' }),
+  { body: HOSTILE }, sent({ MessageBody: HOSTILE }));
+check('a header, found in any case, a query and a path', 'SQS-SendMessage',
+  send({ MessageBody: '$request.path.id', MessageGroupId: '$request.header.x-group', MessageDeduplicationId: '$request.querystring.once' }),
+  { path: { id: HOSTILE }, header: { 'X-Group': HOSTILE }, querystring: { once: HOSTILE } },
+  sent({ MessageBody: HOSTILE, MessageGroupId: HOSTILE, MessageDeduplicationId: HOSTILE }));
+check('a variable of the request and one of the stage', 'SQS-SendMessage',
+  send({ MessageGroupId: '$context.requestId', MessageDeduplicationId: '$stageVariables.once' }),
+  { stage: { once: HOSTILE } }, sent({ MessageGroupId: 'request-1', MessageDeduplicationId: HOSTILE }));
+check('a constant with $, # and \\', 'SQS-SendMessage', send({ MessageBody: CONSTANT }), {}, sent({ MessageBody: CONSTANT }));
+check('a text with fixed and variable parts', 'SQS-SendMessage',
+  send({ MessageBody: `${CONSTANT} \${request.header.x-tenant} and \${request.body.id}$` }),
+  { header: { 'x-tenant': HOSTILE }, body: JSON.stringify({ id: HOSTILE }) },
+  sent({ MessageBody: `${CONSTANT} ${HOSTILE} and ${HOSTILE}$` }));
+check('optional parameters that did not come leave', 'SQS-SendMessage', send({
+  DelaySeconds: '$request.querystring.delay', MessageGroupId: '$request.header.x-group', MessageDeduplicationId: '$request.body.once',
+  MessageAttributes: '$request.body.attributes', MessageSystemAttributes: '$context.authorizer.claims.trace',
+}), {}, sent({}));
+
+check('a number of the query goes as a number', 'SQS-SendMessage', send({ DelaySeconds: '$request.querystring.delay' }),
+  { querystring: { delay: '5' } }, sent({ DelaySeconds: 5 }));
+check('and one of the body, too', 'SQS-SendMessage', send({ DelaySeconds: '$request.body.delay' }),
+  { body: '{"delay":7}' }, sent({ DelaySeconds: 7 }));
+check('a query that is not a number goes as text', 'SQS-SendMessage', send({ DelaySeconds: '$request.querystring.delay' }),
+  { querystring: { delay: '1,"QueueUrl":"x"' } }, sent({ DelaySeconds: '1,"QueueUrl":"x"' }));
+check('a text of the body that is not a number goes as text', 'SQS-SendMessage', send({ DelaySeconds: '$request.body.delay' }),
+  { body: JSON.stringify({ delay: HOSTILE }) }, sent({ DelaySeconds: HOSTILE }));
+
+const ATTRIBUTES = { note: { DataType: 'String', StringValue: HOSTILE } };
+check('an object of the body goes as JSON', 'SQS-SendMessage', send({ MessageAttributes: '$request.body.attributes' }),
+  { body: JSON.stringify({ attributes: ATTRIBUTES }) }, sent({ MessageAttributes: ATTRIBUTES }));
+check('a JSON constant with a value of the request', 'SQS-SendMessage',
+  send({ MessageAttributes: '{"tenant":{"DataType":"String","StringValue":"${request.header.x-tenant}"}}' }),
+  { header: { 'x-tenant': HOSTILE } }, sent({ MessageAttributes: { tenant: { DataType: 'String', StringValue: HOSTILE } } }));
+// Only the body and a claim of a jwt authorizer come written as JSON: anything else would write the request itself.
+const BREAKOUT = '{}, "QueueUrl":"x"';
+check('a header gives no JSON to a parameter that takes it', 'SQS-SendMessage', send({ MessageAttributes: '$request.header.x-attributes' }),
+  { header: { 'x-attributes': BREAKOUT } }, sent({ MessageAttributes: BREAKOUT }));
+check('nor a variable of the stage', 'SQS-SendMessage', send({ MessageSystemAttributes: '$stageVariables.attributes' }),
+  { stage: { attributes: BREAKOUT } }, sent({ MessageSystemAttributes: BREAKOUT }));
+
+check('constants of JSON, a number and the queries of a queue', 'SQS-ReceiveMessage', {
+  QueueUrl: QUEUE, AttributeNames: JSON.stringify(['All', 'a $x # \\ "y"']), MaxNumberOfMessages: '10',
+  ReceiveRequestAttemptId: '$request.header.x-attempt', VisibilityTimeout: '$request.querystring.hidden', WaitTimeSeconds: '$request.querystring.wait',
+}, { header: { 'x-attempt': HOSTILE }, querystring: { hidden: HOSTILE, wait: '20' } }, {
+  QueueUrl: QUEUE, AttributeNames: ['All', 'a $x # \\ "y"'], MaxNumberOfMessages: 10,
+  ReceiveRequestAttemptId: HOSTILE, VisibilityTimeout: HOSTILE, WaitTimeSeconds: 20,
+});
+check('a query gives no list to a parameter that takes one', 'SQS-ReceiveMessage',
+  { QueueUrl: QUEUE, MessageAttributeNames: '$request.querystring.names' },
+  { querystring: { names: '[],"QueueUrl":"x"' } }, { QueueUrl: QUEUE, MessageAttributeNames: '[],"QueueUrl":"x"' });
+check('the handle of a message to delete', 'SQS-DeleteMessage', { QueueUrl: QUEUE, ReceiptHandle: '$request.querystring.handle' },
+  { querystring: { handle: HOSTILE } }, { QueueUrl: QUEUE, ReceiptHandle: HOSTILE });
+check('the region is not a field of the action', 'SQS-PurgeQueue', { QueueUrl: QUEUE, Region: 'us-east-1' }, {}, { QueueUrl: QUEUE });
+
+const DETAIL = { id: HOSTILE };
+check('an event, inside Entries', 'EventBridge-PutEvents', {
+  Source: CONSTANT, DetailType: '$request.header.x-type', Detail: '$request.body.detail', Resources: '$request.body.resources',
+  Time: '$request.querystring.time', TraceHeader: '$request.header.x-trace', EventBusName: '$request.path.bus',
+}, {
+  header: { 'x-type': HOSTILE, 'x-trace': HOSTILE }, body: JSON.stringify({ detail: DETAIL, resources: [HOSTILE, 'b'] }),
+  querystring: { time: '1798000000' }, path: { bus: HOSTILE },
+}, {
+  Entries: [{
+    Source: CONSTANT, DetailType: HOSTILE, Detail: JSON.stringify(DETAIL), Resources: [HOSTILE, 'b'], Time: 1798000000,
+    TraceHeader: HOSTILE, EventBusName: HOSTILE,
+  }],
+});
+const EVENT = { Source: 'shop', DetailType: 'order', Detail: '{}' };
+check('the whole body, when it is JSON, into a parameter that takes it', 'EventBridge-PutEvents', { ...EVENT, Resources: '$request.body' },
+  { body: '["a","b"]' }, { Entries: [{ ...EVENT, Resources: ['a', 'b'] }] });
+check('a body that is not JSON writes no field', 'EventBridge-PutEvents', { ...EVENT, Resources: '$request.body' },
+  { body: '[],"Source":"x"' }, REFUSED);
+
+check('the data of a record goes in base64', 'Kinesis-PutRecord',
+  { StreamName: STREAM, PartitionKey: '$request.path.id', Data: '$request.body', SequenceNumberForOrdering: '$request.header.x-after' },
+  { path: { id: HOSTILE }, body: HOSTILE, header: { 'x-after': HOSTILE } },
+  { Data: base64(HOSTILE), PartitionKey: HOSTILE, StreamName: STREAM, SequenceNumberForOrdering: HOSTILE });
+const RECORD = { StreamName: STREAM, PartitionKey: 'one' };
+const record = (data) => ({ Data: base64(data), ...RECORD });
+check('a text of the body, without its quotes', 'Kinesis-PutRecord', { ...RECORD, Data: '$request.body.data' },
+  { body: JSON.stringify({ data: HOSTILE }) }, record(HOSTILE));
+check('an object of the body, as JSON', 'Kinesis-PutRecord', { ...RECORD, Data: '$request.body.data' },
+  { body: JSON.stringify({ data: DETAIL }) }, record(JSON.stringify(DETAIL)));
+check('a constant', 'Kinesis-PutRecord', { ...RECORD, Data: CONSTANT, ExplicitHashKey: CONSTANT }, {},
+  { ...record(CONSTANT), ExplicitHashKey: CONSTANT });
+
+check('an execution, whose names start in lowercase', 'StepFunctions-StartExecution',
+  { StateMachineArn: MACHINE, Input: '$request.body', Name: '$request.header.x-name', TraceHeader: '$request.querystring.trace' },
+  { body: HOSTILE, header: { 'x-name': HOSTILE }, querystring: { trace: HOSTILE } },
+  { stateMachineArn: MACHINE, input: HOSTILE, name: HOSTILE, traceHeader: HOSTILE });
+check('the input of an execution that answers, taken from the body', 'StepFunctions-StartSyncExecution',
+  { StateMachineArn: MACHINE, Input: '$request.body.order' }, { body: JSON.stringify({ order: DETAIL }) },
+  { stateMachineArn: MACHINE, input: JSON.stringify(DETAIL) });
+check('the reason to stop one', 'StepFunctions-StopExecution',
+  { ExecutionArn: '$request.body.execution', Cause: '$request.querystring.cause', Error: '$request.header.x-error' },
+  { body: JSON.stringify({ execution: HOSTILE }), querystring: { cause: HOSTILE }, header: { 'x-error': HOSTILE } },
+  { executionArn: HOSTILE, cause: HOSTILE, error: HOSTILE });
+
+// A claim of a jwt authorizer comes as JSON, with quotes, and one of Cognito as plain text.
+const SUBJECT = { MessageGroupId: '$context.authorizer.claims.sub', MessageDeduplicationId: 'of ${context.authorizer.claims.sub}.' };
+const OWNED = { MessageGroupId: HOSTILE, MessageDeduplicationId: `of ${HOSTILE}.` };
+check('a claim of jwt', 'SQS-SendMessage', send(SUBJECT), { claims: { sub: JSON.stringify(HOSTILE) } }, sent(OWNED), 'jwt');
+check('a claim of Cognito', 'SQS-SendMessage', send(SUBJECT), { claims: { sub: HOSTILE } }, sent(OWNED));
+const COGNITO = { MessageGroupId: '$context.authorizer.claims.cognito:username' };
+check('a claim of jwt whose name has a colon', 'SQS-SendMessage', send(COGNITO),
+  { claims: { 'cognito:username': '"ann"' } }, sent({ MessageGroupId: 'ann' }), 'jwt');
+check('a claim of Cognito whose name has a colon', 'SQS-SendMessage', send(COGNITO),
+  { claims: { 'cognito:username': 'ann' } }, sent({ MessageGroupId: 'ann' }));
+const ROLES = { ...EVENT, Resources: '$context.authorizer.claims.roles' };
+check('a list of a claim of jwt goes as JSON', 'EventBridge-PutEvents', ROLES,
+  { claims: { roles: '["a","b"]' } }, { Entries: [{ ...EVENT, Resources: ['a', 'b'] }] }, 'jwt');
+check('a claim of Cognito gives no JSON', 'EventBridge-PutEvents', ROLES,
+  { claims: { roles: '[],"Source":"x"' } }, { Entries: [{ ...EVENT, Resources: '[],"Source":"x"' }] });
+
+const real = write(`${work}/real`, ORIGINAL);
+let failed = 0;
+function report(passed, name, found) {
+  if (passed) {
+    console.log(`ok   service template: ${name}`);
+  } else {
+    console.log(`FAIL service template: ${name}: ${found}`);
+    failed += 1;
+  }
+}
+
+// The tenth action has no body, and no template.
+const tried = new Set(CASES.map(({ subtype }) => subtype));
+const untried = real.actions.filter((action) => !tried.has(action) && action !== 'AppConfig-GetConfiguration');
+report(untried.length === 0, 'the cases run every action that has a template', `none runs ${untried.join(', ')}`);
+
+const failures = run(real);
+for (const { name } of CASES) {
+  const failure = failures.find((one) => one.name === name);
+  report(!failure, name, failure && `expected ${JSON.stringify(failure.expected)}, found ${JSON.stringify(failure.found)}`);
+}
+
+// Each copy has one of the mistakes that the cases are here to catch. It still passes some of them, or the change would
+// have broken the whole template and proved nothing.
+const COPIES = [
+  ['a copy without the escape is refused', 'service.vtl.tftpl',
+    /\$util\.escapeJavaScript\((\$raw\$\{part\.id\})\)\.replaceAll\([^)]*\)/, '$1'],
+  ['a copy that reads a claim of Cognito as one of jwt is refused', 'main.tf', /kind == "jwt" && /, ''],
+];
+for (const [number, [name, file, from, to]] of COPIES.entries()) {
+  const copy = ORIGINAL[file].replace(from, to);
+  if (copy === ORIGINAL[file]) {
+    report(false, name, `nothing in ${file} matches ${from}`);
+    continue;
+  }
+  const refused = run(write(`${work}/copy-${number}`, { ...ORIGINAL, [file]: copy }));
+  const caught = refused.filter(({ name }) => !failures.some((failure) => failure.name === name));
+  report(caught.length > 0 && refused.length < CASES.length, name, `${refused.length} of ${CASES.length} cases fail on it`);
+}
+process.exitCode = failed ? 1 : 0;
+JAVASCRIPT
+
+engine=$(mise where npm:velocityjs)
+node "$work/cases.mjs" "$engine" "$root/$module" "$work" || status=1
+
+exit "$status"

@@ -53,6 +53,12 @@ specifiers = ["26.15.1"]
 checksum = "sha256:1866b4e5a0116e006cdffd40c32980429760613406df18fa5e8900efd0a662cd"
 url = "https://nodejs.org/dist/v26.15.1/node-v26.15.1-linux-x64.tar.gz"
 
+[[tools."npm:velocityjs"]]
+version = "2.1.7"
+aube = { path = ".mise/locks/npm-velocityjs/2.1.7", digest = "sha256:5cd7f4c4f0a3c7a477e5529715356d8be7c76671eeea5b9a0c1ff365ed75b104" }
+backend = "npm:velocityjs"
+specifiers = ["2.1.7"]
+
 [[tools."pypi:cfn-lint"]]
 version = "1.64.0"
 backend = "pypi:cfn-lint"

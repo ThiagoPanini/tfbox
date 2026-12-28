@@ -88,7 +88,7 @@ O provider simulado planeja tudo como novo. O que o módulo faz com um recurso q
 
 O arquivo pode ter também a função `problems`, para um texto que o provider aceita sem olhar e que só a AWS recusaria, como um documento em JSON num argumento. Ela recebe o que cada recurso de um caso aceito vai ter, como `{endereço: atributos}`, e devolve a lista do que está errado. O que o `plan` apaga não chega a ela, nem o atributo que só se conhece no `apply`. Com um `plan` que falhou, ela não é chamada.
 
-O código que um módulo gera ou executa se prova rodando, num caso em `mise-tasks/test/ci`, como o programa que constrói a imagem no `ecs-service` e a função em JavaScript do `cloudfront-distribution`. O arquivo entra na lista `PROVED_BY_TEST_CI` do `ci:changes`, para que mudar só ele rode essa prova.
+O código que um módulo gera ou executa se prova rodando, num caso em `mise-tasks/test/ci`, como o programa que constrói a imagem no `ecs-service`, a função em JavaScript do `cloudfront-distribution` e o modelo VTL dos serviços no `api-gateway-rest`. O arquivo entra na lista `PROVED_BY_TEST_CI` do `ci:changes`, para que mudar só ele rode essa prova.
 
 Um recurso efêmero não pode ser conferido num `assert`. O texto que vai para um argumento write-only passa por um valor local, e o teste confere esse valor.
 
