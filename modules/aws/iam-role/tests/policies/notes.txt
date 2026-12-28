@@ -1,1 +1,0 @@
-The module must not take this file for a template.
