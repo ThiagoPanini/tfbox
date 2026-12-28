@@ -209,3 +209,190 @@ run "reads_more_of_the_body_for_the_regional_resources_that_take_it" {
     error_message = "With REGIONAL, the limit is of every resource that AWS takes it for, which leaves out App Runner."
   }
 }
+
+run "refuses_a_name_that_aws_does_not_take" {
+  command = plan
+
+  variables {
+    name = "my portal"
+  }
+
+  expect_failures = [var.name]
+}
+
+run "refuses_a_name_over_fifty_characters" {
+  command = plan
+
+  variables {
+    name = "a12345678901234567890123456789012345678901234567890"
+  }
+
+  expect_failures = [var.name]
+}
+
+run "refuses_an_empty_name" {
+  command = plan
+
+  variables {
+    name = ""
+  }
+
+  expect_failures = [var.name]
+}
+
+run "refuses_the_name_of_a_metric_that_aws_keeps" {
+  command = plan
+
+  variables {
+    name = "Default_Action"
+  }
+
+  expect_failures = [var.name]
+}
+
+run "refuses_another_scope" {
+  command = plan
+
+  variables {
+    scope = "GLOBAL"
+  }
+
+  expect_failures = [var.scope]
+}
+
+run "refuses_another_mode" {
+  command = plan
+
+  variables {
+    mode = "monitor"
+  }
+
+  expect_failures = [var.mode]
+}
+
+run "refuses_another_default_action" {
+  command = plan
+
+  variables {
+    default_action = "count"
+  }
+
+  expect_failures = [var.default_action]
+}
+
+run "refuses_an_allow_list_in_a_rehearsal" {
+  command = plan
+
+  variables {
+    mode           = "count"
+    default_action = "block"
+  }
+
+  expect_failures = [var.default_action]
+}
+
+run "refuses_a_client_ip_header_that_is_not_a_header_name" {
+  command = plan
+
+  variables {
+    client_ip_header = "X Forwarded For"
+  }
+
+  expect_failures = [var.client_ip_header]
+}
+
+run "refuses_another_body_limit" {
+  command = plan
+
+  variables {
+    body_inspection_kb = 24
+  }
+
+  expect_failures = [var.body_inspection_kb]
+}
+
+run "refuses_a_captcha_good_for_less_than_60_seconds" {
+  command = plan
+
+  variables {
+    tokens = { captcha_seconds = 59 }
+  }
+
+  expect_failures = [var.tokens]
+}
+
+run "refuses_a_captcha_good_for_more_than_three_days" {
+  command = plan
+
+  variables {
+    tokens = { captcha_seconds = 259201 }
+  }
+
+  expect_failures = [var.tokens]
+}
+
+run "refuses_a_captcha_good_for_a_fraction_of_a_second" {
+  command = plan
+
+  variables {
+    tokens = { captcha_seconds = 60.5 }
+  }
+
+  expect_failures = [var.tokens]
+}
+
+run "refuses_a_challenge_good_for_less_than_300_seconds" {
+  command = plan
+
+  variables {
+    tokens = { challenge_seconds = 299 }
+  }
+
+  expect_failures = [var.tokens]
+}
+
+run "refuses_a_challenge_good_for_more_than_three_days" {
+  command = plan
+
+  variables {
+    tokens = { challenge_seconds = 259201 }
+  }
+
+  expect_failures = [var.tokens]
+}
+
+run "refuses_a_challenge_good_for_a_fraction_of_a_second" {
+  command = plan
+
+  variables {
+    tokens = { challenge_seconds = 300.5 }
+  }
+
+  expect_failures = [var.tokens]
+}
+
+run "refuses_a_token_domain_that_is_an_address" {
+  command = plan
+
+  variables {
+    tokens = { domains = ["https://example.com"] }
+  }
+
+  expect_failures = [var.tokens]
+}
+
+run "takes_the_shortest_and_the_longest_that_aws_takes_for_tokens" {
+  command = plan
+
+  variables {
+    tokens = { captcha_seconds = 60, challenge_seconds = 259200 }
+  }
+
+  assert {
+    condition = (
+      aws_wafv2_web_acl.this.captcha_config[0].immunity_time_property[0].immunity_time == 60 &&
+      aws_wafv2_web_acl.this.challenge_config[0].immunity_time_property[0].immunity_time == 259200
+    )
+    error_message = "The limits of the times must be accepted."
+  }
+}

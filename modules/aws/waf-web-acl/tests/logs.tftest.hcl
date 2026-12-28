@@ -159,3 +159,93 @@ run "masks_nothing_when_told_to" {
     error_message = "enabled = false must take the mask away."
   }
 }
+
+run "refuses_a_retention_that_cloudwatch_does_not_take" {
+  command = plan
+
+  variables {
+    logs = { retention_in_days = 31 }
+  }
+
+  expect_failures = [var.logs]
+}
+
+run "refuses_a_kms_alias" {
+  command = plan
+
+  variables {
+    scope = "REGIONAL"
+    logs  = { kms_key_arn = "arn:aws:kms:ca-central-1:123456789012:alias/logs" }
+  }
+
+  expect_failures = [var.logs]
+}
+
+run "refuses_a_key_outside_us_east_1_for_cloudfront" {
+  command = plan
+
+  variables {
+    logs = { kms_key_arn = "arn:aws:kms:ca-central-1:123456789012:key/00000000-0000-0000-0000-000000000000" }
+  }
+
+  expect_failures = [var.logs]
+}
+
+run "refuses_a_mask_with_nothing_to_hide" {
+  command = plan
+
+  variables {
+    data_protection = { headers = [], query_string = false }
+  }
+
+  expect_failures = [var.data_protection]
+}
+
+run "refuses_a_mask_of_more_than_25_headers" {
+  command = plan
+
+  variables {
+    data_protection = { headers = [for i in range(26) : "x-secret-${i}"] }
+  }
+
+  expect_failures = [var.data_protection]
+}
+
+run "keeps_the_log_forever_when_told" {
+  command = plan
+
+  variables {
+    logs = { retention_in_days = 0 }
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.this[0].retention_in_days == 0
+    error_message = "0 must keep the log forever."
+  }
+}
+
+run "masks_the_query_string_alone" {
+  command = plan
+
+  variables {
+    data_protection = { headers = [] }
+  }
+
+  assert {
+    condition     = [for protection in aws_wafv2_web_acl.this.data_protection_config[0].data_protection : protection.field[0].field_type] == ["QUERY_STRING"]
+    error_message = "Without headers, only the query string must be masked."
+  }
+}
+
+run "takes_nothing_to_hide_with_the_mask_off" {
+  command = plan
+
+  variables {
+    data_protection = { enabled = false, headers = [], query_string = false }
+  }
+
+  assert {
+    condition     = length(aws_wafv2_web_acl.this.data_protection_config) == 0
+    error_message = "With the mask off, nothing is asked for."
+  }
+}

@@ -176,3 +176,73 @@ run "refuses_an_exception_of_a_rule_that_adds_no_label" {
 
   expect_failures = [aws_wafv2_web_acl.this]
 }
+
+run "refuses_an_exception_key_with_other_characters" {
+  command = plan
+
+  variables {
+    exceptions = { "my uploads" = { rules = ["SizeRestrictions_BODY"], when = { paths = ["/a"] } } }
+  }
+
+  expect_failures = [var.exceptions]
+}
+
+run "refuses_an_exception_key_that_ends_like_a_list_of_addresses" {
+  command = plan
+
+  variables {
+    exceptions = { "uploads-unless" = { rules = ["SizeRestrictions_BODY"], when = { paths = ["/a"] } } }
+  }
+
+  expect_failures = [var.exceptions]
+}
+
+run "refuses_an_exception_without_rules" {
+  command = plan
+
+  variables {
+    exceptions = { x = { rules = [], when = { paths = ["/a"] } } }
+  }
+
+  expect_failures = [var.exceptions]
+}
+
+run "refuses_an_exception_without_conditions" {
+  command = plan
+
+  variables {
+    exceptions = { x = { rules = ["SizeRestrictions_BODY"], when = {} } }
+  }
+
+  expect_failures = [var.exceptions]
+}
+
+run "refuses_a_key_that_is_not_a_condition_in_an_exception" {
+  command = plan
+
+  variables {
+    exceptions = { x = { rules = ["SizeRestrictions_BODY"], when = { path = ["/a"] } } }
+  }
+
+  expect_failures = [var.exceptions]
+}
+
+run "refuses_a_value_that_aws_does_not_take_in_an_exception" {
+  command = plan
+
+  variables {
+    exceptions = { x = { rules = ["SizeRestrictions_BODY"], when = { paths = [] } } }
+  }
+
+  expect_failures = [var.exceptions]
+}
+
+run "refuses_an_address_that_is_not_one_in_an_exception" {
+  command = plan
+
+  variables {
+    exceptions = { x = { rules = ["SizeRestrictions_BODY"], when = { ips = ["office"] } } }
+  }
+
+  expect_failures = [var.exceptions]
+}

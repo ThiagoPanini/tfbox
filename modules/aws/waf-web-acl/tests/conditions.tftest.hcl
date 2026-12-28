@@ -334,3 +334,423 @@ run "looks_at_the_address_of_the_header_behind_a_proxy" {
     error_message = "Networks, countries and lists must look at the address of the header."
   }
 }
+
+run "refuses_a_key_that_is_not_a_condition" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { path = ["/a"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_header_key_without_a_name" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { "header:" = ["a"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_header_name_over_64_characters" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { "header:${join("", [for i in range(65) : "a"])}" = ["a"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_condition_without_values" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { methods = [] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_condition_with_an_empty_value" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", unless = { methods = [""] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_path_that_starts_with_neither_a_slash_nor_a_star" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { paths = ["admin/*"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_path_with_a_query_string" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { paths = ["/search?q=1"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_star_in_the_middle_of_a_path" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { paths = ["/api/*/admin"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_star_alone_in_a_path" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { paths = ["*"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_two_stars_alone_in_a_path" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { paths = ["**"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_path_over_200_characters" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { paths = ["/${join("", [for i in range(200) : "a"])}"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_star_in_the_middle_of_a_host" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { hosts = ["www.*.com"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_star_alone_in_a_header" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { "header:Referer" = ["*"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_header_value_over_200_characters" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { "header:Referer" = [join("", [for i in range(201) : "a"])] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_method_in_lowercase" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { methods = ["post"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_star_in_a_method" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { methods = ["P*"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_country_that_is_not_two_uppercase_letters" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { countries = ["br"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_country_with_three_letters" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { countries = ["BRA"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_an_asn_that_is_not_a_number" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { asns = ["AS64496"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_an_asn_over_32_bits" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { asns = ["4294967296"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_more_than_100_asns" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { asns = [for i in range(101) : tostring(64496 + i)] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_an_address_that_is_not_one" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { ips = ["office.example.com"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_block_of_addresses_that_is_not_one" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { ips = ["10.0.0.0/33"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_every_address" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { ips = ["0.0.0.0/0"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_an_arn_that_is_not_of_a_list_of_addresses" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { ip_set_arns = ["arn:aws:wafv2:us-east-1:123456789012:global/regexpatternset/x/1"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_regional_list_in_a_web_acl_of_cloudfront" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { ip_set_arns = ["arn:aws:wafv2:us-east-1:123456789012:regional/ipset/office/1"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_list_of_cloudfront_in_a_regional_web_acl" {
+  command = plan
+
+  variables {
+    scope = "REGIONAL"
+    rules = [{ name = "x", action = "block", when = { ip_set_arns = ["arn:aws:wafv2:us-east-1:123456789012:global/ipset/office/1"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_a_label_with_characters_that_aws_does_not_take" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { labels = ["my label"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_the_label_of_a_group_before_the_group_runs" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", when = { labels = ["awswaf:managed:aws:bot-control:bot:verified"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "refuses_the_label_of_a_group_in_unless_before_the_group_runs" {
+  command = plan
+
+  variables {
+    rules = [{ name = "x", action = "block", unless = { labels = ["awswaf:managed:token:accepted"] } }]
+  }
+
+  expect_failures = [var.rules]
+}
+
+run "takes_conditions_at_their_limits" {
+  command = plan
+
+  variables {
+    scope = "REGIONAL"
+    rules = [
+      {
+        name   = "x"
+        action = "count"
+        when = {
+          paths                                              = ["/", "/*", "*/", "*.a", "*/a/*", "/${join("", [for i in range(199) : "a"])}*"]
+          methods                                            = ["M-SEARCH"]
+          hosts                                              = ["*?*"]
+          "header:X-${join("", [for i in range(62) : "a"])}" = ["a?b", join("", [for i in range(200) : "a"])]
+          asns                                               = concat(["0", "4294967295"], [for i in range(98) : tostring(i)])
+          ips                                                = ["10.0.0.0/8", "::/1", "2001:db8::1"]
+          ip_set_arns                                        = ["arn:aws:wafv2:ca-central-1:123456789012:regional/ipset/office/11111111-1111-1111-1111-111111111111"]
+          labels                                             = ["awswaf:clientip:network:category:", "a_b-c"]
+        }
+      },
+    ]
+  }
+
+  assert {
+    condition     = length([for rule in jsondecode(aws_wafv2_web_acl.this.rule_json) : rule if rule.Name == "x"]) == 1
+    error_message = "What is at the limit must be accepted."
+  }
+}
+
+run "takes_the_label_of_a_group_where_it_already_exists" {
+  command = plan
+
+  variables {
+    managed_rule_groups = {
+      bot_control = { when = { labels = ["awswaf:managed:aws:amazon-ip-list:AWSManagedIPReputationList"] } }
+      partner     = { name = "SomeRuleGroup", vendor_name = "Vendor", unless = { labels = ["awswaf:managed:aws:bot-control:bot:verified"] } }
+    }
+    exceptions = { bots = { rules = ["SizeRestrictions_BODY"], when = { labels = ["awswaf:managed:aws:bot-control:bot:verified"] } } }
+    rules      = [{ name = "x", action = "block", after_managed_rules = true, when = { labels = ["awswaf:managed:aws:bot-control:bot:category:ai"] } }]
+  }
+
+  assert {
+    condition     = length([for rule in jsondecode(aws_wafv2_web_acl.this.rule_json) : rule if contains(["x", "managed-bot_control", "managed-partner", "outside-exceptions"], rule.Name)]) == 4
+    error_message = "A rule after the groups, bot_control, a group by its name and an exception read the labels of the groups."
+  }
+}
+
+run "takes_fifty_references_to_lists_of_addresses" {
+  command = plan
+
+  variables {
+    # Each condition of ips has two lists.
+    rules = [for i in range(25) : { name = "r${i}", action = "count", when = { ips = ["198.51.100.7"] } }]
+  }
+
+  assert {
+    condition     = length(aws_wafv2_ip_set.this) == 50
+    error_message = "Fifty references must be accepted."
+  }
+}
+
+run "refuses_more_than_fifty_lists_of_conditions_of_ips" {
+  command = plan
+
+  variables {
+    rules = [for i in range(26) : { name = "r${i}", action = "count", when = { ips = ["198.51.100.7"] } }]
+  }
+
+  expect_failures = [aws_wafv2_web_acl.this]
+}
+
+run "refuses_more_than_fifty_lists_given_by_their_arns" {
+  command = plan
+
+  variables {
+    rules = [
+      { name = "a", action = "count", when = { ip_set_arns = [for i in range(26) : "arn:aws:wafv2:us-east-1:123456789012:global/ipset/a-${i}/1"] } },
+      { name = "b", action = "count", unless = { ip_set_arns = [for i in range(25) : "arn:aws:wafv2:us-east-1:123456789012:global/ipset/b-${i}/1"] } },
+    ]
+  }
+
+  expect_failures = [aws_wafv2_web_acl.this]
+}
+
+# The conditions of an exception are written once for each of its rules.
+run "counts_the_lists_of_an_exception_once_for_each_of_its_rules" {
+  command = plan
+
+  variables {
+    exceptions = {
+      x = {
+        rules = ["SizeRestrictions_BODY", "CrossSiteScripting_BODY"]
+        when  = { ip_set_arns = [for i in range(26) : "arn:aws:wafv2:us-east-1:123456789012:global/ipset/a-${i}/1"] }
+      }
+    }
+  }
+
+  expect_failures = [aws_wafv2_web_acl.this]
+}
+
+run "counts_no_list_of_an_exception_of_a_group_that_only_counts" {
+  command = plan
+
+  variables {
+    managed_rule_groups = { common = { count_only = true } }
+    exceptions = {
+      x = {
+        rules = ["SizeRestrictions_BODY", "CrossSiteScripting_BODY"]
+        when  = { ip_set_arns = [for i in range(26) : "arn:aws:wafv2:us-east-1:123456789012:global/ipset/a-${i}/1"] }
+      }
+    }
+  }
+
+  assert {
+    condition     = !contains([for rule in jsondecode(aws_wafv2_web_acl.this.rule_json) : rule.Name], "outside-exceptions")
+    error_message = "An exception of a group that only counts has no rule, so it refers to no list."
+  }
+}

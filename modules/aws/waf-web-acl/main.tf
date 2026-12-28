@@ -76,6 +76,9 @@ locals {
     }
   }
 
+  # The excepted rules of a group that blocks: an exception of a group that only counts has nothing to let through.
+  excepted_blocking = [for rule, excepted in local.excepted : rule if !try(local.groups[excepted.found[0].group].count_only, false)]
+
   # What the web ACL refuses: the names that the groups do not have, or have twice; the rules that cannot be excepted,
   # for which only one that blocks and labels the request on its own can be; and the actions of rules that do not exist.
   unknown_exceptions = [for rule, excepted in local.excepted : rule if length(excepted.found) != 1]
@@ -94,6 +97,14 @@ locals {
       { for rule, excepted in local.excepted : rule => "count" if try(excepted.found[0].group, "") == key },
     )
   }
+
+  # The references to lists of addresses. A condition of ips has two lists, and the conditions of an exception are written
+  # once for each of its rules that blocks.
+  exception_copies = { for key, exception in var.exceptions : "exception-${key}" => length([for rule in exception.rules : rule if contains(local.excepted_blocking, rule)]) }
+  list_references = sum(concat([0], [
+    for matcher in local.matchers : (matcher.key == "ips" ? 2 : length(matcher.values)) * lookup(local.exception_copies, matcher.owner, 1)
+    if contains(["ips", "ip_set_arns"], matcher.key)
+  ]))
 
   # The JSON of each value of a condition. The statements go as text until the end: Terraform would give the items of a
   # list one type, and add the keys of one statement to the others, as nulls that crash the provider.
@@ -163,13 +174,13 @@ locals {
   }
 
   # One rule for every exception: the label of the excepted rule, outside of each of its exceptions. One Not for each
-  # exception, and not an Or of them: AWS refuses an Or inside an Or, which a condition with two paths is. An exception
-  # of a group that only counts blocks nothing. A label that is not found is refused by the web ACL.
+  # exception, and not an Or of them: AWS refuses an Or inside an Or, which a condition with two paths is. A label that
+  # is not found is refused by the web ACL.
   outside_exceptions = [
-    for rule, excepted in local.excepted : format(local.and_statement, join(",", concat(
-      [jsonencode({ LabelMatchStatement = { Scope = "LABEL", Key = try(coalesce(excepted.found[0].label), "missing") } })],
-      [for match in excepted.matches : format(local.not_statement, match)],
-    ))) if !try(local.groups[excepted.found[0].group].count_only, false)
+    for rule in local.excepted_blocking : format(local.and_statement, join(",", concat(
+      [jsonencode({ LabelMatchStatement = { Scope = "LABEL", Key = try(coalesce(local.excepted[rule].found[0].label), "missing") } })],
+      [for match in local.excepted[rule].matches : format(local.not_statement, match)],
+    )))
   ]
 
   # One JSON with every rule. The priority of each one comes from its kind.
@@ -379,6 +390,10 @@ resource "aws_wafv2_web_acl" "this" {
     precondition {
       condition     = length(local.unknown_rule_actions) == 0
       error_message = "rule_actions names a rule that its group does not have: ${join(", ", local.unknown_rule_actions)}. Write each name as the group of AWS has it."
+    }
+    precondition {
+      condition     = local.list_references <= 50
+      error_message = "The web ACL refers to ${local.list_references} lists of addresses, and AWS takes 50. Each condition of ips takes two, and an exception writes its conditions once for each of its rules: join conditions, or give ip_set_arns a list of your own."
     }
   }
 }

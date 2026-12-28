@@ -220,3 +220,143 @@ run "refuses_the_action_of_a_rule_that_the_group_does_not_have" {
 
   expect_failures = [aws_wafv2_web_acl.this]
 }
+
+run "refuses_a_group_key_with_other_characters" {
+  command = plan
+
+  variables {
+    managed_rule_groups = { "my group" = { name = "SomeRuleGroup" } }
+  }
+
+  expect_failures = [var.managed_rule_groups]
+}
+
+run "refuses_a_group_key_that_ends_like_a_list_of_addresses" {
+  command = plan
+
+  variables {
+    managed_rule_groups = { "login-unless" = { name = "SomeRuleGroup" } }
+  }
+
+  expect_failures = [var.managed_rule_groups]
+}
+
+run "refuses_an_unknown_group_without_its_name" {
+  command = plan
+
+  variables {
+    managed_rule_groups = { sqli = {} }
+  }
+
+  expect_failures = [var.managed_rule_groups]
+}
+
+run "refuses_an_unknown_group_with_an_empty_name" {
+  command = plan
+
+  variables {
+    managed_rule_groups = { sqli = { name = "" } }
+  }
+
+  expect_failures = [var.managed_rule_groups]
+}
+
+run "refuses_a_name_on_a_short_name" {
+  command = plan
+
+  variables {
+    managed_rule_groups = { sql = { name = "AWSManagedRulesSQLiRuleSet" } }
+  }
+
+  expect_failures = [var.managed_rule_groups]
+}
+
+run "refuses_a_vendor_on_a_short_name" {
+  command = plan
+
+  variables {
+    managed_rule_groups = { sql = { vendor_name = "Vendor" } }
+  }
+
+  expect_failures = [var.managed_rule_groups]
+}
+
+run "refuses_an_action_that_aws_does_not_have" {
+  command = plan
+
+  variables {
+    managed_rule_groups = { common = { rule_actions = { SizeRestrictions_BODY = "ignore" } } }
+  }
+
+  expect_failures = [var.managed_rule_groups]
+}
+
+run "refuses_a_version_that_aws_does_not_take" {
+  command = plan
+
+  variables {
+    managed_rule_groups = { sql = { version = "Version 2.7" } }
+  }
+
+  expect_failures = [var.managed_rule_groups]
+}
+
+run "refuses_a_config_that_is_not_json" {
+  command = plan
+
+  variables {
+    managed_rule_groups = { bot_control = { config = "TARGETED" } }
+  }
+
+  expect_failures = [var.managed_rule_groups]
+}
+
+run "refuses_a_config_that_is_a_list" {
+  command = plan
+
+  variables {
+    managed_rule_groups = { bot_control = { config = "[{\"AWSManagedRulesBotControlRuleSet\":{}}]" } }
+  }
+
+  expect_failures = [var.managed_rule_groups]
+}
+
+run "refuses_a_key_that_is_not_a_condition_in_a_group" {
+  command = plan
+
+  variables {
+    managed_rule_groups = { sql = { unless = { path = ["/a"] } } }
+  }
+
+  expect_failures = [var.managed_rule_groups]
+}
+
+run "refuses_a_value_that_aws_does_not_take_in_a_group" {
+  command = plan
+
+  variables {
+    managed_rule_groups = { sql = { when = { paths = ["admin"] } } }
+  }
+
+  expect_failures = [var.managed_rule_groups]
+}
+
+run "refuses_an_address_that_is_not_one_in_a_group" {
+  command = plan
+
+  variables {
+    managed_rule_groups = { sql = { unless = { ips = ["office"] } } }
+  }
+
+  expect_failures = [var.managed_rule_groups]
+}
+
+run "refuses_the_label_of_a_group_in_another_group" {
+  command = plan
+
+  variables {
+    managed_rule_groups = { sql = { when = { labels = ["awswaf:managed:aws:bot-control:bot:verified"] } } }
+  }
+
+  expect_failures = [var.managed_rule_groups]
+}
