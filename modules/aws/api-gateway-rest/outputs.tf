@@ -82,5 +82,5 @@ output "log_group_arn" {
 
 output "client_key_ids" {
   description = "ID of the key of each client of `usage_plans`, by name. The value of a key is read with `aws apigateway get-api-key --include-value`."
-  value       = {}
+  value       = { for client, own in local.clients : client => own.key == null ? aws_cloudformation_stack.client[client].outputs["KeyId"] : own.key.id }
 }

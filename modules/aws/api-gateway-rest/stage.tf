@@ -1,22 +1,3 @@
-resource "aws_cloudwatch_log_group" "access" {
-  count = var.access_logs.enabled ? 1 : 0
-
-  name              = "/aws/apigateway/${var.name}"
-  retention_in_days = var.access_logs.retention_in_days
-  kms_key_id        = var.access_logs.kms_key_arn
-  tags              = var.tags
-}
-
-# The name is AWS's own. Created here so that it has a retention.
-resource "aws_cloudwatch_log_group" "execution" {
-  count = var.execution_logs.level == "OFF" ? 0 : 1
-
-  name              = "API-Gateway-Execution-Logs_${aws_api_gateway_rest_api.this.id}/${var.stage_name}"
-  retention_in_days = var.access_logs.retention_in_days
-  kms_key_id        = var.access_logs.kms_key_arn
-  tags              = var.tags
-}
-
 locals {
   # Neither the path, the query string nor what a token says: they may carry personal data.
   log_format = jsonencode({
@@ -55,6 +36,25 @@ locals {
   # An operationId is only a path once the document is read. A document may repeat one, and contract.operations then
   # takes none of them by it, so the list only has one.
   operation_paths = { for key, operation in local.contract_operations : operation.operation_id => key... if operation.operation_id != null }
+}
+
+resource "aws_cloudwatch_log_group" "access" {
+  count = var.access_logs.enabled ? 1 : 0
+
+  name              = "/aws/apigateway/${var.name}"
+  retention_in_days = var.access_logs.retention_in_days
+  kms_key_id        = var.access_logs.kms_key_arn
+  tags              = var.tags
+}
+
+# The name is AWS's own. Created here so that it has a retention.
+resource "aws_cloudwatch_log_group" "execution" {
+  count = var.execution_logs.level == "OFF" ? 0 : 1
+
+  name              = "API-Gateway-Execution-Logs_${aws_api_gateway_rest_api.this.id}/${var.stage_name}"
+  retention_in_days = var.access_logs.retention_in_days
+  kms_key_id        = var.access_logs.kms_key_arn
+  tags              = var.tags
 }
 
 resource "aws_api_gateway_stage" "this" {
