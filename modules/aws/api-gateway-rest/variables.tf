@@ -202,7 +202,7 @@ variable "contract" {
             for security in [try(operation["x-amazon-apigateway-auth"].type, null) != null ? [] : try(operation.security, document.security, null)] : security != null && alltrue(flatten([
               for requirement in try(concat(security, []), []) : [
                 for scheme in keys(requirement) : anytrue([
-                  contains(concat(["iam"], keys(var.authorizers)), scheme),
+                  contains(concat(["iam", "api_key"], keys(var.authorizers)), scheme),
                   can(document.components.securitySchemes[scheme]["x-amazon-apigateway-authtype"]),
                   can(document.components.securitySchemes[scheme]["x-amazon-apigateway-authorizer"]),
                   try(document.components.securitySchemes[scheme].type == "apiKey" && lower(document.components.securitySchemes[scheme].name) == "x-api-key", false),
@@ -214,6 +214,21 @@ variable "contract" {
       ]
     ]))
     error_message = "contract.openapi must say who may call every operation, in its security or in the one at the root of the document."
+  }
+
+  # A REST API takes one authorizer on a method.
+  validation {
+    condition = var.contract == null ? true : alltrue(flatten([
+      for document in [try(jsondecode(var.contract.openapi), yamldecode(var.contract.openapi), null)] : [
+        for path, item in try(merge(document.paths, {}), {}) : [
+          for method, operation in try(merge(item, {}), {}) : length(distinct([
+            for scheme in flatten([for requirement in try(concat(operation.security, []), concat(document.security, []), []) : keys(requirement)]) : scheme
+            if scheme != "api_key" && try(lower(document.components.securitySchemes[scheme].name), "") != "x-api-key"
+          ])) <= 1 if contains(["delete", "get", "head", "options", "patch", "post", "put", "x-amazon-apigateway-any-method"], method)
+        ] if startswith(path, "/")
+      ]
+    ]))
+    error_message = "contract.openapi must name one authorizer at most in the security of each operation: a REST API takes one."
   }
 }
 

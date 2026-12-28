@@ -164,8 +164,24 @@ locals {
     })
   ) }
 
+  # Annotated, or validated against its schemas, the document goes to AWS whole, with what the module adds.
+  # Otherwise only its routes do, so that any OpenAPI 3 document is taken.
+  whole = var.contract == null ? false : var.contract.validation != null || strcontains(var.contract.openapi, "x-amazon-apigateway-")
+
+  contract_routes = { for key, operation in local.contract_operations : key => {
+    integration = operation.settings.integration == null ? var.contract.integration : operation.settings.integration
+    # Two authorizers are refused by the variable: a route never ends up open because of them.
+    authorization    = one(distinct([for scheme in flatten([for requirement in operation.security : keys(requirement)]) : scheme if !contains(local.key_schemes, scheme)]))
+    scopes           = try(distinct(compact(flatten([for requirement in operation.security : [for scheme, scopes in requirement : scopes if !contains(local.key_schemes, scheme)]]))), [])
+    api_key_required = operation.settings.api_key_required || anytrue([for scheme in flatten([for requirement in operation.security : keys(requirement)]) : contains(local.key_schemes, scheme)])
+    cache            = operation.settings.cache
+  } }
+
   # What each route becomes. A public one asks for no authorizer.
-  named_routes  = { for key, route in var.routes : key => merge(route, { authorization = route.authorization == "public" ? null : route.authorization }) }
+  named_routes = merge(
+    { for key, route in var.routes : key => merge(route, { authorization = route.authorization == "public" ? null : route.authorization }) },
+    { for key, route in local.contract_routes : key => route if !local.contract_operations[key].annotated },
+  )
   listed_routes = { for key, route in local.named_routes : key => merge(route, { method = split(" ", key)[0], path = split(" ", key)[1] }) if key != "$default" }
 
   # A REST API has no $default: a request to a path that exists, with a method that does not, is refused. So
@@ -235,7 +251,10 @@ locals {
       required = startswith(cited, "path.")
       schema   = { type = "string" }
     }]
-    security                   = [for scheme in route.authorization[*] : { (scheme) = route.scopes }]
+    security = concat(
+      [for scheme in route.authorization[*] : { (scheme) = route.scopes }],
+      [for scheme in ["api_key"] : { (scheme) = [] } if route.api_key_required],
+    )
     "x-amazon-apigateway-auth" = { type = "NONE" }
     "x-amazon-apigateway-integration" = merge(
       { httpMethod = route.method, passthroughBehavior = "when_no_match", timeoutInMillis = floor(var.integrations[route.integration].timeout_in_seconds * 1000 + 0.5) },
@@ -352,27 +371,77 @@ locals {
     ) },
   )
 
+  # A whole document keeps what it says, and takes from the module what it lacks.
+  whole_paths = { for path, item in try(merge(local.document.paths, {}), {}) : path => merge(
+    local.preflight,
+    { for field, value in item : field => value if !contains(concat(local.http_methods, ["x-amazon-apigateway-any-method"]), field) },
+    { for field, operation in item : field => merge(
+      { for name in ["x-amazon-apigateway-auth"] : name => { type = "NONE" } if try(local.contract_routes["${field == "x-amazon-apigateway-any-method" ? "ANY" : upper(field)} ${path}"].authorization == null, false) },
+      try(local.operations["${field == "x-amazon-apigateway-any-method" ? "ANY" : upper(field)} ${path}"], {}),
+      operation,
+      {
+        security = concat(
+          local.contract_operations["${field == "x-amazon-apigateway-any-method" ? "ANY" : upper(field)} ${path}"].security,
+          [for scheme in ["api_key"] : { (scheme) = [] } if local.contract_operations["${field == "x-amazon-apigateway-any-method" ? "ANY" : upper(field)} ${path}"].settings.api_key_required],
+        )
+        # AWS refuses the same parameter twice.
+        parameters = concat(
+          try(operation.parameters, []),
+          [for parameter in try(local.operations["${field == "x-amazon-apigateway-any-method" ? "ANY" : upper(field)} ${path}"].parameters, []) : parameter
+            if !contains([for own in concat(try(operation.parameters, []), try(item.parameters, [])) :
+          try(own.name, local.document.components.parameters[trimprefix(own["$ref"], "#/components/parameters/")].name, "")], parameter.name)],
+        )
+      },
+      # The integration of a service or of a fixed answer names codes and headers that the operation has to declare.
+      # They add to the ones of the document, which win, and whose $ref is written out to take a header more.
+      { for name in ["responses"] : name => merge(
+        try({ for code, own in operation.responses : code => own }, {}),
+        { for code, added in local.operations["${field == "x-amazon-apigateway-any-method" ? "ANY" : upper(field)} ${path}"].responses : code => merge(
+          added,
+          try(local.document.components.responses[trimprefix(operation.responses[code]["$ref"], "#/components/responses/")], operation.responses[code], {}),
+          { headers = merge(added.headers, try(local.document.components.responses[trimprefix(operation.responses[code]["$ref"], "#/components/responses/")].headers, operation.responses[code].headers, {})) },
+        ) },
+      ) if try(length(local.operations["${field == "x-amazon-apigateway-any-method" ? "ANY" : upper(field)} ${path}"].responses), 0) > 0 },
+    ) if contains(concat(local.http_methods, ["x-amazon-apigateway-any-method"]), field) },
+  ) if startswith(path, "/") }
+
+  validators = {
+    all        = { validateRequestBody = true, validateRequestParameters = true }
+    body       = { validateRequestBody = true, validateRequestParameters = false }
+    parameters = { validateRequestBody = false, validateRequestParameters = true }
+  }
+
   body = jsonencode(merge(
+    # A security at the root would only make the import warn: each operation has its copy.
+    { for field, value in try(merge(local.document, {}), {}) : field => value if local.whole && field != "security" },
     {
-      openapi = "3.0.1"
-      info    = merge({ title = var.name, version = "1.0" }, { for name in ["description"] : name => var.description if var.description != "" })
+      openapi = local.whole ? try(local.document.openapi, "3.0.1") : "3.0.1"
+      info    = merge({ title = var.name, version = try(tostring(local.document.info.version), "1.0") }, { for name in ["description"] : name => var.description if var.description != "" })
       servers = [{
         url                                          = "/"
         "x-amazon-apigateway-endpoint-configuration" = { disableExecuteApiEndpoint = local.closed_endpoint }
       }]
       # A declared OPTIONS takes the place of the preflight.
-      paths = { for path in distinct([for route in local.all_routes : route.path]) : path => merge(
-        local.preflight,
-        { for key, route in local.all_routes : (route.method == "ANY" ? "x-amazon-apigateway-any-method" : lower(route.method)) => local.operations[key] if route.path == path },
-      ) }
-      components                                 = { securitySchemes = local.security_schemes }
+      paths = { for path, item in merge(
+        { for path in distinct([for route in local.all_routes : route.path]) : path => merge(
+          local.preflight,
+          { for key, route in local.all_routes : (route.method == "ANY" ? "x-amazon-apigateway-any-method" : lower(route.method)) => local.operations[key] if route.path == path },
+        ) if !local.whole },
+        { for path, item in local.whole_paths : path => item if local.whole },
+      ) : path => item }
+      components = merge(
+        { for name, value in try(merge(local.document.components, {}), {}) : name => value if local.whole },
+        { securitySchemes = merge({ for name, value in try(merge(local.document.components.securitySchemes, {}), {}) : name => value if local.whole }, local.security_schemes) },
+      )
       "x-amazon-apigateway-api-key-source"       = "HEADER"
       "x-amazon-apigateway-security-policy"      = local.security_policy
       "x-amazon-apigateway-endpoint-access-mode" = "BASIC"
-      "x-amazon-apigateway-gateway-responses"    = local.gateway_responses
+      "x-amazon-apigateway-gateway-responses"    = merge(local.gateway_responses, try(merge(local.document["x-amazon-apigateway-gateway-responses"], {}), {}))
     },
     { for name in ["x-amazon-apigateway-binary-media-types"] : name => var.binary_media_types if length(var.binary_media_types) > 0 },
     { for name in ["x-amazon-apigateway-minimum-compression-size"] : name => var.minimum_compression_size_in_bytes if var.minimum_compression_size_in_bytes != null },
+    { for name in ["x-amazon-apigateway-request-validators"] : name => merge(local.validators, try(merge(local.document["x-amazon-apigateway-request-validators"], {}), {})) if try(var.contract.validation, null) != null },
+    { for name in ["x-amazon-apigateway-request-validator"] : name => var.contract.validation if try(var.contract.validation, null) != null },
   ))
 }
 

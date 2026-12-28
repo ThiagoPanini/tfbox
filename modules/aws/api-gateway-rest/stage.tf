@@ -35,19 +35,26 @@ locals {
     wafError                = "$context.waf.error"
   })
 
-  # The routes with a limit or a cache of their own, by METHOD /path.
-  own_settings = { for key, route in var.routes : key => { throttling = route.throttling, cache = route.cache } if route.throttling != null || route.cache != null }
+  # The routes with a limit or a cache of their own, by METHOD /path or by operationId.
+  own_settings = merge(
+    { for key, route in var.routes : key => { throttling = route.throttling, cache = route.cache } if route.throttling != null || route.cache != null },
+    var.contract == null ? {} : { for key, operation in var.contract.operations : key => { throttling = operation.throttling, cache = operation.cache } if operation.throttling != null || operation.cache != null },
+  )
 
   # AWS takes no ANY here, so it is opened in every method. A method that the path declares is its own route, and
-  # takes nothing from ANY. The keys come from the call only.
-  methods = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+  # takes nothing from ANY. The keys come from the call only, and never from the document, which may be unknown.
+  declared_routes = concat(keys(var.routes), keys(local.contract_operations))
   method_settings = merge(
     merge([for key, settings in local.own_settings : {
-      for method in local.methods : "${method} ${trimprefix(key, "ANY ")}" =>
-      contains(keys(var.routes), "${method} ${trimprefix(key, "ANY ")}") ? { throttling = null, cache = null } : settings
+      for method in local.http_methods : "${upper(method)} ${trimprefix(key, "ANY ")}" =>
+      contains(local.declared_routes, "${upper(method)} ${trimprefix(key, "ANY ")}") ? { throttling = null, cache = null } : settings
     } if startswith(key, "ANY ")]...),
     { for key, settings in local.own_settings : key => settings if !startswith(key, "ANY ") },
   )
+
+  # An operationId is only a path once the document is read. A document may repeat one, and contract.operations then
+  # takes none of them by it, so the list only has one.
+  operation_paths = { for key, operation in local.contract_operations : operation.operation_id => key... if operation.operation_id != null }
 }
 
 resource "aws_api_gateway_stage" "this" {
@@ -113,7 +120,10 @@ resource "aws_api_gateway_method_settings" "route" {
   rest_api_id = aws_api_gateway_rest_api.this.id
   stage_name  = aws_api_gateway_stage.this.stage_name
   # A slash of the path is written ~1.
-  method_path = "${replace(split(" ", each.key)[1], "/", "~1")}/${split(" ", each.key)[0]}"
+  method_path = format("%s/%s",
+    replace(split(" ", try(local.operation_paths[each.key][0], each.key))[1], "/", "~1"),
+    split(" ", try(local.operation_paths[each.key][0], each.key))[0],
+  )
 
   # A method takes nothing from the settings of the stage, so it repeats them.
   settings {
