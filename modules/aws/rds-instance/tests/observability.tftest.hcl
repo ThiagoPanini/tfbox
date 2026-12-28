@@ -90,6 +90,8 @@ run "advanced_database_insights" {
   }
 }
 
+# Enhanced monitoring is left out of the real apply because of a security boundary: the boundary of the test roles
+# does not let the role of the metrics write them, and RDS then turns them off.
 run "metrics_of_the_operating_system" {
   command = plan
 

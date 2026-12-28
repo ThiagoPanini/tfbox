@@ -1,5 +1,5 @@
 # A MySQL database with what a call can turn on: the password kept by RDS, a user and a port of its own,
-# parameters, options, logs, metrics, events, IAM logins, the way of upgrading and who connects to it.
+# parameters, options, logs, events, IAM logins, the way of upgrading and who connects to it.
 module "database" {
   source = "../../"
 
@@ -26,12 +26,11 @@ module "database" {
   parameters         = { slow_query_log = { value = "1" }, log_output = { value = "FILE" } }
   options            = { MARIADB_AUDIT_PLUGIN = { settings = { SERVER_AUDIT_EVENTS = "CONNECT" } } }
 
-  logs                = { types = ["audit", "error", "slowquery"], retention_in_days = 7 }
-  backup              = { retention_in_days = 1, window = "04:00-04:30" }
-  maintenance_window  = "sun:05:00-sun:05:30"
-  enhanced_monitoring = { permissions_boundary_arn = var.permissions_boundary_arn }
-  events              = { sns_topic_arn = aws_sns_topic.alerts.arn }
-  extended_support    = true
+  logs               = { types = ["audit", "error", "slowquery"], retention_in_days = 7 }
+  backup             = { retention_in_days = 1, window = "04:00-04:30" }
+  maintenance_window = "sun:05:00-sun:05:30"
+  events             = { sns_topic_arn = aws_sns_topic.alerts.arn }
+  extended_support   = true
 
   apply_immediately          = true
   auto_minor_version_upgrade = false

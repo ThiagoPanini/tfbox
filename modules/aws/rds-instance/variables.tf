@@ -673,7 +673,7 @@ variable "enhanced_monitoring" {
     Metrics of the operating system, in CloudWatch Logs, or `null` to have none. The module creates the IAM role `<name>-monitoring`, which RDS takes on to write them. They go to the log group `RDSOSMetrics`, one for each account and region, which keeps them 30 days: the module neither creates nor deletes it.
 
     - `interval`: seconds between readings: 1, 5, 10, 15, 30 or 60. 60 by default.
-    - `permissions_boundary_arn`: permissions boundary of the role.
+    - `permissions_boundary_arn`: permissions boundary of the role. It must let the role write to `RDSOSMetrics`: otherwise RDS creates the database, turns the metrics off, and every plan proposes them again.
   EOT
   type = object({
     interval                 = optional(number, 60)
