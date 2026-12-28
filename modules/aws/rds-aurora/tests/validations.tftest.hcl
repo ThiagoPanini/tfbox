@@ -724,3 +724,234 @@ run "refuses_unknown_monitoring_interval" {
 
   expect_failures = [var.enhanced_monitoring]
 }
+
+run "refuses_a_restore_from_nothing" {
+  command = plan
+
+  variables {
+    restore = {}
+  }
+
+  expect_failures = [var.restore]
+}
+
+run "refuses_a_restore_from_two_sources" {
+  command = plan
+
+  variables {
+    restore = { snapshot = "orders-final-20261227120000", clone_of = "orders" }
+  }
+
+  expect_failures = [var.restore]
+}
+
+run "refuses_a_point_in_time_of_no_cluster" {
+  command = plan
+
+  variables {
+    restore = { point_in_time = { time = "2026-12-27T10:00:00Z" } }
+  }
+
+  expect_failures = [var.restore]
+}
+
+run "refuses_a_point_in_time_of_two_clusters" {
+  command = plan
+
+  variables {
+    restore = { point_in_time = { source_name = "orders", source_resource_id = "cluster-ABCDEFGH" } }
+  }
+
+  expect_failures = [var.restore]
+}
+
+run "accepts_a_replica_of_a_database_without_a_first_one" {
+  command = plan
+
+  variables {
+    replica_of = {
+      arn                 = "arn:aws:rds:ca-central-1:123456789012:db:orders"
+      engine              = "postgres"
+      username            = "dbadmin"
+      database_name       = null
+      secret_arn          = "arn:aws:secretsmanager:ca-central-1:123456789012:secret:orders-credentials-AbCdEf"
+      password_version_id = "11111111-1111-1111-1111-111111111111"
+    }
+  }
+}
+
+run "refuses_a_replica_that_is_also_restored" {
+  command = plan
+
+  variables {
+    restore = { snapshot = "orders-final-20261227120000" }
+    replica_of = {
+      arn                 = "arn:aws:rds:ca-central-1:123456789012:db:orders"
+      engine              = "postgres"
+      username            = "dbadmin"
+      database_name       = null
+      secret_arn          = "arn:aws:secretsmanager:ca-central-1:123456789012:secret:orders-credentials-AbCdEf"
+      password_version_id = "11111111-1111-1111-1111-111111111111"
+    }
+  }
+
+  expect_failures = [var.replica_of]
+}
+
+run "refuses_a_replica_with_a_password_of_rds" {
+  command = plan
+
+  variables {
+    password = { managed_by_rds = true }
+    replica_of = {
+      arn                 = "arn:aws:rds:ca-central-1:123456789012:db:orders"
+      engine              = "postgres"
+      username            = "dbadmin"
+      database_name       = null
+      secret_arn          = "arn:aws:secretsmanager:ca-central-1:123456789012:secret:orders-credentials-AbCdEf"
+      password_version_id = "11111111-1111-1111-1111-111111111111"
+    }
+  }
+
+  expect_failures = [var.replica_of]
+}
+
+run "refuses_a_replica_of_mysql_in_aurora_postgresql" {
+  command = plan
+
+  variables {
+    replica_of = {
+      arn                 = "arn:aws:rds:ca-central-1:123456789012:db:orders"
+      engine              = "mysql"
+      username            = "dbadmin"
+      database_name       = null
+      secret_arn          = "arn:aws:secretsmanager:ca-central-1:123456789012:secret:orders-credentials-AbCdEf"
+      password_version_id = "11111111-1111-1111-1111-111111111111"
+    }
+  }
+
+  expect_failures = [var.replica_of]
+}
+
+run "refuses_a_replica_of_postgres_in_aurora_mysql" {
+  command = plan
+
+  variables {
+    engine         = "aurora-mysql"
+    engine_version = "8.4"
+    replica_of = {
+      arn                 = "arn:aws:rds:ca-central-1:123456789012:db:orders"
+      engine              = "postgres"
+      username            = "dbadmin"
+      database_name       = null
+      secret_arn          = "arn:aws:secretsmanager:ca-central-1:123456789012:secret:orders-credentials-AbCdEf"
+      password_version_id = "11111111-1111-1111-1111-111111111111"
+    }
+  }
+
+  expect_failures = [var.replica_of]
+}
+
+run "refuses_a_replica_of_a_password_that_rds_keeps" {
+  command = plan
+
+  variables {
+    replica_of = {
+      arn                 = "arn:aws:rds:ca-central-1:123456789012:db:orders"
+      engine              = "postgres"
+      username            = "dbadmin"
+      database_name       = null
+      secret_arn          = "arn:aws:secretsmanager:ca-central-1:123456789012:secret:orders-credentials-AbCdEf"
+      password_version_id = null
+    }
+  }
+
+  expect_failures = [var.replica_of]
+}
+
+run "refuses_a_replica_of_a_database_without_a_secret" {
+  command = plan
+
+  variables {
+    replica_of = {
+      arn                 = "arn:aws:rds:ca-central-1:123456789012:db:orders"
+      engine              = "postgres"
+      username            = "dbadmin"
+      database_name       = null
+      secret_arn          = null
+      password_version_id = "11111111-1111-1111-1111-111111111111"
+    }
+  }
+
+  expect_failures = [var.replica_of]
+}
+
+run "refuses_a_replica_with_another_username" {
+  command = plan
+
+  variables {
+    replica_of = {
+      arn                 = "arn:aws:rds:ca-central-1:123456789012:db:orders"
+      engine              = "postgres"
+      username            = "ordersadmin"
+      database_name       = null
+      secret_arn          = "arn:aws:secretsmanager:ca-central-1:123456789012:secret:orders-credentials-AbCdEf"
+      password_version_id = "11111111-1111-1111-1111-111111111111"
+    }
+  }
+
+  expect_failures = [var.replica_of]
+}
+
+run "refuses_a_replica_with_another_database_name" {
+  command = plan
+
+  variables {
+    database_name = "shop"
+    replica_of = {
+      arn                 = "arn:aws:rds:ca-central-1:123456789012:db:orders"
+      engine              = "postgres"
+      username            = "dbadmin"
+      database_name       = "orders"
+      secret_arn          = "arn:aws:secretsmanager:ca-central-1:123456789012:secret:orders-credentials-AbCdEf"
+      password_version_id = "11111111-1111-1111-1111-111111111111"
+    }
+  }
+
+  expect_failures = [var.replica_of]
+}
+
+run "refuses_a_replica_without_the_database_name_of_the_source" {
+  command = plan
+
+  variables {
+    replica_of = {
+      arn                 = "arn:aws:rds:ca-central-1:123456789012:db:orders"
+      engine              = "postgres"
+      username            = "dbadmin"
+      database_name       = "orders"
+      secret_arn          = "arn:aws:secretsmanager:ca-central-1:123456789012:secret:orders-credentials-AbCdEf"
+      password_version_id = "11111111-1111-1111-1111-111111111111"
+    }
+  }
+
+  expect_failures = [var.replica_of]
+}
+
+run "refuses_a_replica_with_a_database_name_that_the_source_does_not_have" {
+  command = plan
+
+  variables {
+    database_name = "orders"
+    replica_of = {
+      arn                 = "arn:aws:rds:ca-central-1:123456789012:db:orders"
+      engine              = "postgres"
+      username            = "dbadmin"
+      database_name       = null
+      secret_arn          = "arn:aws:secretsmanager:ca-central-1:123456789012:secret:orders-credentials-AbCdEf"
+      password_version_id = "11111111-1111-1111-1111-111111111111"
+    }
+  }
+
+  expect_failures = [var.replica_of]
+}

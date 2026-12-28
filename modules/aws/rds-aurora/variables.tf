@@ -26,7 +26,7 @@ variable "engine" {
 }
 
 variable "engine_version" {
-  description = "Version of the engine. Write the major one, such as `17` for PostgreSQL or `8.4` for MySQL, and AWS creates the cluster in its default minor version, which is not always the newest. Or write the whole one, such as `17.12` or `8.4.mysql_aurora.8.4.12`, to be born in it. Either way, AWS upgrades the minor version by itself, unless `auto_minor_version_upgrade` is off, and the code stays behind without a difference in the plan. A new major version needs `allow_major_version_upgrade`, and a smaller one than the cluster runs is refused: Aurora does not go back."
+  description = "Version of the engine. Write the major one, such as `17` for PostgreSQL or `8.4` for MySQL, and AWS creates the cluster in its default minor version, which is not always the newest. Or write the whole one, such as `17.12` or `8.4.mysql_aurora.8.4.12`, to be born in it. Either way, AWS upgrades the minor version by itself, unless `auto_minor_version_upgrade` is off, and the code stays behind without a difference in the plan. A new major version needs `allow_major_version_upgrade`, and a smaller one than the cluster runs is refused: Aurora does not go back. To come from an `rds-instance`, write the whole version: the one of the instance, or a newer minor one of the same major."
   type        = string
   nullable    = false
 
@@ -162,7 +162,7 @@ variable "instances" {
 }
 
 variable "database_name" {
-  description = "First database, created with the cluster, starting with a letter, with up to 63 letters, digits and underscores. PostgreSQL always has `postgres`, and MySQL starts with no database without it. It cannot change, nor be taken out. On a cluster that was created without it, writing it later only names the database in the connection strings and in the secret: create it with SQL. Other databases, like other users, are created with SQL."
+  description = "First database, created with the cluster, starting with a letter, with up to 63 letters, digits and underscores. PostgreSQL always has `postgres`, and MySQL starts with no database without it. It cannot change, nor be taken out. On a cluster that was created without it, writing it later only names the database in the connection strings and in the secret: create it with SQL. With `restore` or `replica_of`, write the one of the source, or none if it has none: no database is created. Other databases, like other users, are created with SQL."
   type        = string
   default     = null
 
@@ -173,7 +173,7 @@ variable "database_name" {
 }
 
 variable "username" {
-  description = "Main user of the database, starting with a letter, with up to 16 letters, digits and underscores. AWS asks for only letters and digits in Aurora, so keep to them. It cannot change. Security Hub reports `admin` and `postgres`."
+  description = "Main user of the database, starting with a letter, with up to 16 letters, digits and underscores. AWS asks for only letters and digits in Aurora, so keep to them. It cannot change. With `restore` or `replica_of`, write the one of the source. Security Hub reports `admin` and `postgres`."
   type        = string
   default     = "dbadmin"
   nullable    = false
@@ -195,11 +195,107 @@ variable "port" {
   }
 }
 
+variable "restore" {
+  description = <<-EOT
+    Creates the cluster from another database, with exactly one of the three attributes. It only counts when the cluster is created: taking it out later keeps the cluster, and adding it to a cluster that exists is refused. The copy has the main user, the first database and the encryption of its source: write `username` and `database_name` as they are there. A wrong one is only refused once AWS creates the cluster, and the message says what it is: correct the call and apply again. AWS may not tell the first database of a copy, so check `database_name` yourself. The new cluster needs another `name` than a source that stays.
+
+    - `snapshot`: name or ARN of a snapshot of a cluster, or the ARN of a snapshot of an instance, which is only taken by its ARN, as when coming from the `rds-instance` module. The cluster keeps the key of the snapshot, unless `encryption.kms_key_arn` has another one. A snapshot that is not encrypted needs that key: without it, the cluster can be born without encryption, which the module refuses.
+    - `point_in_time`: a full copy of a cluster as it was at an instant of its backups, with exactly one of `source_name`, its identifier, or `source_resource_id`, for a cluster that no longer exists. `time` is the instant in UTC, such as `2026-12-27T10:00:00Z`, or the latest restorable one when left out. `encryption.kms_key_arn` changes the key of an encrypted source.
+    - `clone_of`: name or ARN of a cluster of the same region. The clone is ready in minutes, and only what changes in it and its instances are paid. A source takes up to 15 clones, and the 16th is a full copy. It needs a source with at least one instance, and wakes a paused one up. It keeps the key of the source, and its Backtrack does not go back to before it was born.
+
+    A source that is not encrypted cannot come in by `point_in_time` nor `clone_of`: AWS refuses a key for them, and the module refuses a copy without encryption. Take a snapshot of it and use `snapshot`, with `encryption.kms_key_arn`.
+
+    A second apply completes the copy, which does not take `auto_minor_version_upgrade` of the cluster, Database Insights nor the Data API. A point in time and a clone are born in the version of the source, so write its major version: a newer minor one in `engine_version` only counts in that second apply, and a newer major one is an upgrade after the copy exists, with `allow_major_version_upgrade`. They are also born enrolled in the paid Extended Support, which only costs after the end of the standard support: the plan warns of it, and `extended_support` says what AWS documents about leaving.
+
+    If something fails right after AWS creates the cluster, Terraform marks it to be replaced. Before applying again, run `terraform untaint 'module.<name>.aws_rds_cluster.this'`, and raise `password.version`, so that the cluster surely has the password of the secret.
+  EOT
+  type = object({
+    snapshot = optional(string)
+    point_in_time = optional(object({
+      source_name        = optional(string)
+      source_resource_id = optional(string)
+      time               = optional(string)
+    }))
+    clone_of = optional(string)
+  })
+  default = null
+
+  validation {
+    condition     = var.restore == null ? true : length([for source in [var.restore.snapshot, var.restore.point_in_time, var.restore.clone_of] : true if source != null]) == 1
+    error_message = "restore must have exactly one of snapshot, point_in_time and clone_of, such as restore = { snapshot = \"orders-final-20261227120000\" }."
+  }
+
+  validation {
+    condition     = var.restore == null ? true : var.restore.point_in_time == null ? true : (var.restore.point_in_time.source_name != null) != (var.restore.point_in_time.source_resource_id != null)
+    error_message = "restore.point_in_time must have exactly one of source_name, the identifier of the cluster, and source_resource_id, its resource ID, for one that no longer exists."
+  }
+}
+
+variable "replica_of" {
+  description = <<-EOT
+    Database of the `rds-instance` module that the cluster replicates, passed whole: `replica_of = module.database`. The cluster follows what is written there until this line is taken out, which promotes it, without recreating it. The introduction of the module has the whole way from one to the other.
+
+    While it is a replica, the cluster gets no user, password nor database of its own: all come from the source. Its secret, `<name>-credentials`, has the password of the source with the addresses of the cluster. Write `username` and `database_name` as they are in the source, and another one is refused at the plan, because after the promotion they cannot change. In PostgreSQL, the replica only takes reads. In MySQL, writing to it before the promotion can break the replication.
+
+    Taking the line out promotes the cluster, which gets a password of its own in the same apply. Do not add it to a cluster that exists: the plan does not refuse it, and the apply fails only after it destroys the versions of the secret. The next apply, without the line, then draws another password and sets it in the cluster, as a change of `password.version` does. While it is a replica, do not take out its only instance, not even to add one with another key: the provider promotes the cluster to delete its last instance, for good. If something fails right after AWS creates the cluster, do not let Terraform replace it, which would copy everything again: run `terraform untaint 'module.<name>.aws_rds_cluster.this'`.
+
+    The cluster is always encrypted. A source that is not, which `rds-instance` only leaves with `encryption.enabled = false`, needs `encryption.kms_key_arn`.
+
+    AWS makes one Aurora replica of an instance, and none of an instance that has a replica in another region. In PostgreSQL, the source is in the same account and region, and its `UNLOGGED` tables stay behind. In MySQL, MyISAM and compressed tables are converted, and only copied up to 8 TiB, so converting them in the source before shortens the copy, and 8.0.11, 8.0.13 and 8.0.15 do not go to Aurora 3.05 or newer.
+
+    Only these attributes are read from what is passed:
+
+    - `arn`: of the source.
+    - `engine`: of the source, `postgres` with `aurora-postgresql` and `mysql` with `aurora-mysql`.
+    - `username` and `database_name`: of the source, which the call writes too.
+    - `secret_arn` and `password_version_id`: the secret where the cluster reads the password of the source. A source with `password.managed_by_rds` is refused.
+  EOT
+  type = object({
+    arn                 = string
+    engine              = string
+    username            = string
+    database_name       = string
+    secret_arn          = string
+    password_version_id = string
+  })
+  default = null
+
+  validation {
+    condition     = var.replica_of == null || var.restore == null
+    error_message = "replica_of cannot be combined with restore: a cluster is born from one source. Keep one of the two."
+  }
+
+  validation {
+    condition     = var.replica_of == null || !var.password.managed_by_rds
+    error_message = "replica_of cannot be combined with password.managed_by_rds: until the promotion, the cluster has the password of its source. Take managed_by_rds out, and turn it on after the promotion."
+  }
+
+  validation {
+    condition     = var.replica_of == null ? true : var.replica_of.engine == (var.engine == "aurora-mysql" ? "mysql" : "postgres")
+    error_message = "replica_of must be a postgres database with engine = \"aurora-postgresql\", or a mysql one with engine = \"aurora-mysql\", and this one is ${coalesce(try(var.replica_of.engine, ""), "?")}. Write the engine of its pair: no other engine can be replicated into Aurora."
+  }
+
+  validation {
+    condition     = var.replica_of == null ? true : var.replica_of.secret_arn != null && var.replica_of.password_version_id != null
+    error_message = "replica_of must be a database whose password is not managed by RDS: the cluster reads it from the secret of the source until the promotion. Take password.managed_by_rds out of the source and apply it first."
+  }
+
+  validation {
+    condition     = var.replica_of == null ? true : var.replica_of.username == var.username
+    error_message = "username must be the one of replica_of, which the cluster takes and cannot change after the promotion: ${try("write username = \"${var.replica_of.username}\"", "write the one of the source")}."
+  }
+
+  validation {
+    condition     = var.replica_of == null ? true : var.replica_of.database_name == var.database_name
+    error_message = "database_name must be the one of replica_of, which the cluster takes and cannot change after the promotion: ${try("write database_name = \"${var.replica_of.database_name}\"", "take database_name out, as the source has none")}."
+  }
+}
+
 variable "encryption" {
   description = <<-EOT
     Encryption at rest of the disk and the backups, which is always on. It cannot change after the cluster is created.
 
-    - `kms_key_arn`: ARN of a KMS key of yours. By default, the key that AWS manages for RDS.
+    - `kms_key_arn`: ARN of a KMS key of yours. By default, the key that AWS manages for RDS, or with `restore` or `replica_of` the key of the source. In a restore of a snapshot or of a point in time, it can be another key. A source that is not encrypted only gives an encrypted cluster by a snapshot of it, restored with a key here: AWS refuses the key in a point in time and in a clone of such a source.
   EOT
   type = object({
     kms_key_arn = optional(string)
@@ -237,9 +333,9 @@ variable "password" {
   description = <<-EOT
     Password of the main user, which the module generates and keeps in the secret `<name>-credentials`, without it passing through the code, the state or the plan.
 
-    - `version`: raise it to change the password. The cluster and the secret get the new one in the same apply: open connections stay, and new ones with the previous password fail until the clients read the new one. If a change fails halfway, Terraform does not try it again: raise the number again.
+    - `version`: raise it to change the password. The cluster and the secret get the new one in the same apply: open connections stay, and new ones with the previous password fail until the clients read the new one. If a change fails halfway, also right after a promotion, Terraform does not try it again: raise the number again. A replica has the password of its source until it is promoted.
     - `kms_key_arn`: KMS key of the secret. By default, the one that AWS manages for Secrets Manager.
-    - `managed_by_rds`: hands the password to RDS, which keeps it in a secret of its own, `rds!cluster-…`, and changes it every 7 days. The module then creates no secret and refuses `connection_strings`. `false` by default.
+    - `managed_by_rds`: hands the password to RDS, which keeps it in a secret of its own, `rds!cluster-…`, and changes it every 7 days. The module then creates no secret and refuses `connection_strings` and `replica_of`. `false` by default.
   EOT
   type = object({
     version        = optional(number, 1)

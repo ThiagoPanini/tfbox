@@ -40,7 +40,7 @@ resource "aws_secretsmanager_secret" "this" {
 # AWS gives AWSCURRENT to the first version of a secret, and later AWSPREVIOUS. This one takes both, because
 # the provider fails to replace a version whose label has moved, and the one of the password is replaced.
 resource "aws_secretsmanager_secret_version" "initial" {
-  count = local.managed_password ? 0 : 1
+  count = local.replica || local.managed_password ? 0 : 1
 
   secret_id                = aws_secretsmanager_secret.this[0].id
   secret_string_wo         = "{}"
@@ -63,8 +63,9 @@ ephemeral "random_password" "this" {
 
 # Stored before the cluster exists: if its creation fails, the next apply finds the same password.
 # In plain text, so that a test of who calls the module, with a mocked provider, does not have to make up JSON.
+# A replica has the password of its source until the promotion, when it gets this one.
 resource "aws_secretsmanager_secret_version" "password" {
-  count = local.managed_password ? 0 : 1
+  count = local.replica || local.managed_password ? 0 : 1
 
   secret_id                = aws_secretsmanager_secret_version.initial[0].secret_id
   secret_string_wo         = local.generated
@@ -76,8 +77,10 @@ resource "aws_secretsmanager_secret_version" "password" {
 ephemeral "aws_secretsmanager_secret_version" "password" {
   count = local.managed_password ? 0 : 1
 
-  secret_id  = aws_secretsmanager_secret_version.password[0].secret_id
-  version_id = aws_secretsmanager_secret_version.password[0].version_id
+  # The one of a replica is in the secret of its source, in the region of that secret.
+  region     = local.replica ? split(":", var.replica_of.secret_arn)[3] : null
+  secret_id  = local.replica ? var.replica_of.secret_arn : aws_secretsmanager_secret_version.password[0].secret_id
+  version_id = local.replica ? var.replica_of.password_version_id : aws_secretsmanager_secret_version.password[0].version_id
 }
 
 resource "aws_secretsmanager_secret_version" "connection" {
@@ -88,7 +91,8 @@ resource "aws_secretsmanager_secret_version" "connection" {
   # Changes with anything that goes into the secret.
   secret_string_wo_version = parseint(substr(sha1(jsonencode([
     var.connection_strings, var.engine, aws_rds_cluster.this.endpoint, aws_rds_cluster.this.reader_endpoint, local.port,
-    aws_rds_cluster.this.master_username, var.database_name, aws_secretsmanager_secret_version.password[0].version_id,
+    aws_rds_cluster.this.master_username, var.database_name,
+    local.replica ? var.replica_of.password_version_id : aws_secretsmanager_secret_version.password[0].version_id,
   ])), 0, 7), 16)
   version_stages = ["AWSCURRENT"]
 }

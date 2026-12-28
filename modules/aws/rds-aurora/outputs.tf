@@ -39,7 +39,7 @@ output "reader_address" {
 }
 
 output "database_name" {
-  description = "First database, or null when none was asked for."
+  description = "First database, as `database_name`, or null without it."
   value       = var.database_name
 }
 
@@ -54,8 +54,8 @@ output "secret_arn" {
 }
 
 output "password_version_id" {
-  description = "Version of the secret that holds the password. Null with `password.managed_by_rds`."
-  value       = one(aws_secretsmanager_secret_version.password[*].version_id)
+  description = "Version of the secret that holds the password, which in a replica is the one of the source. Null with `password.managed_by_rds`."
+  value       = local.replica ? var.replica_of.password_version_id : one(aws_secretsmanager_secret_version.password[*].version_id)
 }
 
 output "ecs_secrets" {

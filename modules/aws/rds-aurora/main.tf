@@ -6,7 +6,9 @@
  * creates the subnet group, the cluster parameter group, the security group and its
  * rules, the log groups, the protection that keeps the instances from being deleted
  * and, when asked, the role of the operating system metrics, the event notifications
- * and the associations of the roles of the engine.
+ * and the associations of the roles of the engine. A restore or a clone of another
+ * database is a call of the module with `restore`, and a replica of an `rds-instance`
+ * database, until it is promoted, a call with `replica_of`.
  *
  * With an ECS service of this library, the database and the application are:
  *
@@ -77,8 +79,8 @@
  *   runs, by `secret_arn`. In Node 20 or later, checking the certificate of the
  *   database needs `NODE_EXTRA_CA_CERTS=/var/runtime/ca-cert.pem`.
  * - whoever runs `terraform plan` needs `secretsmanager:GetSecretValue` on it too,
- *   which `ReadOnlyAccess` does not have. Not with `password.managed_by_rds`, where the
- *   module reads no secret.
+ *   which `ReadOnlyAccess` does not have, and in a replica also on the secret of the
+ *   source. Not with `password.managed_by_rds`, where the module reads no secret.
  *
  * The application uses the main user. Another one, with less power, and other
  * databases are created with SQL, such as in a migration.
@@ -89,11 +91,12 @@
  * learn of the change.
  *
  * Nothing in the call recreates a cluster that exists. A change of `name`, `engine`,
- * `username`, `database_name` or `encryption` is refused at the plan, and so is taking
- * `database_name` or `capacity` out, a new zone for an instance, a smaller major version
- * and a `capacity.min` that goes from 1 or more to 0. The message says what to write. To
- * recreate the cluster on purpose, use `terraform apply -replace`. Do not `import` a
- * database into this module, which would change its password.
+ * `username`, `database_name` or `encryption` is refused at the plan, and so is adding
+ * `restore`, taking `database_name` or `capacity` out, a new zone for an instance, a
+ * smaller major version and a `capacity.min` that goes from 1 or more to 0. The message
+ * says what to write. Taking `restore` out changes nothing. To recreate the cluster on
+ * purpose, use `terraform apply -replace`. Do not `import` a database into this module,
+ * which would change its password.
  *
  * A change of capacity applies at once and interrupts nothing. A change of class, of
  * version or of the port restarts or stops the database. The port changes at once, and
@@ -105,10 +108,59 @@
  *
  * To upgrade the major version, take a snapshot, and write the new version and
  * `allow_major_version_upgrade` in the same change: the database stops during the
- * upgrade. Turn the permission off afterwards. Test it first in a copy of the cluster.
+ * upgrade. Turn the permission off afterwards. Test it first in a clone of the cluster,
+ * another call with `restore = { clone_of = "<name>" }`.
+ *
+ * To move a database of the `rds-instance` module here, write the call with another
+ * `name`, because the two live side by side for a while and the secret, the security
+ * group and the subnet group carry it. The address changes, so the application changes
+ * its URL. Write `engine_version` whole: the version of the instance, or a newer minor
+ * one of the same major. Aurora gets each minor version from 1 to 3 months after RDS, so
+ * turn `auto_minor_version_upgrade` of the instance off before, or wait if it already
+ * runs one that Aurora does not have. Write its `username` and `database_name`, the
+ * clients in `security_group`, and in `parameters` what its parameter group had. The
+ * parameter group, the option group, the address and the history of the backups of the
+ * instance do not come over, so keep it, or its final snapshot, while you may need them.
+ * If something fails right after AWS creates the cluster, Terraform marks it to be
+ * replaced, which would copy everything again: run
+ * `terraform untaint 'module.<name>.aws_rds_cluster.this'` before the next apply, and
+ * after a restore also raise `password.version`. There are two ways.
+ *
+ * By a snapshot, with the application stopped while the data is copied:
+ *
+ * 1. Stop the application and take a snapshot of the instance.
+ * 2. Call this module with `restore = { snapshot = "<ARN of the snapshot>" }`, and
+ *    apply.
+ * 3. Apply again, which brings what the copy does not take.
+ * 4. Point the application to the URL of the cluster, apply and start it.
+ *
+ * By a replica, with the application stopped for a few minutes. In PostgreSQL, the
+ * `UNLOGGED` tables of the instance stay behind, and `replica_of` has the other limits of
+ * AWS:
+ *
+ * 1. Call this module with `replica_of = module.database`, the subnets of the instance
+ *    and one instance only, and apply. The copy takes hours for each TB, and the
+ *    application stays on the instance.
+ * 2. Wait for the lag of the replica to reach zero in CloudWatch:
+ *    `RDSToAuroraPostgreSQLReplicaLag` in PostgreSQL, `AuroraBinlogReplicaLag` in
+ *    MySQL.
+ * 3. Stop the application and wait for the lag to reach zero again: what was not copied
+ *    yet is lost in the promotion.
+ * 4. Take the `replica_of` line out, point the application to the URL of the cluster
+ *    and apply. The cluster is promoted, without being recreated, and gets a password
+ *    of its own in the same apply. Start the application. If the promotion goes
+ *    through and the change of password fails, Terraform does not try it again: raise
+ *    `password.version` and apply.
+ * 5. Add a second instance to the cluster, if you want one. Last, remove the source,
+ *    the `rds-instance` database, in applies of its own: `deletion_protection = false`
+ *    in its call in one, and the call out in the next. Never in the apply that
+ *    promotes: Terraform deletes what left the code before it changes what depended on
+ *    it, so the source would go before the cluster is promoted. Its deletion
+ *    protection refuses that, unless it is already off.
  *
  * To delete the database, set `deletion_protection = false` in an apply, and only then
- * remove the module. The final snapshot stays behind. A cluster stopped in the console
+ * remove the module. The final snapshot stays behind. A replica goes the same way: the
+ * provider promotes it to delete its last instance. A cluster stopped in the console
  * starts again by itself after 7 days, and until then nothing in it changes, not even an
  * instance added or taken out.
  *
@@ -132,7 +184,7 @@ locals {
   # The identity of the stored password, and not var.password.version: if the secret is recreated, the cluster
   # gets the new password too. A change that fails halfway is not tried again (hashicorp/terraform-provider-aws#51854),
   # which the description of password answers: raise the number again.
-  password_version = local.managed_password ? null : parseint(substr(sha1(aws_secretsmanager_secret_version.password[0].version_id), 0, 7), 16)
+  password_version = local.replica || local.managed_password ? null : parseint(substr(sha1(aws_secretsmanager_secret_version.password[0].version_id), 0, 7), 16)
 
   lifecycle_support = var.extended_support ? "open-source-rds-extended-support" : "open-source-rds-extended-support-disabled"
 
@@ -158,10 +210,15 @@ resource "aws_rds_cluster" "this" {
   auto_minor_version_upgrade  = var.auto_minor_version_upgrade
   apply_immediately           = local.apply_immediately
 
-  # "" and not null without one: a mocked provider would make up a name, which the postcondition would refuse.
-  database_name                 = var.database_name != null ? var.database_name : ""
-  master_username               = var.username
-  master_password_wo            = local.password
+  replication_source_identifier = local.replica ? var.replica_of.arn : null
+  snapshot_identifier           = var.restore == null ? null : var.restore.snapshot
+
+  # Only a cluster that is born empty creates a first database: a copy has the ones of its source, and AWS tells
+  # their name, which the postcondition compares. "" and not null without one: a mocked provider would make up a
+  # name, which the postcondition would refuse.
+  database_name                 = var.restore == null && !local.replica && var.database_name != null ? var.database_name : ""
+  master_username               = local.replica ? null : var.username
+  master_password_wo            = local.replica ? null : local.password
   master_password_wo_version    = local.password_version
   manage_master_user_password   = local.managed_password ? true : null
   master_user_secret_kms_key_id = local.managed_password ? var.password.kms_key_arn : null
@@ -199,6 +256,30 @@ resource "aws_rds_cluster" "this" {
   performance_insights_enabled          = local.insights
   performance_insights_retention_period = local.insights ? coalesce(var.database_insights.retention_in_days, var.database_insights.mode == "advanced" ? 465 : 7) : null
   performance_insights_kms_key_id       = local.insights ? var.database_insights.kms_key_arn : null
+
+  # A clone and a point in time are the same call of AWS: one copies only what changes, the other the whole data.
+  dynamic "restore_to_point_in_time" {
+    for_each = var.restore == null ? [] : var.restore.clone_of[*]
+
+    content {
+      source_cluster_identifier  = restore_to_point_in_time.value
+      restore_type               = "copy-on-write"
+      use_latest_restorable_time = true
+    }
+  }
+
+  dynamic "restore_to_point_in_time" {
+    for_each = var.restore == null ? [] : var.restore.point_in_time[*]
+
+    content {
+      source_cluster_identifier  = restore_to_point_in_time.value.source_name
+      source_cluster_resource_id = restore_to_point_in_time.value.source_resource_id
+      # Always written: the provider sends an empty type otherwise.
+      restore_type               = "full-copy"
+      restore_to_time            = restore_to_point_in_time.value.time
+      use_latest_restorable_time = restore_to_point_in_time.value.time == null ? true : null
+    }
+  }
 
   dynamic "serverlessv2_scaling_configuration" {
     for_each = var.capacity[*]
@@ -242,12 +323,20 @@ resource "aws_rds_cluster" "this" {
     }
 
     postcondition {
+      condition = var.restore == null ? true : (
+        var.restore.snapshot != null ? self.snapshot_identifier == var.restore.snapshot : length(self.restore_to_point_in_time) == 1
+      )
+      error_message = "restore only counts when the cluster is created, and this one already exists. Create another one, with another name, and take restore out of here."
+    }
+
+    postcondition {
       condition     = self.engine == var.engine
       error_message = "engine cannot change, and this cluster has \"${self.engine}\". Write that, or create another cluster."
     }
 
+    # A replica has the username of its source, which the validation of replica_of compares.
     postcondition {
-      condition     = lower(self.master_username) == lower(var.username)
+      condition     = local.replica ? true : lower(self.master_username) == lower(var.username)
       error_message = "username cannot change, and this cluster has \"${self.master_username}\". Write that, or create another cluster."
     }
 
@@ -259,15 +348,18 @@ resource "aws_rds_cluster" "this" {
     # Without the name, the PostgreSQL URLs would move to "postgres". A name that AWS reports by itself, for a
     # cluster created without one, is not missing from the call.
     postcondition {
-      condition = var.database_name != null || self.database_name == null ? true : contains(
+      condition = var.database_name != null || local.replica || self.database_name == null ? true : contains(
         ["", local.postgresql ? "postgres" : ""], lower(self.database_name)
       )
       error_message = "database_name cannot be taken out: this cluster was created with \"${coalesce(self.database_name, "?")}\". Write database_name = \"${coalesce(self.database_name, "?")}\"."
     }
 
+    # Nothing tells before AWS creates the cluster that its source is not encrypted, so the message of an open one
+    # says how to drop it, which has no instance yet. Only a snapshot takes a key then: AWS refuses it in a clone
+    # or a point in time of such a source.
     postcondition {
       condition     = self.storage_encrypted && (var.encryption.kms_key_arn == null ? true : self.kms_key_id == var.encryption.kms_key_arn)
-      error_message = self.storage_encrypted ? "encryption cannot change, and this cluster is encrypted with the key ${coalesce(self.kms_key_id, "that AWS manages")}. Write that key in encryption.kms_key_arn or take it out, or copy a snapshot with the new key and restore the copy into another cluster." : "encryption cannot change, and this cluster is not encrypted. Copy a snapshot with encryption and restore the copy into another cluster."
+      error_message = self.storage_encrypted ? "encryption cannot change, and this cluster is encrypted with the key ${coalesce(self.kms_key_id, "that AWS manages")}. Write that key in encryption.kms_key_arn or take it out, or copy a snapshot with the new key and restore the copy into another cluster." : "encryption cannot change, and this cluster is not encrypted, as its source. To have it encrypted, restore a snapshot of the source with a key: write restore.snapshot and encryption.kms_key_arn, in the place of clone_of, point_in_time or replica_of, because AWS refuses a key in a clone or a point in time of a source that is not encrypted. First delete this cluster, which has no instance yet: aws rds modify-db-cluster --db-cluster-identifier ${var.name} --no-deletion-protection, then aws rds delete-db-cluster --db-cluster-identifier ${var.name} --skip-final-snapshot."
     }
 
     # AWS never takes the serverless range back, and the provider would propose it in every plan
@@ -321,7 +413,8 @@ resource "aws_rds_cluster_instance" "this" {
   monitoring_interval = var.enhanced_monitoring == null ? 0 : var.enhanced_monitoring.interval
   monitoring_role_arn = one(aws_iam_role.monitoring[*].arn)
 
-  # Without it, AWS refuses to delete the last instance of a cluster that still is a replica.
+  # Without it, AWS refuses to delete the last instance of a cluster that still is a replica: with it, the
+  # provider promotes the cluster first.
   force_destroy = true
 
   tags = var.tags

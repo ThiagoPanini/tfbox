@@ -6,8 +6,10 @@ locals {
 
   instance_classes = { for key, instance in var.instances : key => coalesce(instance.instance_class, var.instance_class) }
 
-  # Who keeps the password: RDS or the module.
-  managed_password = var.password.managed_by_rds
+  replica = var.replica_of != null
+
+  # Who keeps the password: RDS, the module, or the module of the source of a replica.
+  managed_password = !local.replica && var.password.managed_by_rds
   password         = local.managed_password ? null : ephemeral.aws_secretsmanager_secret_version.password[0].secret_string
 
   port      = coalesce(var.port, local.postgresql ? 5432 : 3306)

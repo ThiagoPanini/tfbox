@@ -20,6 +20,9 @@ READER = "orders.cluster-ro-abcdefgh.ca-central-1.rds.amazonaws.com"
 SECRET = f"arn:aws:secretsmanager:ca-central-1:{ACCOUNT}:secret:CASE-credentials-AbCdEf"
 ROLE = f"arn:aws:iam::{ACCOUNT}:role/CASE-monitoring"
 TEMPLATE = "{username}:{password}@{host}:{port}/{database}"
+# The secret of the rds-instance of a replica, and the ID of the version that the replica reads in it.
+SOURCE_SECRET = f"arn:aws:secretsmanager:ca-central-1:{ACCOUNT}:secret:primary-credentials-AbCdEf"
+SOURCE_VERSION = "source-password-version"
 
 
 def instance_of(key):
@@ -37,8 +40,9 @@ def compact(value):
 
 
 def answer(operation, request, resources):
-    """Who reads the stored password during the plan is the ephemeral resource."""
-    if operation == "GetSecretValue":
+    """Who reads the stored password during the plan is the ephemeral resource. In a replica it reads the version of
+    the source, in the secret of the source, and no other one has it."""
+    if operation == "GetSecretValue" and (request["VersionId"] == SOURCE_VERSION) == (request["SecretId"] == SOURCE_SECRET):
         return {"ARN": request["SecretId"], "Name": "x", "VersionId": request["VersionId"], "SecretString": "stored-password", "VersionStages": ["password-1"]}
     return None
 
@@ -162,7 +166,23 @@ MONITORING = {
     "aws_iam_role_policy_attachment.monitoring[0]": {"id": "CASE-monitoring/arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole", "role": "CASE-monitoring", "policy_arn": "arn:aws:iam::aws:policy/service-role/AmazonRDSEnhancedMonitoringRole"},
 }
 TWO = '{ "1" = {}, "2" = {} }'
-PITR = [{"source_cluster_identifier": "old", "source_cluster_resource_id": "", "restore_type": "copy-on-write", "restore_to_time": "", "use_latest_restorable_time": True}]
+CLONE = [{"source_cluster_identifier": "old", "source_cluster_resource_id": "", "restore_type": "copy-on-write", "restore_to_time": "", "use_latest_restorable_time": True}]
+FULL_COPY = [CLONE[0] | {"restore_type": "full-copy"}]
+RESTORE_REFUSED = "restore only counts when the cluster is created"
+OPEN_REFUSED = "restore a snapshot of the source with a key"
+SOURCE = f"arn:aws:rds:ca-central-1:{ACCOUNT}:db:primary"
+REPLICA_OF = f'{{ arn = "{SOURCE}", engine = "postgres", username = "dbadmin", database_name = "orders", secret_arn = "{SOURCE_SECRET}", password_version_id = "{SOURCE_VERSION}" }}'
+
+
+def replica(secret={}, **more):
+    """A cluster that still is a replica: AWS tells its source, and its secret has only the version that the
+    applications read, with the password of the source."""
+    found = state(replication_source_identifier=SOURCE, master_password_wo_version=None, secret={"version": SOURCE_VERSION} | secret, **more)
+    return {address: attributes for address, attributes in found.items() if not address.endswith((".initial[0]", ".password[0]"))}
+
+
+# What a promotion does: the cluster gets a password of its own, and the secret gets it in the same apply.
+PROMOTION = {CLUSTER: "update", f"{VERSION}.initial[0]": "create", f"{VERSION}.password[0]": "create", f"{VERSION}.connection[0]": "replace"}
 NEW_SECRET = {SECRET_RESOURCE: "create", f"{VERSION}.initial[0]": "create", f"{VERSION}.password[0]": "create", f"{VERSION}.connection[0]": "create"}
 NEW_URL = {f"{VERSION}.connection[0]": "replace"}
 UPDATE = {CLUSTER: "update"}
@@ -246,9 +266,55 @@ CASES = {
     # The provider does not send it in a change (the module warns of the difference).
     "extended-support-of-a-clone": case(call(), state(engine_lifecycle_support="open-source-rds-extended-support")),
     "extended-support-later": case(call(extended_support="true"), state()),
-    "restore-that-the-state-has": case(call(), state(restore_to_point_in_time=PITR)),
-    "snapshot-that-the-state-has": case(call(), state(snapshot_identifier="old-snapshot")),
     "global-made-outside": case(call(), state(global_cluster_identifier="g")),
+
+    # Restores and clones. Taking restore out leaves the cluster alone, and it cannot be added to one that exists.
+    "snapshot-taken-out": case(call(), state(snapshot_identifier="old-snapshot")),
+    "snapshot-kept": case(call(restore='{ snapshot = "old-snapshot" }'), state(snapshot_identifier="old-snapshot")),
+    "point-in-time-taken-out": case(call(), state(restore_to_point_in_time=FULL_COPY)),
+    "point-in-time-kept": case(call(restore='{ point_in_time = { source_name = "old" } }'), state(restore_to_point_in_time=FULL_COPY)),
+    "clone-taken-out": case(call(), state(restore_to_point_in_time=CLONE)),
+    "clone-kept": case(call(restore='{ clone_of = "old" }'), state(restore_to_point_in_time=CLONE)),
+    "snapshot-on-existing": case(call(restore='{ snapshot = "some-snapshot" }'), state(), refused=RESTORE_REFUSED),
+    "point-in-time-on-existing": case(call(restore='{ point_in_time = { source_name = "old" } }'), state(), refused=RESTORE_REFUSED),
+    "clone-on-existing": case(call(restore='{ clone_of = "old" }'), state(), refused=RESTORE_REFUSED),
+    # A source that is not encrypted gives an open cluster without a key, which only shows after AWS creates it.
+    "restored-open": case(call(restore='{ snapshot = "open" }'), state(snapshot_identifier="open", storage_encrypted=False, kms_key_id=""), refused=OPEN_REFUSED),
+    "cloned-open": case(call(restore='{ clone_of = "old" }'), state(restore_to_point_in_time=CLONE, storage_encrypted=False, kms_key_id=""), refused=OPEN_REFUSED),
+    "restored-with-its-own-key": case(
+        call(restore='{ snapshot = "open" }', encryption=f'{{ kms_key_arn = "arn:aws:kms:ca-central-1:{ACCOUNT}:key/9" }}'),
+        state(snapshot_identifier="open", kms_key_id=f"arn:aws:kms:ca-central-1:{ACCOUNT}:key/9"),
+    ),
+
+    # Replicas and their promotion, which recreates nothing.
+    "replica-kept": case(call(replica_of=REPLICA_OF), replica()),
+    "replica-with-two-instances-kept": case(call(replica_of=REPLICA_OF, instances=TWO), replica(instances=("1", "2"))),
+    "promoted": case(call(), replica(), PROMOTION),
+    "promoted-with-the-whole-version": case(call(engine_version='"17.5"'), replica(engine_version="17.5"), PROMOTION),
+    "mysql-promoted-with-the-whole-version": case(
+        mysql(engine_version='"8.4.mysql_aurora.8.4.5"'),
+        replica(
+            secret=MYSQL_SECRET, engine="aurora-mysql", engine_version="8.4.mysql_aurora.8.4.5", engine_version_actual="8.4.mysql_aurora.8.4.5",
+            port=3306, family="aurora-mysql8.4", instance={"engine": "aurora-mysql", "port": 3306},
+        ),
+        PROMOTION,
+    ),
+    # AWS may not tell the name of the first database of a replica.
+    "replica-without-a-database-name-kept": case(call(replica_of=REPLICA_OF), replica(database_name="")),
+    "promoted-without-a-database-name": case(call(), replica(database_name=""), PROMOTION),
+    "promoted-without-its-database-name": case(call(database_name=None), replica(), refused="database_name cannot be taken out"),
+    "restored-without-its-database-name": case(
+        call(database_name=None, restore='{ point_in_time = { source_name = "old" } }'), state(restore_to_point_in_time=FULL_COPY), refused="database_name cannot be taken out"
+    ),
+    "promoted-without-its-username": case(call(), replica(master_username="ordersadmin", secret={"username": "ordersadmin"}), refused="username cannot change"),
+    # A copy keeps the username of its source, and the call has to write it, also later.
+    "clone-with-another-username": case(call(restore='{ clone_of = "old" }', username='"other"'), state(restore_to_point_in_time=CLONE), refused="username cannot change"),
+    # The provider only refuses this one at the apply, after the versions of the password are destroyed, which the
+    # description of replica_of says.
+    "replica-on-existing": case(
+        call(replica_of=REPLICA_OF), state(),
+        {CLUSTER: "update", f"{VERSION}.initial[0]": "delete", f"{VERSION}.password[0]": "delete", f"{VERSION}.connection[0]": "replace"},
+    ),
 
     # Password and connection strings.
     "new-password": case(call(password="{ version = 2 }"), state(), UPDATE | {f"{VERSION}.password[0]": "replace", f"{VERSION}.connection[0]": "replace"}),
