@@ -13,6 +13,9 @@ and may define answer(operation, request, resources), which plays the service th
 provider asks while it plans. It gets what the state of all cases has of each resource.
 It returns the answer as a dictionary, or, for EC2, as the text of its XML.
 
+A case may also say in which order an apply must do what its plan has: a change that a plan
+allows may still fail on AWS, which deletes nothing that is in use.
+
 It may also define DELETED_FIRST, the address of the resource that Terraform must delete
 before any other of the module. It is how a module refuses its own deletion: AWS does not
 delete that resource while the protection is on, and nothing else is touched.
@@ -52,20 +55,27 @@ provider "aws" {
   skip_requesting_account_id  = true
 }
 """
+# A resource of a module, among the nodes of a graph, and not a variable, a local nor a data source.
+RESOURCE = re.compile(r"module\.[^.]+\.[a-z0-9]+_\w+\.[\w-]+")
 ADDRESS = re.compile(r"(?P<type>\w+)\.(?P<name>\w+)(?:\[(?P<key>.+)\])?")
 
 
-def case(arguments, state=None, changes=None, refused=None):
+def case(arguments, state=None, changes=None, refused=None, order=None):
     """A call of the module, in HCL without the source, and what its plan must do.
 
     state: {address inside the module: attributes}, with schema_version among them if the
-    provider does not use 0 for that resource, and sensitive_attributes, the names of the ones
-    that its schema marks as sensitive: without them, the plan updates what did not change.
+    provider does not use 0 for that resource, sensitive_attributes, the names of the ones
+    that its schema marks as sensitive: without them, the plan updates what did not change,
+    and create_before_destroy, True where an apply of the module records it.
     changes: {address: "create", "update", "replace" or "delete"}; none means no change.
     "replace" takes either order, and "create_then_delete" or "delete_then_create" only that one.
     refused: a text of the error that must stop the plan.
+    order: [(first, then)], steps of the apply that must come one before the other. Each one is
+    the address of a resource inside the module, with " (destroy)" for the deletion of the old
+    object, and the plan of the case must have it among its changes. The state of a case with an
+    order records the dependencies between its resources.
     """
-    return {"arguments": arguments, "state": state or {}, "changes": changes or {}, "refused": refused}
+    return {"arguments": arguments, "state": state or {}, "changes": changes or {}, "refused": refused, "order": order or []}
 
 
 def resources_of(name, state):
@@ -87,15 +97,16 @@ def resources_of(name, state):
                 "instances": [],
             },
         )
+        apart = ("schema_version", "sensitive_attributes", "create_before_destroy")
         instance = {
             "schema_version": attributes.get("schema_version", 0),
-            "attributes": {
-                key: value for key, value in attributes.items() if key not in ("schema_version", "sensitive_attributes")
-            },
+            "attributes": {key: value for key, value in attributes.items() if key not in apart},
             "sensitive_attributes": [
                 [{"type": "get_attr", "value": key}] for key in attributes.get("sensitive_attributes", [])
             ],
         }
+        if attributes.get("create_before_destroy"):
+            instance["create_before_destroy"] = True
         if parts["key"]:
             instance["index_key"] = json.loads(parts["key"])
         resource["instances"].append(instance)
@@ -133,9 +144,54 @@ def service(answer, resources):
     return f"http://127.0.0.1:{server.server_port}"
 
 
+def reachable(edges, start):
+    """What the node depends on, directly or through others. edges: {node: {nodes it waits for}}."""
+    found, pending = set(), [start]
+    while pending:
+        others = edges.get(pending.pop(), set()) - found
+        found |= others
+        pending += others
+    return found
+
+
+def edges_of(graph):
+    """{node: {nodes it waits for}}, from the output of terraform graph, in either of its formats."""
+    edges = {}
+    for source, target in re.findall(r'"((?:[^"\\]|\\.)*)" -> "((?:[^"\\]|\\.)*)"', graph):
+        source, target = (re.sub(r"^\[root\] | \(expand\)$", "", node.replace('\\"', '"')) for node in (source, target))
+        edges.setdefault(source, set()).add(target)
+    return edges
+
+
+def out_of_order(graph, name, order, changes):
+    """The pairs of a case that its apply does not have in that order. changes: what its plan does."""
+    edges = edges_of(graph)
+    nodes = set(edges).union(*edges.values()) if edges else set()
+    # The graph also has what the apply leaves alone, so only the plan says which steps there are.
+    steps = {address for address, action in changes.items() if action in ("create", "update") or "_then_" in action}
+    steps |= {f"{address} (destroy)" for address, action in changes.items() if action == "delete" or "_then_" in action}
+    wrong = []
+    for pair in order:
+        found = []
+        for step in pair:
+            address, destroyed, _ = step.partition(" (destroy)")
+            node = f"module.{name}.{address}"
+            if destroyed:
+                # One whose successor is created before it goes is a "destroy deposed <key>" node.
+                node = next((other for other in sorted(nodes) if other.startswith(f"{node} (destroy")), None)
+            found.append(node if step in steps and node in nodes else None)
+            if not found[-1]:
+                wrong.append(f"the apply has no {step}")
+        if all(found) and found[0] not in reachable(edges, found[1]):
+            other = "has them the other way round" if found[1] in reachable(edges, found[0]) else "does not order them"
+            wrong.append(f"{pair[0]} must come before {pair[1]}, and the apply {other}")
+    return wrong
+
+
 def plan(module, cases, answer):
-    """What the plan of these calls does in each one, as {name: {address: action}}, {name: [errors]}
-    and {name: {address: attributes}}, the last one empty when the plan failed."""
+    """What the plan of these calls does in each one, as {name: {address: action}}, {name: [errors]},
+    {name: {address: attributes}}, the last one empty when the plan failed, and {name: [steps of the
+    apply out of order]}."""
     calls, resources = [ROOT], []
     for name, given in cases.items():
         arguments = given["arguments"].replace("CASE", name)
@@ -151,7 +207,6 @@ def plan(module, cases, answer):
     }
     with tempfile.TemporaryDirectory() as directory:
         Path(directory, "main.tf").write_text("\n".join(calls))
-        Path(directory, "terraform.tfstate").write_text(json.dumps(state))
 
         def terraform(*arguments):
             command = ["terraform", f"-chdir={directory}", *arguments]
@@ -160,9 +215,22 @@ def plan(module, cases, answer):
         started = terraform("init", "-no-color", "-input=false")
         if started.returncode:
             sys.exit(started.stdout)
+
+        # What an apply records, and by which Terraform orders what it deletes. The module has the
+        # same resources in every call, whatever their count, so its graph has the ones of the state.
+        if ordered := [name for name, given in cases.items() if given["order"]]:
+            edges = edges_of(terraform("graph").stdout)
+            for resource in resources:
+                name = resource["module"].removeprefix("module.")
+                if name in ordered:
+                    node = f"{resource['module']}.{resource['type']}.{resource['name']}"
+                    for instance in resource["instances"]:
+                        instance["dependencies"] = sorted(filter(RESOURCE.fullmatch, reachable(edges, node)))
+        Path(directory, "terraform.tfstate").write_text(json.dumps(state))
         # Without -refresh=false, the service would have to answer for every attribute.
         planned = terraform("plan", "-refresh=false", "-input=false", "-json", "-out=saved")
-        output, replaced, values = planned.stdout, {}, {name: {} for name in cases}
+        output, replaced, applied = planned.stdout, {}, None
+        values = {name: {} for name in cases}
         # The messages of a plan call both orders of a replacement "replace": only the saved plan,
         # which a plan with an error does not have, tells them apart.
         if not planned.returncode:
@@ -180,6 +248,10 @@ def plan(module, cases, answer):
                 # One that the plan deletes will have nothing.
                 if resource["change"]["after"] is not None:
                     values[name][address] = resource["change"]["after"]
+            if ordered:
+                applied = terraform("graph", "-type=apply", "-plan=saved")
+                if applied.returncode:
+                    sys.exit(applied.stdout)
 
     changes, errors = {name: {} for name in cases}, {name: [] for name in cases}
     for line in output.splitlines():
@@ -196,7 +268,11 @@ def plan(module, cases, answer):
                 sys.exit(f"{message['diagnostic']['summary']}\n{message['diagnostic'].get('detail', '')}")
             for name in owners:
                 errors[name].append(f"{message['diagnostic']['summary']}: {message['diagnostic'].get('detail', '')}")
-    return changes, errors, values
+    disordered = {name: [] for name in cases}
+    if applied:
+        for name in ordered:
+            disordered[name] = out_of_order(applied.stdout, name, cases[name]["order"], changes[name])
+    return changes, errors, values, disordered
 
 
 def deleted_before(first, module, arguments):
@@ -246,7 +322,7 @@ failures = []
 refused = {name: given for name, given in cases.items() if given["refused"]}
 accepted = {name: given for name, given in cases.items() if not given["refused"]}
 if accepted:
-    changes, errors, values = plan(module, accepted, answer)
+    changes, errors, values, disordered = plan(module, accepted, answer)
     broken = [f"{name}: the plan failed: {error}" for name, found in errors.items() for error in found]
     failures += broken or [
         f"{name}: expected {told(given['changes'])}, and the plan has {told(changes[name])}"
@@ -255,8 +331,9 @@ if accepted:
     ]
     if not broken:
         failures += [f"{name}: {problem}" for name in accepted for problem in problems(values[name])]
+    failures += [f"{name}: {problem}" for name, found in disordered.items() for problem in found]
 if refused:
-    _, errors, _ = plan(module, refused, answer)
+    _, errors, _, _ = plan(module, refused, answer)
     failures += [
         f"{name}: must be refused with {given['refused']!r}, and got: {'; '.join(errors[name]) or 'no error'}"
         for name, given in refused.items()
