@@ -387,21 +387,32 @@ def stack_events(name):
 
 
 def delete_stack(name):
-    """CloudFormation may go on failing to delete the key of a stack, which then goes by itself, before the stack."""
+    """CloudFormation may go on failing to delete the key of a stack. A key that is still listed goes by itself, before
+    the stack. One that is gone has no tag for IAM to find, so nothing can be asked of it, and the stack is deleted
+    without it."""
     try:
         events = stack_events(name)
     except AwsError:
         events = []  # A stack that is gone and still listed has none to give.
-    failed = [event for event in events if event["ResourceStatus"] == "DELETE_FAILED"]
-    keys = {event["PhysicalResourceId"] for event in failed if event.get("ResourceType") == "AWS::ApiGateway::ApiKey"}
-    refused = None
-    for key in keys:
+    failed = {
+        event["LogicalResourceId"]: event["PhysicalResourceId"]
+        for event in events
+        if event["ResourceStatus"] == "DELETE_FAILED" and event.get("ResourceType") == "AWS::ApiGateway::ApiKey"
+    }
+    listed = {key["id"] for key in of_rest_api("get-api-keys")} if failed else set()
+    gone, refused = [], None
+    for resource, key in failed.items():
+        if key not in listed:
+            gone.append(resource)
+            continue
         try:
             aws("apigateway", "delete-api-key", api_key=key)
         except AwsError as error:
-            # Also of a key that is gone, whose tag IAM no longer finds: the stack is deleted all the same.
             refused = error
-    aws("cloudformation", "delete-stack", stack_name=name)
+    # CloudFormation only takes what to retain of a stack whose last deletion failed.
+    status = next((event["ResourceStatus"] for event in events if event["LogicalResourceId"] == name), None)
+    retain = {"retain_resources": gone} if gone and status == "DELETE_FAILED" else {}
+    aws("cloudformation", "delete-stack", stack_name=name, **retain)
     if refused:
         raise refused
 

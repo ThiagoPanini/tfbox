@@ -107,6 +107,12 @@ echo "{$client, \"stuck_on_key\": \"Error occurred\", \"status\": \"DELETE_FAILE
 expect fails "cannot delete stack tfbox-test-7-a-client-acme: $broken DeleteApiKey operation" "${sweep_once[@]}"
 expect_absent 123456789012
 
+# Seen in the test account: the stack stays DELETE_FAILED at a key that the listing no longer has.
+new_case "key that is gone and CloudFormation goes on failing at"
+echo "{$client, \"stuck\": \"Error occurred\", \"status\": \"DELETE_FAILED\"}}}" >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{"deleted_stacks": ["tfbox-test-7-a-client-acme"]}'
+
 # What it tells of the failure is all there is to read.
 new_case "stack that CloudFormation fails to delete for good"
 echo "{$client, \"stuck\": \"arn:aws:sts::123456789012:assumed-role/ci may not delete the key\"}}, $acme}" >"$FAKE_AWS"

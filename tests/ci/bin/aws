@@ -52,7 +52,8 @@ NS and the SOA that every zone has, a query logging config with its zone, and:
   DELETE_FAILED the first time, and the others are listed once as being deleted, and then in
   deleted_stacks, which CloudFormation goes on listing, their keys gone with them. A stack with
   stuck, the reason, ends up DELETE_FAILED every time, and one with stuck_on_key for as long as
-  its key is there. Both tell the reason in their events;
+  its key is there. Both tell the reason in their events, and are deleted when a DELETE_FAILED
+  one is asked to retain the resource that it fails at;
 - user_pools: the ones of Cognito, each by its id, with its name and tags;
 - namespaces and discovery_services: the ones of Cloud Map, each by its id, with its
   name and tags, a namespace with the zone that Cloud Map created for it and a service
@@ -1800,7 +1801,13 @@ def delete_stack():
     stack = account.get("stacks", {}).get(target)
     if stack is None:
         return
-    if "stuck" in stack or ("stuck_on_key" in stack and stack["key"] in account.get("api_keys", {})):
+    if "retain-resources" in options:
+        if stack.get("status") != "DELETE_FAILED":
+            fail("ValidationError", "You can only retain resources of a stack that is in DELETE_FAILED")
+        # The key stays where it is, if it is anywhere.
+        stack.pop("key")
+        stack["status"] = "DELETE_IN_PROGRESS"
+    elif "stuck" in stack or ("stuck_on_key" in stack and stack["key"] in account.get("api_keys", {})):
         stack["status"] = "DELETE_FAILED"
     elif target in names("busy"):
         account["busy"].remove(target)
