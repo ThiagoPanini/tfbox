@@ -876,6 +876,12 @@ Resources:
             Resource:
               - !Sub arn:${AWS::Partition}:apigateway:ca-central-1:${AWS::AccountId}:/domainnames/tfbox-test-*
               - !Sub arn:${AWS::Partition}:apigateway:ca-central-1:${AWS::AccountId}:/domainnameaccessassociations/domainname/tfbox-test-*
+          # The provider reads the tags of an association on its ARN without the account.
+          - Sid: ReadTestAccessAssociations
+            Effect: Allow
+            Action: apigateway:GET
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnameaccessassociations/domainname/tfbox-test-*
           # It shows the value of every key of a client in the region.
           - Sid: ReadRestApiCollections
             Effect: Allow

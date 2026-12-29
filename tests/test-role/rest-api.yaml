@@ -67,6 +67,11 @@ Resources:
             Condition:
               StringLike:
                 aws:ResourceTag/Name: tfbox-test-*
+          - Sid: ReadTestAccessAssociations
+            Effect: Allow
+            Action: apigateway:GET
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnameaccessassociations/domainname/tfbox-test-*
           - Sid: ReadRestApiCollections
             Effect: Allow
             Action: apigateway:GET
