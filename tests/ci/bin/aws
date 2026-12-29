@@ -1804,6 +1804,9 @@ def delete_stack():
     if "retain-resources" in options:
         if stack.get("status") != "DELETE_FAILED":
             fail("ValidationError", "You can only retain resources of a stack that is in DELETE_FAILED")
+        # CloudFormation takes logical IDs, and the one of the key is Key.
+        if options["retain-resources"] != ["Key"]:
+            fail("ValidationError", f"Resources to retain that the stack [{target}] does not have")
         # The key stays where it is, if it is anywhere.
         stack.pop("key")
         stack["status"] = "DELETE_IN_PROGRESS"
