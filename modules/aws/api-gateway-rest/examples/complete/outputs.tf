@@ -77,8 +77,3 @@ output "client_key_ids" {
   description = "ID of the key of each client of `usage_plans`, by name. The value of a key is read with `aws apigateway get-api-key --include-value`."
   value       = module.api.client_key_ids
 }
-
-output "proof" {
-  description = "Answers of the one-time proof: the checks that `failed`, which must be none, and the ones that `passed`."
-  value       = jsondecode(nonsensitive(aws_lambda_invocation.proof.result))
-}
