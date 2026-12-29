@@ -861,7 +861,6 @@ Resources:
               - apigateway:PATCH
               - apigateway:POST
               - apigateway:PUT
-              - apigateway:SetWebACL
               - apigateway:UpdateRestApiPolicy
             Resource:
               - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/restapis/*
@@ -877,6 +876,12 @@ Resources:
             Resource:
               - !Sub arn:${AWS::Partition}:apigateway:ca-central-1:${AWS::AccountId}:/domainnames/tfbox-test-*
               - !Sub arn:${AWS::Partition}:apigateway:ca-central-1:${AWS::AccountId}:/domainnameaccessassociations/domainname/tfbox-test-*
+          # The provider reads the tags of an association on its ARN without the account.
+          - Sid: ReadTestAccessAssociations
+            Effect: Allow
+            Action: apigateway:GET
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnameaccessassociations/domainname/tfbox-test-*
           # It shows the value of every key of a client in the region.
           - Sid: ReadRestApiCollections
             Effect: Allow
@@ -902,10 +907,12 @@ Resources:
               - cloudformation:GetResourceRequestStatus
               - cloudformation:ListStacks
             Resource: "*"
-          # Also checked against the stage, by apigateway:SetWebACL.
+          # AWS takes no condition on the tag of a stage here: any stage of a REST API of the
+          # region, and only with a web ACL of the tests.
           - Sid: AssociateWebAcls
             Effect: Allow
             Action:
+              - apigateway:SetWebACL
               - wafv2:AssociateWebACL
               - wafv2:DisassociateWebACL
               - wafv2:GetWebACLForResource

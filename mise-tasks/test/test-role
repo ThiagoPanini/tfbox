@@ -564,6 +564,8 @@ expect_refused "policy written on any domain name" SetPoliciesOnCreation 's|::/d
   "apigateway:UpdateDomainNamePolicy on $api/domainnames/*"
 expect_refused "change of a REST API of someone else" ChangeTestRestApis "$no_condition" \
   "apigateway:DELETE on $api/restapis/*"
+expect_refused "read of any access association" ReadTestAccessAssociations 's|/domainname/tfbox-test-\*$|/domainname/*|' \
+  "apigateway:GET on $api/domainnameaccessassociations/domainname/*"
 expect_refused "read of any key of a client" ReadRestApiCollections 's|::/apikeys$|::/apikeys/*|' \
   "apigateway:GET on $api/apikeys/*"
 # Cloud Control takes no resource: only its own actions go there, and none of a stack.
@@ -571,6 +573,8 @@ expect_refused "stack created on every resource" LinkClientsToPlans \
   's/cloudformation:GetResource$/cloudformation:CreateStack/' "cloudformation:CreateStack on *"
 expect_refused "web ACL associated with any path" AssociateWebAcls 's|::/restapis/\*/stages/\*$|::/*|' \
   "wafv2:AssociateWebACL on $api/*"
+expect_refused "web ACL set on any path" AssociateWebAcls 's|::/restapis/\*/stages/\*$|::/*|' \
+  "apigateway:SetWebACL on $api/*"
 expect_refused "user pool created without the tag of the tests" CreateTestUserPools "$no_condition" \
   "cognito-idp:CreateUserPool on *"
 # shellcheck disable=SC2016 # the asterisk that CloudFormation writes, not a variable

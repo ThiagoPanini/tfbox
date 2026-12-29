@@ -275,6 +275,7 @@ Uma REST API, um plano de uso, uma chave de cliente e um pool do Cognito são co
 - O Cloud Control não aceita recurso nem condição, e o papel pede a ele qualquer tipo de recurso, mas o que ele faz só chega ao API Gateway, como o de uma pilha. A AWS documenta que o CloudFormation aparece em `aws:CalledVia` e não diz com que nome o Cloud Control aparece: a negação lista `cloudformation.amazonaws.com` e `cloudcontrolapi.amazonaws.com`. O papel também vê o nome de toda pilha da região.
 - O log de execução de uma REST API tem o nome que a AWS dá (`API-Gateway-Execution-Logs_<id>/<estágio>`): o papel cria e apaga o de qualquer API da região, sem ler o conteúdo.
 - A listagem dos pools do Cognito só aceita `*`: o papel vê o nome de todo pool da região.
+- A AWS nega `apigateway:SetWebACL` sob a condição da tag do estágio, e o ARN dele só leva um identificador. O papel liga uma web ACL de teste a **qualquer estágio de REST API** da região, e tira a web ACL de qualquer um.
 
 ### Redes
 

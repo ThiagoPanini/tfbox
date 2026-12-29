@@ -196,7 +196,7 @@ ALLOWED_BY_CONDITION = (
     # created has a policy of its own.
     (r"apigateway:Update(DomainName|RestApi)Policy", r".+::/(domainnames|restapis)", {}),
     (
-        r"apigateway:(GET|POST|PUT|PATCH|DELETE|SetWebACL|UpdateRestApiPolicy)",
+        r"apigateway:(GET|POST|PUT|PATCH|DELETE|UpdateRestApiPolicy)",
         r".+::/(restapis|usageplans|apikeys)/\*",
         HAS_THE_NAME,
     ),
@@ -204,9 +204,10 @@ ALLOWED_BY_CONDITION = (
     # Cloud Control takes no resource and no condition, and acts with the permissions of the
     # role. The policy that allows it cuts what it reaches: see ONLY_API_GATEWAY.
     (r"cloudformation:((Create|Get|Delete)Resource|GetResourceRequestStatus)", r"\*", {}),
-    # The other half of an association is checked against the web ACL, by its name, and
-    # against the stage, by apigateway:SetWebACL.
+    # The other half of an association is checked against the web ACL, by its name. The one of
+    # the stage is checked with no tag of it: AWS refuses apigateway:SetWebACL under that condition.
     (r"wafv2:((Associate|Disassociate)WebACL|GetWebACLForResource)", r".+::/restapis/\*/stages/\*", {}),
+    (r"apigateway:SetWebACL", r".+::/restapis/\*/stages/\*", {}),
     (r"cognito-idp:CreateUserPool", r"\*", GIVES_THE_NAME),
     # AWS checks the tags of a new pool apart, on an asterisk in the place of its id. To IAM,
     # ${*} is that asterisk and not a wildcard, so this gives no tag to a pool that exists.

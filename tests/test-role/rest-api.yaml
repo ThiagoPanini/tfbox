@@ -59,7 +59,6 @@ Resources:
               - apigateway:PATCH
               - apigateway:POST
               - apigateway:PUT
-              - apigateway:SetWebACL
               - apigateway:UpdateRestApiPolicy
             Resource:
               - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/restapis/*
@@ -68,6 +67,11 @@ Resources:
             Condition:
               StringLike:
                 aws:ResourceTag/Name: tfbox-test-*
+          - Sid: ReadTestAccessAssociations
+            Effect: Allow
+            Action: apigateway:GET
+            Resource:
+              - !Sub arn:${AWS::Partition}:apigateway:ca-central-1::/domainnameaccessassociations/domainname/tfbox-test-*
           - Sid: ReadRestApiCollections
             Effect: Allow
             Action: apigateway:GET
@@ -93,6 +97,7 @@ Resources:
           - Sid: AssociateWebAcls
             Effect: Allow
             Action:
+              - apigateway:SetWebACL
               - wafv2:AssociateWebACL
               - wafv2:DisassociateWebACL
               - wafv2:GetWebACLForResource
