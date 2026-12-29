@@ -135,7 +135,7 @@ variable "integrations" {
     - `service_discovery`: not taken by a REST API, which does not reach Cloud Map. Declared so that `plan` refuses it instead of dropping it.
     - `timeout_in_seconds`: how long the API waits for the answer, with at most 3 decimal places: from 0.05 to 300 seconds, above 29 only with a higher quota of AWS, or up to 900 with `response_streaming`. A destination that takes longer answers 504, not 503. Defaults to 29.
     - `response_streaming`: sends the answer to the caller as it comes, from a function, a load balancer or a URL. A function must answer in the streaming format of Lambda. Defaults to false.
-    - `request_parameters`: changes to the request before it reaches a `load_balancer`, an `http` or a `service` with `action`, keyed `overwrite:header.<name>`, `overwrite:querystring.<name>` or, with a load balancer, `overwrite:path`. A REST API neither appends to a value nor removes one. A value is one constant, without a single quote, or one value of the request or of the authorizer, such as `$context.authorizer.claims.sub`, without `$${}`. Only `overwrite:path` joins text with `$request.path`, the path of the caller, and `$request.path.<name>`, a parameter of the route, as in `/v1$request.path`. Not on the `Host` header with `load_balancer.server_name`, which writes it.
+    - `request_parameters`: changes to the request before it reaches a `load_balancer`, an `http` or a `service` with `action`, keyed `overwrite:header.<name>`, `overwrite:querystring.<name>` or, with a load balancer, `overwrite:path`. A REST API neither appends to a value nor removes one. A value is one constant, without a single quote, or one value of the request or of the authorizer, such as `$context.authorizer.claims.sub`, without `$${}`. Only `overwrite:path` joins text with `$request.path`, the path of the caller, and `$request.path.<name>`, a parameter of the route, as in `/v1$request.path`. Not on the `Host` header with `load_balancer.server_name`, which writes it. `$request.header.<name>` finds the header whatever the case of its name.
     - `response_parameters`: not taken by a REST API, which does not rewrite the answer of a destination. Declared so that Terraform does not drop it in silence.
   EOT
   type = map(object({
@@ -1389,6 +1389,8 @@ variable "usage_plans" {
     ```
 
     A client that moves to another plan keeps its key, and gets 403 for a few seconds. A renamed client, a client of a renamed API and one that takes or leaves `key` get another key. A key that the module creates goes with its client, or with the API, also for the other APIs that take it by ID. AWS puts a key in up to 10 plans, and takes up to 300 plans and 10,000 keys in a region.
+
+    When the role that applies reads API keys only by their tags, AWS may deny CloudFormation the read of a key that it has just deleted, and the stack of the client stays in `DELETE_FAILED` with its key gone. Delete it with `aws cloudformation delete-stack --stack-name <name>-client-<client> --retain-resources Key`.
 
     - `throttling`: limit of each client of the plan, with `rate_limit`, requests a second, and `burst_limit`, the burst above it.
     - `quota`: requests that each client of the plan may make in a period, with `limit` and `period`: `DAY`, `WEEK` or `MONTH`.
