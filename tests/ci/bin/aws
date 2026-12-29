@@ -51,7 +51,8 @@ NS and the SOA that every zone has, a query logging config with its zone, and:
   if any. The answer to a deletion comes before it: a stack that is in busy ends up
   DELETE_FAILED the first time, and the others are listed once as being deleted, and then in
   deleted_stacks, which CloudFormation goes on listing, their keys gone with them. A stack with
-  stuck, the reason, ends up DELETE_FAILED every time, and tells it in its events;
+  stuck, the reason, ends up DELETE_FAILED every time, and one with stuck_on_key for as long as
+  its key is there. Both tell the reason in their events;
 - user_pools: the ones of Cognito, each by its id, with its name and tags;
 - namespaces and discovery_services: the ones of Cloud Map, each by its id, with its
   name and tags, a namespace with the zone that Cloud Map created for it and a service
@@ -1799,7 +1800,7 @@ def delete_stack():
     stack = account.get("stacks", {}).get(target)
     if stack is None:
         return
-    if "stuck" in stack:
+    if "stuck" in stack or ("stuck_on_key" in stack and stack["key"] in account.get("api_keys", {})):
         stack["status"] = "DELETE_FAILED"
     elif target in names("busy"):
         account["busy"].remove(target)
@@ -1814,8 +1815,10 @@ def describe_stack_events():
     if stack is None:
         fail("ValidationError", f"Stack [{target}] does not exist")
     events = [{"LogicalResourceId": target, "ResourceStatus": stack.get("status", "CREATE_COMPLETE")}]
-    if "stuck" in stack:
-        events.append({"LogicalResourceId": "Key", "ResourceStatus": "DELETE_FAILED", "ResourceStatusReason": stack["stuck"]})
+    reason = stack.get("stuck", stack.get("stuck_on_key"))
+    if reason and "status" in stack:
+        failure = {"LogicalResourceId": "Key", "ResourceType": "AWS::ApiGateway::ApiKey", "PhysicalResourceId": stack["key"]}
+        events.append(failure | {"ResourceStatus": "DELETE_FAILED", "ResourceStatusReason": reason})
     return {"StackEvents": events}
 
 

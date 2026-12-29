@@ -90,10 +90,26 @@ expect fails "cannot delete stack tfbox-test-7-a-client-acme: $broken DeleteStac
 expect_absent "client key"
 expect_absent 123456789012
 
-# CloudFormation takes a deletion and only then fails at it: what it tells of the failure is all there is to read.
-new_case "stack that CloudFormation fails to delete"
-stuck="{\"stacks\": {\"tfbox-test-7-a-client-acme\": {\"key\": \"k1\", \"stuck\": \"arn:aws:sts::123456789012:assumed-role/ci may not delete the key\"}}, \"api_keys\": {\"k1\": {\"name\": \"tfbox-test-7-a-acme\", $tags}}}"
-echo "$stuck" >"$FAKE_AWS"
+# CloudFormation takes a deletion and only then fails at it. The key that it fails at goes by itself, and then the stack.
+acme="\"api_keys\": {\"k1\": {\"name\": \"tfbox-test-7-a-acme\", $tags}}"
+client="\"stacks\": {\"tfbox-test-7-a-client-acme\": {\"key\": \"k1\""
+new_case "stack whose key CloudFormation fails to delete"
+echo "{$client, \"stuck_on_key\": \"Error occurred\"}}, $acme}" >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+expect_account '{"deleted_stacks": ["tfbox-test-7-a-client-acme"]}'
+
+new_case "key of a failed stack that is already gone"
+echo "{$client, \"stuck_on_key\": \"Error occurred\", \"status\": \"DELETE_FAILED\"}}}" >"$FAKE_AWS"
+expect passes "nothing left" "${sweep[@]}"
+
+new_case "key of a failed stack that does not go by itself either"
+echo "{$client, \"stuck_on_key\": \"Error occurred\", \"status\": \"DELETE_FAILED\"}}, $acme, \"broken\": [\"delete-api-key\"]}" >"$FAKE_AWS"
+expect fails "cannot delete stack tfbox-test-7-a-client-acme: $broken DeleteApiKey operation" "${sweep_once[@]}"
+expect_absent 123456789012
+
+# What it tells of the failure is all there is to read.
+new_case "stack that CloudFormation fails to delete for good"
+echo "{$client, \"stuck\": \"arn:aws:sts::123456789012:assumed-role/ci may not delete the key\"}}, $acme}" >"$FAKE_AWS"
 expect fails "cannot delete stack tfbox-test-7-a-client-acme: DELETE_FAILED, Key: arn:aws:sts::<account>:assumed-role/ci may not delete the key" "${sweep_once[@]}"
 expect_absent 123456789012
 

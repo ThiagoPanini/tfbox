@@ -381,6 +381,31 @@ def stacks():
     return of_tests(stack["StackName"] for stack in found if stack["StackStatus"] != "DELETE_COMPLETE")
 
 
+def stack_events(name):
+    """The newest event comes first."""
+    return aws("cloudformation", "describe-stack-events", stack_name=name).get("StackEvents", [])
+
+
+def delete_stack(name):
+    """CloudFormation may go on failing to delete the key of a stack, which then goes by itself, before the stack."""
+    try:
+        events = stack_events(name)
+    except AwsError:
+        events = []  # A stack that is gone and still listed has none to give.
+    failed = [event for event in events if event["ResourceStatus"] == "DELETE_FAILED"]
+    keys = {event["PhysicalResourceId"] for event in failed if event.get("ResourceType") == "AWS::ApiGateway::ApiKey"}
+    refused = None
+    for key in keys:
+        try:
+            aws("apigateway", "delete-api-key", api_key=key)
+        except AwsError as error:
+            # Also of a key that is gone, whose tag IAM no longer finds: the stack is deleted all the same.
+            refused = error
+    aws("cloudformation", "delete-stack", stack_name=name)
+    if refused:
+        raise refused
+
+
 def client_keys():
     """Without --include-values, which would bring the value of each one."""
     return named_for_tests(of_rest_api("get-api-keys"), "id", "name", "tags")
@@ -1031,7 +1056,7 @@ KINDS = {
     "REST API": (rest_apis, lambda identifier: aws("apigateway", "delete-rest-api", rest_api_id=id_of(identifier))),
     "usage plan": (usage_plans, delete_usage_plan),
     # The stack of a client takes its key with it, and returns before it does.
-    "stack": (stacks, lambda name: aws("cloudformation", "delete-stack", stack_name=name)),
+    "stack": (stacks, delete_stack),
     "client key": (client_keys, lambda identifier: aws("apigateway", "delete-api-key", api_key=id_of(identifier))),
     "user pool": (
         user_pools,
@@ -1304,10 +1329,10 @@ NOT_FOUND = {
 def what_stack_tells(name):
     """CloudFormation takes a deletion and only then fails at it: what it tells of that is all there is to read."""
     try:
-        events = aws("cloudformation", "describe-stack-events", stack_name=name).get("StackEvents", [])
+        events = stack_events(name)
     except AwsError as error:
         return str(error)
-    # The newest event comes first, and the ones of the stack itself have its name.
+    # The events of the stack itself have its name.
     status = next((event["ResourceStatus"] for event in events if event["LogicalResourceId"] == name), None)
     reasons = {}
     for event in events:
