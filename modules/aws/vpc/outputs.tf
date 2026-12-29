@@ -87,6 +87,30 @@ output "interface_endpoint_ids" {
   value       = { for service, endpoint in aws_vpc_endpoint.interface : service => endpoint.id }
 }
 
+output "interface_endpoint_dns" {
+  description = <<-EOT
+    DNS name of each interface endpoint and the ID of the hosted zone of that name, by the key of `interface_endpoints`. The name is the one that answers in every zone of the endpoint. It is the target of a record that gives a name of your own to what the endpoint reaches, such as a private API of API Gateway. That record goes in a private hosted zone of the VPC, as an alias:
+
+    ```
+    resource "aws_route53_record" "api" {
+      zone_id = aws_route53_zone.private.zone_id
+      name    = "api.example.com"
+      type    = "A"
+
+      alias {
+        name                   = module.vpc.interface_endpoint_dns["execute-api"].dns_name
+        zone_id                = module.vpc.interface_endpoint_dns["execute-api"].zone_id
+        evaluate_target_health = true
+      }
+    }
+    ```
+  EOT
+  value = {
+    for service, endpoint in aws_vpc_endpoint.interface :
+    service => { dns_name = endpoint.dns_entry[0].dns_name, zone_id = endpoint.dns_entry[0].hosted_zone_id }
+  }
+}
+
 output "endpoint_security_group_id" {
   description = "ID of the security group of the interface endpoints, or null when there is none."
   value       = one(aws_security_group.endpoints[*].id)

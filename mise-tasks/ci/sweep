@@ -381,6 +381,42 @@ def stacks():
     return of_tests(stack["StackName"] for stack in found if stack["StackStatus"] != "DELETE_COMPLETE")
 
 
+def stack_events(name):
+    """The newest event comes first."""
+    return aws("cloudformation", "describe-stack-events", stack_name=name).get("StackEvents", [])
+
+
+def delete_stack(name):
+    """CloudFormation may go on failing to delete the key of a stack. A key that is still listed goes by itself, before
+    the stack. One that is gone has no tag for IAM to find, so nothing can be asked of it, and the stack is deleted
+    without it."""
+    try:
+        events = stack_events(name)
+    except AwsError:
+        events = []  # A stack that is gone and still listed has none to give.
+    failed = {
+        event["LogicalResourceId"]: event["PhysicalResourceId"]
+        for event in events
+        if event["ResourceStatus"] == "DELETE_FAILED" and event.get("ResourceType") == "AWS::ApiGateway::ApiKey"
+    }
+    listed = {key["id"] for key in of_rest_api("get-api-keys")} if failed else set()
+    gone, refused = [], None
+    for resource, key in failed.items():
+        if key not in listed:
+            gone.append(resource)
+            continue
+        try:
+            aws("apigateway", "delete-api-key", api_key=key)
+        except AwsError as error:
+            refused = error
+    # CloudFormation only takes what to retain of a stack whose last deletion failed.
+    status = next((event["ResourceStatus"] for event in events if event["LogicalResourceId"] == name), None)
+    retain = {"retain_resources": gone} if gone and status == "DELETE_FAILED" else {}
+    aws("cloudformation", "delete-stack", stack_name=name, **retain)
+    if refused:
+        raise refused
+
+
 def client_keys():
     """Without --include-values, which would bring the value of each one."""
     return named_for_tests(of_rest_api("get-api-keys"), "id", "name", "tags")
@@ -1031,7 +1067,7 @@ KINDS = {
     "REST API": (rest_apis, lambda identifier: aws("apigateway", "delete-rest-api", rest_api_id=id_of(identifier))),
     "usage plan": (usage_plans, delete_usage_plan),
     # The stack of a client takes its key with it, and returns before it does.
-    "stack": (stacks, lambda name: aws("cloudformation", "delete-stack", stack_name=name)),
+    "stack": (stacks, delete_stack),
     "client key": (client_keys, lambda identifier: aws("apigateway", "delete-api-key", api_key=id_of(identifier))),
     "user pool": (
         user_pools,
@@ -1301,6 +1337,22 @@ NOT_FOUND = {
 }
 
 
+def what_stack_tells(name):
+    """CloudFormation takes a deletion and only then fails at it: what it tells of that is all there is to read."""
+    try:
+        events = stack_events(name)
+    except AwsError as error:
+        return str(error)
+    # The events of the stack itself have its name.
+    status = next((event["ResourceStatus"] for event in events if event["LogicalResourceId"] == name), None)
+    reasons = {}
+    for event in events:
+        if event["ResourceStatus"] == "DELETE_FAILED" and event["LogicalResourceId"] != name:
+            reasons.setdefault(event["LogicalResourceId"], event.get("ResourceStatusReason", "no reason told"))
+    told = [status or "AWS still lists it", *(f"{resource}: {reason}" for resource, reason in reasons.items())]
+    return without_account(", ".join(told))
+
+
 def survey():
     """The resources of the tests, in the order to delete them, and how many functions are of someone else."""
     with ThreadPoolExecutor() as pool:
@@ -1362,10 +1414,16 @@ while True:
             list(pool.map(delete, [resource for resource in remaining if resource[0] == kind]))
     time.sleep(arguments.interval)
 
-problems = [
-    f"cannot delete {kind} {label(identifier)}: {last_error.get((kind, identifier), 'AWS still lists it')}"
-    for kind, identifier in remaining
-]
+
+
+def why_it_stays(resource):
+    kind, identifier = resource
+    if resource in last_error:
+        return last_error[resource]
+    return what_stack_tells(identifier) if kind == "stack" else "AWS still lists it"
+
+
+problems = [f"cannot delete {kind} {label(identifier)}: {why_it_stays((kind, identifier))}" for kind, identifier in remaining]
 try:
     ways_out = ways_out_of_the_default_vpc()
 except AwsError as error:

@@ -29,6 +29,8 @@ uv = "0.14.0"
 "pypi:cfn-lint" = "1.64.0"
 # Only test:ci runs it, on the JavaScript that a module generates.
 node = "26.15.1"
+# The engine of VTL where test:ci runs the mapping templates that a module generates.
+"npm:velocityjs" = "2.1.7"
 
 [env]
 CHECKPOINT_DISABLE = "1"

@@ -101,7 +101,7 @@ O que foge disto recebe `AccessDenied`:
 - Um load balancer é interno.
 - Um banco do RDS não tem endereço público e é `db.t3.micro`, `db.t4g.micro` ou `db.t4g.small`. Um nó do Aurora também não tem, e é `db.serverless`, `db.r6g.large` ou `db.r5.large`. A lista de classes do papel é uma só: ele não nega a um banco as classes dos nós, mas os exemplos ficam nas menores, pelo custo. O exemplo de um banco ou de um cluster leva a `Name` de teste nas tags: sem ela, o papel não cria o security group dele.
 - O certificado de um listener é um certificado de servidor do IAM (`aws_iam_server_certificate`). O do domínio de uma API é importado no ACM (`aws_acm_certificate`), porque o API Gateway só aceita certificado de lá.
-- A rede é a VPC padrão da região, lida por data sources. Só os exemplos do `vpc` criam a própria rede.
+- A rede é a VPC padrão da região, lida por data sources. Criam a própria rede só os exemplos do `vpc` e o `complete` do `api-gateway-rest`, que precisa de uma para o endpoint de `execute-api` de uma API privada.
 - Nenhum exemplo põe serviço ECS, load balancer ou função numa rede nova. O serviço e a função, o IAM recusa.
 - Todo recurso de rede leva a tag `Name`, já na criação, com um valor que começa com `tfbox-test-`: a VPC, as subnets, as tabelas de rota, o internet gateway, o Elastic IP, o NAT, os endpoints, o registro de conexões e o security group padrão de uma rede nova.
 
@@ -202,6 +202,8 @@ Antes de mudar a limpeza, ou se ela reprovar, leia o comentário de abertura de 
 A limpeza não apaga o backup de sistema do DynamoDB. A AWS cria um quando uma tabela com backup contínuo é apagada, guarda-o por 35 dias, sem custo, e o apaga sozinha. Não é sobra.
 
 Também não é sobra a interface de rede de uma função enquanto ela está em uso. A AWS a segura por vários minutos depois de apagar a função, e a limpeza não espera. Solta, a interface de uma função `tfbox-test-` é apagada, por esta execução ou por uma seguinte. Em uso, não reprova: não tem custo e não prende nada que a limpeza apague, porque as funções dos exemplos usam o security group padrão da VPC padrão.
+
+O CloudFormation lê uma chave de cliente logo depois de a apagar. Como o papel só lê uma chave pela tag `Name`, às vezes o IAM já não acha a tag e nega a leitura, no lugar de a AWS responder que a chave não existe: a pilha fica em `DELETE_FAILED`, com a chave já apagada. A limpeza confere na listagem que a chave sumiu e apaga a pilha sem ela.
 
 A limpeza também confere a VPC padrão e reprova se ela ganhou NAT, endpoint ou IPv6: é a saída que o papel supõe que não existe. Ela não apaga nada dali, porque não é dos testes. Tire a saída à mão, com a autorização do mantenedor, e rode o job de novo.
 

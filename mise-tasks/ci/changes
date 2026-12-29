@@ -20,8 +20,11 @@ MODULE = re.compile(r"modules/(aws/[^/]+)/")
 # What no check of a module reads. Any other path outside a module counts as
 # harness, so that a new file is never left out by mistake.
 NOT_HARNESS = re.compile(r"docs/.*|infra/.*|[^/]+\.md|LICENSE")
-# Files of a module that only test:ci runs: the gate of the module never builds the image, nor runs JavaScript.
+# Files of a module that test:ci runs: the gate of the module never builds the image, nor runs JavaScript or a mapping
+# template. document.tf is here because the case of the templates runs the locals that it has to write them.
 PROVED_BY_TEST_CI = {
+    "modules/aws/api-gateway-rest/document.tf",
+    "modules/aws/api-gateway-rest/service.vtl.tftpl",
     "modules/aws/cloudfront-distribution/viewer-request.js.tftpl",
     "modules/aws/ecs-service/build.tf",
     "modules/aws/ecs-service/image.py",

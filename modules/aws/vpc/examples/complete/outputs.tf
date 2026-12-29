@@ -73,6 +73,11 @@ output "interface_endpoint_ids" {
   value       = module.vpc.interface_endpoint_ids
 }
 
+output "interface_endpoint_dns" {
+  description = "DNS name of each interface endpoint and the ID of its hosted zone, by key."
+  value       = module.vpc.interface_endpoint_dns
+}
+
 output "endpoint_security_group_id" {
   description = "ID of the security group of the interface endpoints."
   value       = module.vpc.endpoint_security_group_id
