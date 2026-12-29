@@ -564,6 +564,8 @@ expect_refused "policy written on any domain name" SetPoliciesOnCreation 's|::/d
   "apigateway:UpdateDomainNamePolicy on $api/domainnames/*"
 expect_refused "change of a REST API of someone else" ChangeTestRestApis "$no_condition" \
   "apigateway:DELETE on $api/restapis/*"
+expect_refused "read of any access association" ReadTestAccessAssociations 's|/domainname/tfbox-test-\*$|/domainname/*|' \
+  "apigateway:GET on $api/domainnameaccessassociations/domainname/*"
 expect_refused "read of any key of a client" ReadRestApiCollections 's|::/apikeys$|::/apikeys/*|' \
   "apigateway:GET on $api/apikeys/*"
 # Cloud Control takes no resource: only its own actions go there, and none of a stack.
