@@ -203,6 +203,8 @@ A limpeza não apaga o backup de sistema do DynamoDB. A AWS cria um quando uma t
 
 Também não é sobra a interface de rede de uma função enquanto ela está em uso. A AWS a segura por vários minutos depois de apagar a função, e a limpeza não espera. Solta, a interface de uma função `tfbox-test-` é apagada, por esta execução ou por uma seguinte. Em uso, não reprova: não tem custo e não prende nada que a limpeza apague, porque as funções dos exemplos usam o security group padrão da VPC padrão.
 
+O CloudFormation lê uma chave de cliente logo depois de a apagar. Como o papel só lê uma chave pela tag `Name`, às vezes o IAM já não acha a tag e nega a leitura, no lugar de a AWS responder que a chave não existe: a pilha fica em `DELETE_FAILED`, com a chave já apagada. A limpeza confere na listagem que a chave sumiu e apaga a pilha sem ela.
+
 A limpeza também confere a VPC padrão e reprova se ela ganhou NAT, endpoint ou IPv6: é a saída que o papel supõe que não existe. Ela não apaga nada dali, porque não é dos testes. Tire a saída à mão, com a autorização do mantenedor, e rode o job de novo.
 
 Uma execução que não aplica nada não toca a AWS, nem para limpar. Para limpar à mão, use qualquer branch `feature/` que esteja no remoto, porque só elas recebem credenciais. A limpeza espera a vez, atrás dos applies em andamento:
