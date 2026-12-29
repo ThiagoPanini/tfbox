@@ -75,10 +75,16 @@ function ask(session, { host, base }, method, path, headers = {}, body) {
 async function prove(input) {
   const pause = () => new Promise((done) => setTimeout(done, 2000));
   let session = open(input);
-  // AWS may end a connection between two requests.
-  const call = (...args) => {
-    if (session.closed || session.destroyed) session = open(input);
-    return ask(session, input, ...args);
+  // AWS may end a connection between two requests. Right after a deployment, a part of API Gateway may still not know the
+  // domain and answer 403 by itself, so a 403 of its own is asked again. One that is of the API stays.
+  const call = async (...args) => {
+    for (let left = 10; ; left--) {
+      if (session.closed || session.destroyed) session = open(input);
+      const got = await ask(session, input, ...args);
+      if (got.headers["x-amzn-errortype"] !== "ForbiddenException" || left === 0) return got;
+      session.close();
+      await pause();
+    }
   };
 
   // A new deployment and a new domain take some seconds to answer.
